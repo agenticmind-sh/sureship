@@ -98,9 +98,9 @@ test('with GitHub, titles, steps and authors come from the pull request, and a r
       asked.push(sha);
       return sha === rebased
         ? [
-            { number: 15, title: 'Dark theme', mergedAt: '2026-12-10T00:00:00Z', baseRef: 'main' },
-            { number: 9, title: 'old', mergedAt: null, baseRef: 'main' },
-            { number: 16, title: 'backport', mergedAt: '2026-12-11T00:00:00Z', baseRef: 'release-1.0' },
+            { number: 15, title: 'Dark theme', mergedAt: '2026-12-10T00:00:00Z', mergeCommitSha: rebased },
+            { number: 9, title: 'old', mergedAt: null, mergeCommitSha: null },
+            { number: 16, title: 'a sync that also holds it', mergedAt: '2026-12-11T00:00:00Z', mergeCommitSha: 'e'.repeat(40) },
           ]
         : [];
     },
@@ -109,16 +109,16 @@ test('with GitHub, titles, steps and authors come from the pull request, and a r
       return { number: n, title: `Live title ${n}`, body: n === 14 ? '### QA\nOpen the menu twice.' : '', author: 'alice', url: `https://github.com/o/r/pull/${n}`, merged: true, mergeCommitSha: mergedAs[n] };
     },
   };
-  const r = await collectRelease({ root, gh, since: 'v1.0.0', version: '1.1.0', baseBranches: ['main'], now: NOW });
-  assert.deepEqual(r.prs.map((p) => p.number), [12, 13, 14, 15]);
+  const r = await collectRelease({ root, gh, since: 'v1.0.0', version: '1.1.0', now: NOW });
+  assert.deepEqual(r.prs.map((p) => p.number), [12, 14, 15]);
   assert.deepEqual(asked.length, 2, 'GitHub is asked only about commits with no number: the readme fix and the rebase');
   const by = Object.fromEntries(r.prs.map((p) => [p.number, p]));
   assert.equal(by[12].title, 'Live title 12');
   assert.equal(by[12].steps, null, "the live description has no steps, and it is the pull request's word");
-  assert.equal(by[13].title, 'Add the orders endpoint', 'a number GitHub does not know falls back to the commit');
+  assert.ok(!by[13] && r.direct.some((d) => /Merge pull request #13/.test(d.subject)), 'a number GitHub does not know as a pull request is a commit on its own');
   assert.deepEqual(by[14].steps, ['Open the menu twice.']);
   assert.equal(by[15].title, 'Live title 15');
-  assert.deepEqual(r.direct.map((d) => d.subject), ['Fix a typo in the readme']);
+  assert.deepEqual(r.direct.map((d) => d.subject).sort(), ['Fix a typo in the readme', 'Merge pull request #13 from someone/feature/api']);
   const text = renderChecklist(r);
   assert.match(text, /#14 Live title 14 \(@alice\)[\s\S]*How to test, from the pull request:\n\n {4}Open the menu twice\./);
   assert.doesNotMatch(text, /from git only/);
@@ -199,6 +199,8 @@ test('the CLI writes the checklist, prints it with --dry-run and explains a refu
 
 test('a commit message cannot smuggle arguments into git, and odd paths keep their names', async () => {
   const root = fixture();
+  put(root, 'docs/z\n## Injected <img src=x>.md');
+  g(root, 'commit', '-qm', 'Odd name (#19)');
   const out = join(root, 'PWNED');
   put(root, 'src/ui/café.js');
   g(root, 'commit', '-qm', 'Accents (#20)', '-m', `body\x1e--output=${out}\x1fx\x1e--output=${out}`);
@@ -207,6 +209,9 @@ test('a commit message cannot smuggle arguments into git, and odd paths keep the
   const p20 = r.prs.find((p) => p.number === 20);
   assert.deepEqual(p20.files, ['src/ui/café.js']);
   assert.equal(p20.area, 'ui', 'a non-ASCII path is read as it is, not quoted');
+  const text = renderChecklist(r);
+  assert.doesNotMatch(text, /^## Injected/m, 'a newline in a path cannot start a heading');
+  assert.doesNotMatch(text.replace(/`[^`\n]*`/g, ''), /<img/, 'a path is shown only inside a code span, where Markdown shows HTML as text');
 });
 
 test('a release branch merged back brings nothing, and a change reverted in the release says so', async () => {
@@ -234,11 +239,13 @@ test('a "(#N)" for a pull request that did not merge in this release is a commit
     repo: 'o/r',
     async commitPulls() { return []; },
     async getPR(n) {
-      return { number: n, title: `Live ${n}`, body: '', merged: n !== 14, mergeCommitSha: n === 13 ? g(root, 'log', '--format=%H', '-1', '-F', '--grep=#13') : n === 12 ? g(root, 'log', '--format=%H', '-1', '-F', '--grep=(#12)') : 'f'.repeat(40) };
+      // #12 merged elsewhere and was cherry-picked here; #13 merged here; #14 never merged
+      return { number: n, title: `Live ${n}`, body: '', merged: n !== 14, mergeCommitSha: n === 13 ? g(root, 'log', '--format=%H', '-1', '-F', '--grep=#13') : 'f'.repeat(40) };
     },
   };
   const r = await collectRelease({ root, gh, since: 'v1.0.0', version: '1.1.0', now: NOW });
-  assert.deepEqual(r.prs.map((p) => p.number), [12, 13]);
+  assert.deepEqual(r.prs.map((p) => [p.number, p.pickedFrom]), [[12, true], [13, false]]);
+  assert.match(renderChecklist(r), /#12 Live 12\n[\s\S]*?  - Merged on another branch and brought here as a copy of its commits/);
   assert.deepEqual(r.direct.map((d) => d.subject), ['Fix a typo in the readme', 'Tidy the menu (#14)']);
   assert.match(renderChecklist(r), /GitHub ties these commits to no pull request merged here/);
 });
@@ -248,9 +255,13 @@ test('steps keep their HTML from changing the checklist, and setext headings end
     '&lt;details&gt;&lt;summary&gt;x&lt;/summary&gt;',
     '1. a &amp; b',
     '```',
-    '<kept>',
+    '&lt;kept&gt;',
     '```',
   ]);
+  // a fence that only looks closed or open never lets HTML through
+  for (const body of ['## QA\n```\n~~~\n```\n<img src=x onerror=alert(1)>', '## QA\n```x`<img src=y>']) {
+    assert.ok(!testSteps(body).some((l) => /<img/.test(l)), testSteps(body).join('\n'));
+  }
   assert.deepEqual(testSteps('How to test\n===========\n1. go\n\nNext\n====\nno'), ['1. go']);
   assert.equal(testSteps('## Tests\n- unit tests added'), null, 'a list of automated tests is not manual QA');
 });
@@ -284,4 +295,15 @@ test('GitHub.commitPulls reads the pull requests GitHub ties to a commit', async
   const list = await new GitHub({ token: 't', repo: 'o/r', fetch }).commitPulls('a'.repeat(40));
   assert.deepEqual(seen, [`/repos/o/r/commits/${'a'.repeat(40)}/pulls`]);
   assert.deepEqual(list.map((p) => [p.number, p.mergedAt, p.baseRef, p.mergeCommitSha]), [[5, '2026-12-01T00:00:00Z', 'main', 'c'.repeat(40)], [6, null, 'main', null]]);
+});
+
+test('a revert merged with a merge commit is found from the pull request title', async () => {
+  const root = fixture();
+  const fourteen = g(root, 'log', '--format=%H', '-1', '-F', '--grep=(#14)').trim();
+  g(root, 'checkout', '-qb', 'revert-14');
+  g(root, 'revert', '--no-edit', fourteen);
+  g(root, 'checkout', '-q', 'main');
+  g(root, 'merge', '-q', '--no-ff', 'revert-14', '-m', 'Merge pull request #22 from someone/revert-14', '-m', 'Revert "Tidy the menu (#14)"');
+  const r = await collectRelease({ root, since: 'v1.0.0', version: '1.1.0', now: NOW });
+  assert.equal(r.prs.find((p) => p.number === 14).revertedBy, '#22');
 });

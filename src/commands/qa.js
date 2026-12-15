@@ -56,6 +56,7 @@ export const releaseSchema = {
           source: { type: 'string', enum: ['pull request', 'commit message'] },
           stepsBy: { type: ['string', 'null'], enum: ['author', 'suggested', null] },
           revertedBy: { type: ['string', 'null'] },
+          pickedFrom: { type: 'boolean' },
           regressions: {
             type: 'array',
             items: {
@@ -174,17 +175,9 @@ function setextToAtx(lines) {
 
 /** Make copied lines safe in the checklist: ticks cleared, HTML escaped outside code, length capped. */
 function safeSteps(lines) {
-  let fence = false;
-  const out = lines.map((raw) => {
-    const l = raw.replace(/\s+$/, '');
-    if (FENCE.test(l)) {
-      fence = !fence;
-      return l;
-    }
-    if (fence) return l;
-    return escapeHtml(l.replace(/^(\s*[-*+]\s+)\[[xX]\]/, '$1[ ]'));
-  });
-  return capSteps(out);
+  // every line is escaped, code blocks too: telling a real code block from a look-alike is
+  // where raw HTML slips through, and a QA person reads "&lt;" in code as well as "<"
+  return capSteps(lines.map((raw) => escapeHtml(raw.replace(/\s+$/, '').replace(/^(\s*[-*+]\s+)\[[xX]\]/, '$1[ ]'))));
 }
 
 /** Keep raw HTML (a <details>, a <script>) from changing how the checklist renders. */
@@ -215,10 +208,9 @@ function commitsBetween(root, sinceSha, toSha) {
   const shas = git(['rev-list', '--first-parent', '--reverse', `${sinceSha}..${toSha}`], root).split('\n').filter(Boolean);
   return shas.map((sha) => {
     if (!SHA_RE.test(sha)) throw new Error(`git listed "${oneLine(sha, 60)}", which is not a commit`);
-    const subject = git(['show', '-s', '--format=%s', '--end-of-options', sha], root);
-    const body = git(['show', '-s', '--format=%b', '--end-of-options', sha], root);
-    const parents = git(['show', '-s', '--format=%P', '--end-of-options', sha], root).split(' ').filter(Boolean);
-    return { sha, subject, body: body.trim(), parents };
+    const raw = git(['log', '-1', '--no-show-signature', '--format=%P%x00%s%x00%b', '--end-of-options', sha], root);
+    const [parents = '', subject = '', ...rest] = raw.split('\0');
+    return { sha, subject, body: rest.join(' ').trim(), parents: parents.split(' ').filter(Boolean) };
   });
 }
 
@@ -278,7 +270,7 @@ export function resolveVersion(root, since, given) {
 }
 
 /** Everything merged between `since` and `to`, read from git and, when it can, GitHub. */
-export async function collectRelease({ root, gh = null, since, to = 'HEAD', version, baseBranches = null, suggestions = null, now = new Date() }) {
+export async function collectRelease({ root, gh = null, since, to = 'HEAD', version, suggestions = null, now = new Date() }) {
   const sinceSha = resolveCommit(root, since, 'the last release (--since <tag>)');
   const toSha = resolveCommit(root, to, 'the release commit (--to)');
   if (tryGit(['merge-base', '--is-ancestor', sinceSha, toSha], root) === null) {
@@ -296,11 +288,12 @@ export async function collectRelease({ root, gh = null, since, to = 'HEAD', vers
     let pr = prFromCommit(c.subject, c.body);
     if (!pr && gh) {
       // a rebase merge leaves no number in the subject: ask GitHub which pull request it came from
-      const merged = (await gh.commitPulls(c.sha)).filter((p) => p.mergedAt && (!baseBranches || baseBranches.includes(p.baseRef)));
+      // only a pull request whose merge landed in this release, which rules out a sync or backport that also holds the commit
+      const merged = (await gh.commitPulls(c.sha)).filter((p) => p.mergedAt && inRelease(p.mergeCommitSha));
       if (merged.length === 1) pr = { number: merged[0].number, title: merged[0].title, body: '', viaGitHub: true };
     }
     const files = filesOf(root, c.sha);
-    const revert = revertOf(c.subject, c.body);
+    const revert = revertOf(pr?.title ?? c.subject, c.body);
     if (revert) reverts.push({ ...revert, by: pr ? `#${pr.number}` : `\`${c.sha.slice(0, 7)}\`` });
     if (!pr) {
       direct.push({ sha: c.sha, subject: oneLine(c.subject, 200), files, area: areasOf(files, lessons).area, revertedBy: null });
@@ -329,8 +322,9 @@ export async function collectRelease({ root, gh = null, since, to = 'HEAD', vers
         if (e.status !== 404) throw e; // a number that isn't a pull request here: go by the commit
       }
     }
-    if (live && !(live.merged && (inRelease(live.mergeCommitSha) || p.commits.includes(live.mergeCommitSha)))) {
-      // "(#12)" in a subject, but #12 didn't merge in this release: the commit stands on its own
+    const pickedFrom = Boolean(live?.merged && !(inRelease(live.mergeCommitSha) || p.commits.includes(live.mergeCommitSha)));
+    if (gh && (!live || !live.merged)) {
+      // "(#12)" in a subject, but #12 isn't a merged pull request here: the commit stands on its own
       for (const sha of p.commits) {
         const files = filesOf(root, sha);
         direct.push({ sha, subject: oneLine(p.subject, 200), files, area: areasOf(files, lessons).area, revertedBy: null });
@@ -375,6 +369,7 @@ export async function collectRelease({ root, gh = null, since, to = 'HEAD', vers
       source,
       stepsBy,
       revertedBy: null,
+      pickedFrom,
       regressions,
       work,
     });
@@ -382,7 +377,11 @@ export async function collectRelease({ root, gh = null, since, to = 'HEAD', vers
   // a change reverted in the same release: there is nothing to test but that it's gone
   for (const r of reverts) {
     const number = r.pr ?? (r.sha ? prOfSha.get(r.sha) : undefined);
-    const target = number ? prs.find((p) => p.number === number) : direct.find((d) => d.sha === r.sha);
+    const target =
+      (number && prs.find((p) => p.number === number)) ||
+      direct.find((d) => d.sha === r.sha) ||
+      (number && direct.find((d) => prFromCommit(d.subject)?.number === number)) ||
+      null;
     if (target && !target.revertedBy) target.revertedBy = r.by;
   }
   if (suggestions) {
@@ -409,7 +408,7 @@ export async function collectRelease({ root, gh = null, since, to = 'HEAD', vers
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const fileList = (files) => {
   if (!files.length) return 'no files';
-  const shown = files.slice(0, 3).map((f) => `\`${f.replace(/`/g, '')}\``).join(', ');
+  const shown = files.slice(0, 3).map((f) => `\`${oneLine(f, 200).replace(/`/g, '')}\``).join(', ');
   return files.length > 3 ? `${shown} and ${files.length - 3} more` : shown;
 };
 
@@ -437,6 +436,7 @@ export function renderChecklist(r) {
       const others = p.areas.filter((a) => a !== area);
       if (others.length) lines.push(`  - Also touches: ${others.join(', ')}`);
       if (p.work) lines.push(`  - Work item: ${p.work}`);
+      if (p.pickedFrom) lines.push(`  - Merged on another branch and brought here as a copy of its commits: check it here too.`);
       if (p.revertedBy) {
         lines.push(`  - Reverted in this release by ${p.revertedBy}: check that the change is gone.`);
         continue;
@@ -490,7 +490,7 @@ export function loadSuggestions(root, version) {
 }
 
 /** The whole command: collect, render and write .sureship/releases/<version>/qa.md. */
-export async function runQa({ root, gh = null, since, to = 'HEAD', version, baseBranches = null, force = false, dryRun = false, now = new Date() }) {
+export async function runQa({ root, gh = null, since, to = 'HEAD', version, force = false, dryRun = false, now = new Date() }) {
   if (!since || since === true) throw new Error('give the last release: `sureship qa --since v1.3.0`');
   if (to === true) throw new Error('--to needs a tag or commit, such as --to v1.4.0-rc.1');
   const v = resolveVersion(root, since, version);
@@ -500,7 +500,7 @@ export async function runQa({ root, gh = null, since, to = 'HEAD', version, base
   if (!dryRun && !force && existsSync(file)) {
     throw new Error(`${rel} already exists, and rewriting it would lose its ticks: use --force to rewrite it`);
   }
-  const release = await collectRelease({ root, gh, since, to, version: v, baseBranches, suggestions, now });
+  const release = await collectRelease({ root, gh, since, to, version: v, suggestions, now });
   if (!release.prs.length && !release.direct.length) throw new Error(`nothing was merged between ${since} and ${to}`);
   const text = renderChecklist(release);
   if (!dryRun) {

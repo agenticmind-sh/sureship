@@ -206,13 +206,7 @@ async function main(argv) {
           reason = e.message;
         }
       }
-      let baseBranches = null;
-      try {
-        baseBranches = loadConfig(root).baseBranches;
-      } catch {
-        baseBranches = null; // qa works without settings; a rebase merge is then matched on any branch
-      }
-      const r = await runQa({ root, gh, since: args.since, to: args.to ?? 'HEAD', version: args.version, baseBranches, force: args.force, dryRun: args.dryRun });
+      const r = await runQa({ root, gh, since: args.since, to: args.to ?? 'HEAD', version: args.version, force: args.force, dryRun: args.dryRun });
       if (args.json) {
         console.log(JSON.stringify({ file: r.file, written: r.written, release: r.release }, null, 2));
         return 0;
