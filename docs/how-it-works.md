@@ -154,11 +154,15 @@ skill (`/sureship:idea`) fills it in with you, one question at a time.
 - a missing, repeated or (for Problem, Invariants and Breakdown) empty section, a `##`
   section that isn't one of the nine (use `###` inside a section), a heading that looks like a
   section but isn't one, any line underlined with `---` or `===` (a reader takes it for a
-  heading), a code block or comment that never closes, a comment that starts inside a code
-  span running over two lines, and unknown front matter;
+  heading), a code block or comment that never closes, a comment whose reach a reader may see
+  differently (one that starts inside a code span running over two lines, one opened mid-line
+  that runs past its paragraph, one on a line indented as code), and unknown front matter;
 - an open question: a list item in the questions ledger with no `Answer:` line, or one whose
   answer is still a placeholder such as TBD, and any text in the ledger that isn't a list
-  item (move a question that can wait to Parked), or a question nested under another one;
+  item (move a question that can wait to Parked), and a `###` subheading that asks a
+  question;
+- a list item nested under a question or an invariant, other than its own `- Answer:` or
+  `- Gate:` line: a nested item's lines never count for the item it sits in;
 - an invariant with no id (`I1:`, `I2:`...), an id used twice, or no `Gate:` line naming the
   test or check that proves it. Write "None." when nothing must stay true.
 

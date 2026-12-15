@@ -6,6 +6,7 @@ import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, existsSync, symlin
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import {
   blankConcept,
@@ -385,6 +386,16 @@ test('concept ready and confirm through the CLI', () => {
   const good = run('concept', 'ready', slug);
   assert.equal(good.status, 0, good.stderr);
   assert.match(good.stdout, /is ready to confirm/);
+  // a confirmation that doesn't check out is never reported as confirmed in the JSON
+  writeFileSync(join(root, conceptFile(slug)), setConceptStatus(readyConcept(), 'confirmed'));
+  const fileNow = conceptFile(slug);
+  const digest = 'sha256:' + createHash('sha256').update(readFileSync(join(root, fileNow))).digest('hex');
+  writeFileSync(join(root, '.sureship/work', slug, 'confirmation.json'), JSON.stringify({ schema: 'sureship/concept-confirmation@1', slug, file: fileNow, digest, commit: 'c'.repeat(40), by: 'Zach', at: NOW.toISOString(), signature: { alg: 'ed25519', keyId: KEY.keyId, value: 'AAAA' } }));
+  const forged = JSON.parse(run('concept', 'ready', slug, '--json').stdout);
+  assert.equal(forged.confirmed, false);
+  assert.equal(forged.verified, false);
+  assert.match(run('concept', 'ready', slug).stdout, /its confirmation is unverified/);
+  writeFileSync(join(root, conceptFile(slug)), readyConcept({ status: 'ready' }));
   // no terminal here, so nobody can confirm
   const confirm = run('concept', 'confirm', slug);
   assert.equal(confirm.status, 1);
@@ -509,9 +520,32 @@ test('ready refuses markdown that hides text from the check', () => {
   const sub = readyConcept({ status: 'ready', questions: '### Buyers\n\n- Who can cancel an order?\n  - Answer: the buyer, until it ships.' });
   assert.deepEqual(problems(sub), []);
   assert.equal(questionsOf('- Who can cancel?\n  - Answer: the buyer.').length, 1);
-  // a question nested under an answered one is refused
-  const nested = readyConcept({ status: 'ready', questions: '- Who can cancel an order?\n  Answer: the buyer.\n  - And after it ships?' });
-  assert.match(problems(nested).join('\n'), /"And after it ships\?" is a question nested under another/);
+  // any other item nested in a question or an invariant is refused, and never lends its lines
+  const qs = (questions) => problems(readyConcept({ status: 'ready', questions })).join('\n');
+  assert.match(qs('- Who can cancel an order?\n  Answer: the buyer.\n  - And after it ships?'), /"And after it ships\?" is a list item nested under "Who can cancel an order\?"/);
+  assert.match(qs('- Who cancels?\n  Answer: buyer.\n  - Refund window: 14 or 30 days?'), /"Refund window: 14 or 30 days\?" is a list item nested/);
+  assert.match(qs('- Who cancels?\n  Answer: buyer.\n  - And after it ships? (ask finance)'), /is a list item nested/);
+  assert.match(qs('- Who cancels?\n  - Sub point\n    Answer: buyer.'), /an open question: "Who cancels\?"/);
+  const inv = (invariants) => problems(readyConcept({ status: 'ready', invariants })).join('\n');
+  assert.match(inv('- I1: x\n  Gate: t\n  - I2: y'), /Invariants: "I2: y" is a list item nested under "I1: x"/);
+  assert.match(inv('- I1: x\n  - I2: y\n    Gate: t'), /Invariants: I1 has no gate/);
+  assert.deepEqual(inv('- I1: x\n  - Gate: t'), '');
+  // a subheading that asks a question is an open question
+  assert.match(qs('### Who pays for return shipping?\n\n- Who can cancel an order?\n  Answer: the buyer.'), /"### Who pays for return shipping\?" is not a list item/);
+  // a heading over === whose text runs over an indented line, or a tab
+  const two = readyConcept({ status: 'ready' }).replace('Refunding twice if the button is pressed twice.', 'Refunding twice.\n\nQuestions\n    ledger\n===\n\n- Who pays?');
+  assert.match(problems(two).join('\n'), /\("Questions ledger"\) reads as a heading/);
+  const tab = readyConcept({ status: 'ready' }).replace('Refunding twice if the button is pressed twice.', 'Refunding twice.\n\nOpen\n\tthings\n---');
+  assert.match(problems(tab).join('\n'), /\("Open things"\) reads as a heading/);
+  // a list or quote followed by a rule is ordinary markdown
+  assert.deepEqual(problems(readyConcept({ status: 'ready' }).replace('- Partial cancels.\n', '- Partial cancels.\n  and more\n---\n\n> a quote\n---\n')), []);
+  // a code span closed on a later line doesn't make a later comment ambiguous
+  assert.deepEqual(problems(readyConcept({ status: 'ready' }).replace('Refunding twice if the button is pressed twice.', 'Use `retry\nnow` here.\nSee <!-- n --> it.')), []);
+  // an inline comment that runs past its paragraph, and a comment on a line indented as code
+  const inline = readyConcept({ status: 'ready', questions: '- Who can cancel an order?\n  Answer: the buyer. <!-- n\n\n- Who pays?\n\n-->' });
+  assert.match(problems(inline).join('\n'), /opens mid-line and isn't closed before the paragraph ends/);
+  const code = readyConcept({ status: 'ready' }).replace('Refunding twice if the button is pressed twice.', 'Refunding twice.\n\n    <!-- in code\n\n- Who pays?\n\n-->');
+  assert.match(problems(code).join('\n'), /is on a line indented as code/);
 });
 
 test('confirm refuses a linked confirmation.json before it asks or writes anything', async () => {

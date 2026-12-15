@@ -113,18 +113,32 @@ const ITEM_RE = /^ {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+(.*)$/;
 /**
  * The top-level list items of a section body, as reader-visible text (comments and fenced
  * code left out). An item runs until the next top-level item, or until a blank line followed
- * by a line that isn't indented.
+ * by a line that isn't indented. A list item indented to its parent's text is nested in it,
+ * as a reader sees it: it is kept apart in `nested`, so its lines never stand in for the
+ * parent's own. Each item: { text, lines, own, nested: [{ text, lines }] }.
  */
 export function listItems(body) {
   const lines = visibleLines(body);
   const items = [];
   let cur = null;
+  let sub = null;
   let blank = false;
+  const add = (to, line) => {
+    to.lines.push(line.trim());
+    to.text = to.lines.join('\n');
+  };
   for (const line of lines) {
     const m = ITEM_RE.exec(line);
-    // an item indented to its parent's text is nested in it, as a reader sees it
-    if (m && !(cur && !blank && leading(line) >= cur.indent) && !(cur && blank && leading(line) >= cur.indent)) {
-      cur = { text: m[1].trim(), lines: [m[1].trim()], indent: line.length - m[1].length };
+    if (m && cur && leading(line) >= cur.indent) {
+      sub = { text: m[1].trim(), lines: [m[1].trim()], indent: line.length - m[1].length };
+      cur.nested.push(sub);
+      add(cur, line);
+      blank = false;
+      continue;
+    }
+    if (m) {
+      cur = { text: m[1].trim(), lines: [m[1].trim()], own: [m[1].trim()], nested: [], indent: line.length - m[1].length };
+      sub = null;
       items.push(cur);
       blank = false;
       continue;
@@ -134,22 +148,32 @@ export function listItems(body) {
       continue;
     }
     if (cur && (!blank || /^( {2,}|\t)/.test(line))) {
-      cur.lines.push(line.trim());
-      cur.text = cur.lines.join('\n');
+      if (sub && leading(line) >= sub.indent) add(sub, line);
+      else {
+        sub = null;
+        cur.own.push(line.trim());
+      }
+      add(cur, line);
       blank = false;
       continue;
     }
     cur = null; // prose after the list
+    sub = null;
     blank = false;
   }
   return items;
+}
+
+/** A nested item that is only a `Label: value` line for its parent, such as `- Answer: yes`. */
+function fieldLine(nested, labels) {
+  return labels.some((l) => new RegExp(`^(?:\\*\\*|__)?${l}(?:\\*\\*|__)?[ \\t]*:`, 'i').test(nested.lines[0]));
 }
 
 function leading(line) {
   return /^ */.exec(line)[0].length;
 }
 
-/** Reader-visible lines that are not part of any top-level list item, nor a ### subheading. */
+/** Reader-visible lines that are not part of any top-level list item, nor a ### subheading (one that asks a question still counts). */
 function outsideItems(body) {
   const loose = [];
   let inItem = false;
@@ -159,7 +183,7 @@ function outsideItems(body) {
       inItem = true;
       blank = false;
     } else if (!line.trim()) blank = true;
-    else if (/^ {0,3}#{3,6}([ \t]|$)/.test(line)) {
+    else if (/^ {0,3}#{3,6}([ \t]|$)/.test(line) && !/\?[ \t]*#*[ \t]*$/.test(line)) {
       inItem = false;
       blank = false;
     }
@@ -186,7 +210,9 @@ const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})(.*)$/;
  * line (so line numbers stay) and every code block and code span as written: a `<!--` inside
  * fenced code or a `code span` is text, not a comment. Returns { text, unclosed, ambiguous }:
  * unclosed is the line of a comment that never closes, which hides everything after it, and
- * ambiguous the line of a `<!--` that may sit inside a code span running over several lines.
+ * ambiguous { line, why } a comment whose reach a reader may see differently: one that starts
+ * inside a code span running over several lines ('span'), one opened mid-line that runs past
+ * the end of its paragraph ('inline'), or one on a line indented as code ('indented').
  */
 export function stripComments(text) {
   const raw = String(text ?? '');
@@ -195,11 +221,16 @@ export function stripComments(text) {
   const out = [];
   let fence = null;
   let comment = null; // line where the open comment started
-  let tick = null; // a backtick run with no close on its own line: a code span may run on
-  let ambiguous = null;
+  let tick = null; // { line, len }: a backtick run with no close on its own line, so a code span may run on
+  let ambiguous = null; // { line, why }
+  let commentBlock = false; // the open comment starts its line, so it runs past blank lines
   for (let i = 0; i < lines.length; i++) {
     let line = lines[i];
-    if (!line.trim()) tick = null; // a code span never crosses a blank line
+    if (!line.trim()) {
+      tick = null; // a code span never crosses a blank line
+      // an inline comment ends with its paragraph: a reader then sees `<!--` as text
+      if (comment != null && !commentBlock) ambiguous ??= { line: comment, why: 'inline' };
+    }
     if (comment == null && fence) {
       const f = FENCE_OPEN.exec(line);
       if (f && f[1][0] === fence.ch && f[1].length >= fence.len && !f[2].trim()) fence = null;
@@ -230,12 +261,18 @@ export function stripComments(text) {
       }
       if (line[k] === '`') {
         const run = /^`+/.exec(line.slice(k))[0];
+        if (tick && run.length === tick.len) {
+          tick = null; // closes the span opened on an earlier line
+          kept += run;
+          k += run.length;
+          continue;
+        }
         const end = line.indexOf(run, k + run.length);
         // a span closes only on a run of exactly the same length
         let close = end;
         while (close !== -1 && line[close + run.length] === '`') close = line.indexOf(run, close + run.length + 1);
         if (close === -1) {
-          tick ??= i + 1;
+          tick ??= { line: i + 1, len: run.length };
           kept += run;
           k += run.length;
         } else {
@@ -245,7 +282,9 @@ export function stripComments(text) {
         continue;
       }
       if (line.startsWith('<!--', k)) {
-        if (tick != null) ambiguous ??= i + 1;
+        if (tick != null) ambiguous ??= { line: i + 1, why: 'span' };
+        if (/^( {4,}|\t)/.test(line)) ambiguous ??= { line: i + 1, why: 'indented' };
+        commentBlock = !line.slice(0, k).trim() && /^ {0,3}$/.test(line.slice(0, k));
         comment = i + 1;
         k += 4;
         if (line.startsWith('>', k) || line.startsWith('->', k)) {
@@ -282,12 +321,18 @@ function unsettled(v, { noneCounts = false } = {}) {
  */
 function field(item, label) {
   const deco = '(?:\\*\\*|__)?';
-  const start = new RegExp(`^(?:[-*+][ \\t]+)?${deco}${label}${deco}[ \\t]*:${deco}[ \\t]*(.*)$`, 'i');
-  for (const line of item.lines.slice(1)) {
+  const start = new RegExp(`^${deco}${label}${deco}[ \\t]*:${deco}[ \\t]*(.*)$`, 'i');
+  // the item's own lines, then a nested item that is only this field: never a line that
+  // belongs to another nested item
+  for (const line of item.own.slice(1)) {
     const m = start.exec(line);
     if (m) return m[1].trim();
   }
-  const inline = new RegExp(`[?.!)][ \\t]+(?:[—–-][ \\t]+)?${deco}${label}${deco}[ \\t]*:${deco}[ \\t]*(.*)$`, 'i').exec(item.lines[0]);
+  for (const n of item.nested) {
+    const m = fieldLine(n, [label]) ? start.exec(n.text) : null;
+    if (m) return m[1].trim();
+  }
+  const inline = new RegExp(`[?.!)][ \\t]+(?:[—–-][ \\t]+)?${deco}${label}${deco}[ \\t]*:${deco}[ \\t]*(.*)$`, 'i').exec(item.own[0]);
   return inline ? inline[1].trim() : null;
 }
 
@@ -331,12 +376,22 @@ export function parseConcept(text) {
   // a line over a --- or === line is a heading to a reader, whatever its text: the check
   // only reads ## sections, so any such heading would hide what follows from it
   const setext = [];
-  for (let i = 0; i + 1 < sc.lines.length; i++) {
+  for (let i = 1; i < sc.lines.length; i++) {
     if (fm.end != null && i <= fm.end) continue;
-    const line = sc.lines[i];
-    if (sc.inFence[i] || sc.inFence[i + 1] || !line.trim() || !/^ {0,3}\S/.test(line)) continue;
-    if (/^ {0,3}(#|(=+|-+)[ \t]*$)/.test(line) || ITEM_RE.test(line)) continue;
-    if (/^ {0,3}(=+|-+)[ \t]*$/.test(sc.lines[i + 1])) setext.push({ line: i + 1, text: line.trim() });
+    if (sc.inFence[i] || !/^ {0,3}(=+|-+)[ \t]*$/.test(sc.lines[i])) continue;
+    // the paragraph the underline sits under: every line back to a blank line, a fence, a
+    // heading or a rule. Its text is the heading, whatever the indentation of its lines.
+    let j = i - 1;
+    const run = [];
+    while (j >= 0 && !(fm.end != null && j <= fm.end) && !sc.inFence[j] && sc.lines[j].trim() && !/^ {0,3}(#{1,6}([ \t]|$)|(=+|-+|\*+|_+)[ \t]*$)/.test(sc.lines[j])) {
+      run.unshift(sc.lines[j]);
+      j -= 1;
+    }
+    if (!run.length) continue;
+    // under a list item or a quote, --- is a rule and === plain text; indented 4 or more
+    // after a blank line, the run is code
+    if (run.some((l) => ITEM_RE.test(l) || /^ {0,3}>/.test(l)) || /^( {4,}|\t)/.test(run[0])) continue;
+    setext.push({ line: i - run.length + 1, text: run.map((l) => l.trim()).join(' ') });
   }
   return {
     front: fm.data,
@@ -392,7 +447,15 @@ export function checkConceptReady(text, { file = CONCEPT_FILE } = {}) {
   }
   if (parsed.unclosedFence) problems.push(`the code block that opens on line ${parsed.unclosedFence} is never closed, so everything after it reads as code; close it`);
   if (parsed.unclosedComment) problems.push(`the HTML comment that opens on line ${parsed.unclosedComment} is never closed, so a reader sees nothing after it; close it with -->`);
-  if (parsed.ambiguousComment) problems.push(`line ${parsed.ambiguousComment}: an HTML comment starts where a \`code span\` may still be open from an earlier line, so it's unclear what a reader sees: keep the code span on one line, or move the comment`);
+  if (parsed.ambiguousComment) {
+    const { line, why } = parsed.ambiguousComment;
+    const what = {
+      span: 'starts where a `code span` may still be open from an earlier line',
+      inline: 'opens mid-line and isn\'t closed before the paragraph ends, where a reader sees it as plain text',
+      indented: 'is on a line indented as code',
+    }[why];
+    problems.push(`line ${line}: an HTML comment ${what}, so it's unclear what a reader sees: close the comment on its own paragraph, or keep code spans on one line`);
+  }
   const oddLines = new Set(parsed.odd.map((o) => o.line));
   for (const h of parsed.setext) {
     if (oddLines.has(h.line)) continue;
@@ -422,9 +485,9 @@ export function checkConceptReady(text, { file = CONCEPT_FILE } = {}) {
       problems.push(`Questions ledger: "${brief(loose[0])}" is not a list item: write each question as \`- <question>\` with an \`Answer:\` line, so the check can tell whether it is answered`);
     }
   }
-  for (const q of questions) {
-    const nested = q.text.split('\n').slice(1).find((l) => /^([-*+]|\d{1,9}[.)])[ \t]+/.test(l) && /\?[ \t*_]*$/.test(l) && !/^([-*+]|\d{1,9}[.)])[ \t]+(?:\*\*|__)?[a-z][a-z ]{0,20}(?:\*\*|__)?[ \t]*:/i.test(l));
-    if (nested) problems.push(`Questions ledger: "${brief(nested.replace(/^([-*+]|\d{1,9}[.)])[ \t]+/, ''))}" is a question nested under another: give it its own \`- \` item with its own \`Answer:\` line`);
+  for (const item of ledger == null ? [] : listItems(ledger)) {
+    const other = item.nested.find((n) => !fieldLine(n, ['Answer']));
+    if (other) problems.push(`Questions ledger: "${brief(other.text)}" is a list item nested under "${brief(item.own[0])}", so the check can't tell whether it is answered: give it its own \`- \` item with its own \`Answer:\` line, or write it as part of the answer without a list marker`);
   }
   for (const q of questions.filter((x) => !x.answer)) {
     problems.push(`Questions ledger: an open question: "${brief(q.text)}": answer it on a line starting \`Answer:\`, or move it to Parked`);
@@ -434,6 +497,10 @@ export function checkConceptReady(text, { file = CONCEPT_FILE } = {}) {
   const invariants = invBody == null ? [] : invariantsOf(invBody);
   if (invBody != null && visibleLines(invBody).join('\n').trim() && !(saysNone(invBody) && !invariants.length) && outsideItems(invBody).length) {
     problems.push('Invariants: write each invariant as a list item (`- I1: ...` with a `Gate:` line), or "None." if nothing must stay true');
+  }
+  for (const item of invBody == null ? [] : listItems(invBody)) {
+    const other = item.nested.find((n) => !fieldLine(n, ['Gate']));
+    if (other) problems.push(`Invariants: "${brief(other.text)}" is a list item nested under "${brief(item.own[0])}": give each invariant its own \`- I<n>:\` item with its own \`Gate:\` line`);
   }
   const seen = new Set();
   for (const inv of invariants) {
