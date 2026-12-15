@@ -16,7 +16,7 @@ import { parseComment } from '../src/verdict.js';
 import { parseArgs, prNumber } from '../src/args.js';
 import { FakeGitHub, pr, KEY, OTHER_KEY, KEYS_SETTING } from './helpers.js';
 
-const BIN = fileURLToPath(new URL('../bin/sureship.js', import.meta.url));
+const BIN = fileURLToPath(new URL('../src/cli.js', import.meta.url));
 const isolated = () => {
   const env = { ...process.env, GITHUB_TOKEN: '', GH_TOKEN: '', XDG_CONFIG_HOME: mkdtempSync(join(tmpdir(), 'sureship-home-')) };
   delete env.SURESHIP_SIGNING_KEY;

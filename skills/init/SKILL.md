@@ -12,7 +12,7 @@ GitHub workflow that publishes the `sureship/verdict` check.
 
 Every Sureship step calls its command-line tool. Use the first that works:
 
-1. `node "$CLAUDE_PLUGIN_ROOT/bin/sureship.js"` when `CLAUDE_PLUGIN_ROOT` is set.
+1. `node "$CLAUDE_PLUGIN_ROOT/src/cli.js"` when `CLAUDE_PLUGIN_ROOT` is set.
 2. `npx -y sureship@0.1`.
 
 Below it is written as `sureship`.

@@ -1,15 +1,15 @@
 #!/usr/bin/env node
 import { readFileSync } from 'node:fs';
-import { parseArgs, prNumber } from '../src/args.js';
-import { loadConfig } from '../src/config.js';
-import { GitHub, resolveRepo, resolveToken } from '../src/github.js';
-import { repoRoot } from '../src/git.js';
-import { runInit } from '../src/commands/init.js';
-import { runCheck } from '../src/commands/check.js';
-import { runShip, Refused } from '../src/commands/ship.js';
-import { runGatesCommand } from '../src/commands/gates.js';
-import { prepareReview, submitReview } from '../src/commands/review.js';
-import { runKeysNew, runKeysShow } from '../src/commands/keys.js';
+import { parseArgs, prNumber } from './args.js';
+import { loadConfig } from './config.js';
+import { GitHub, resolveRepo, resolveToken } from './github.js';
+import { repoRoot } from './git.js';
+import { runInit } from './commands/init.js';
+import { runCheck } from './commands/check.js';
+import { runShip, Refused } from './commands/ship.js';
+import { runGatesCommand } from './commands/gates.js';
+import { prepareReview, submitReview } from './commands/review.js';
+import { runKeysNew, runKeysShow } from './commands/keys.js';
 
 const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 
