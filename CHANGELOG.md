@@ -39,8 +39,10 @@
   `.sureship/releases/<version>/qa.md`: each pull request merged since the tag, grouped by area,
   with the files it changed, its own test steps and a "Check again" box for each lesson whose
   paths it touches, plus any commit pushed without a pull request. It finds pull requests from
-  merge and squash commits, and rebase merges through GitHub. It never overwrites a checklist
-  without `--force`. `--version` now takes a value for `qa`; `sureship --version` still prints
+  merge and squash commits, and rebase merges through GitHub, skips a released branch merged
+  back, and marks a change reverted in the same release. Suggested steps for pull requests with
+  none go in `suggested.json` beside the checklist. It never overwrites a checklist without
+  `--force`. `--version` now takes a value for `qa`; `sureship --version` still prints
   Sureship's own.
 - Review findings can carry a topic in `tags`. The review skill asks for one, reusing a
   lesson's topic for the same mistake.

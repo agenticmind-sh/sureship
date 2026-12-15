@@ -41,7 +41,7 @@ Usage:
       Check the settings, the reviewer key, the workflow and that the check is required.
   sureship qa --since <tag> [--version <v>] [--to <ref>] [--offline] [--dry-run] [--force] [--json]
       Write .sureship/releases/<version>/qa.md: each pull request merged since the tag, with
-      what to test and how, grouped by area.
+      what to test and how, grouped by area. Steps in suggested.json beside it fill the gaps.
   sureship work new <name> [--title <text>] [--pr <n>] [--owner <name>] [--path review-only]
       Start a work item in .sureship/work/<name>/, committed with the code.
   sureship work link <name> <pr>
@@ -206,7 +206,13 @@ async function main(argv) {
           reason = e.message;
         }
       }
-      const r = await runQa({ root, gh, since: args.since, to: typeof args.to === 'string' ? args.to : 'HEAD', version: args.version, force: args.force, dryRun: args.dryRun });
+      let baseBranches = null;
+      try {
+        baseBranches = loadConfig(root).baseBranches;
+      } catch {
+        baseBranches = null; // qa works without settings; a rebase merge is then matched on any branch
+      }
+      const r = await runQa({ root, gh, since: args.since, to: args.to ?? 'HEAD', version: args.version, baseBranches, force: args.force, dryRun: args.dryRun });
       if (args.json) {
         console.log(JSON.stringify({ file: r.file, written: r.written, release: r.release }, null, 2));
         return 0;
@@ -218,6 +224,8 @@ async function main(argv) {
       const missing = r.release.prs.filter((p) => !p.steps).length;
       console.log(`sureship qa: wrote ${r.file} with ${r.release.prs.length} pull request${r.release.prs.length === 1 ? '' : 's'}${r.release.direct.length ? ` and ${r.release.direct.length} commit${r.release.direct.length === 1 ? '' : 's'} pushed without one` : ''}.`);
       if (missing) console.log(`  ${missing} of them give no test steps; the qa skill can suggest steps from each change.`);
+      const reverted = r.release.prs.filter((p) => p.revertedBy).length;
+      if (reverted) console.log(`  ${reverted} ${reverted === 1 ? 'was' : 'were'} reverted in this release.`);
       if (!gh) console.log(`  Read from git only (${reason}), so titles and steps come from commit messages.`);
       return 0;
     }

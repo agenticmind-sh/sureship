@@ -20,7 +20,7 @@ export const VERSION_PATTERN = '^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$';
 const SHA_PATTERN = '^[0-9a-f]{40}$';
 
 /** Headings that start a pull request's test steps. */
-const TEST_HEADING = /^(how (to|do i|can i|we) (test|verify|check|qa)( (it|this|the change))?|testing( (steps|instructions|notes|done))?|test (plan|steps|instructions|notes)|tests?|qa( (steps|notes))?|manual (testing|test|checks?)|steps to (test|verify|reproduce the fix)|to test|verification|verify)$/i;
+const TEST_HEADING = /^(how (to|do i|can i|we) (test|verify|check|qa)( (it|this|the change))?|testing( (steps|instructions|notes|done))?|test (plan|steps|instructions|notes)|qa( (steps|notes))?|manual (testing|test|checks?)|steps to (test|verify|reproduce the fix)|to test|verification|verify)$/i;
 const MAX_STEP_LINES = 25;
 const MAX_STEP_CHARS = 2000;
 
@@ -41,7 +41,7 @@ export const releaseSchema = {
       type: 'array',
       items: {
         type: 'object',
-        required: ['number', 'title', 'commits', 'files', 'area', 'areas', 'steps', 'regressions'],
+        required: ['number', 'title', 'commits', 'files', 'area', 'areas', 'steps', 'source', 'regressions'],
         additionalProperties: false,
         properties: {
           number: { type: 'integer', min: 1 },
@@ -53,7 +53,9 @@ export const releaseSchema = {
           area: { type: 'string', minLength: 1 },
           areas: { type: 'array', items: { type: 'string', minLength: 1 } },
           steps: { type: ['array', 'null'], items: { type: 'string' } },
-          stepsFrom: { type: ['string', 'null'], enum: ['pull request', 'commit message', null] },
+          source: { type: 'string', enum: ['pull request', 'commit message'] },
+          stepsBy: { type: ['string', 'null'], enum: ['author', 'suggested', null] },
+          revertedBy: { type: ['string', 'null'] },
           regressions: {
             type: 'array',
             items: {
@@ -77,10 +79,25 @@ export const releaseSchema = {
           sha: { type: 'string', pattern: SHA_PATTERN },
           subject: { type: 'string' },
           files: { type: 'array', items: { type: 'string' } },
+          revertedBy: { type: ['string', 'null'] },
           area: { type: 'string', minLength: 1 },
         },
       },
     },
+  },
+};
+
+export const SUGGESTED_FILE = 'suggested.json';
+
+/** Test steps suggested for pull requests that have none, kept beside the checklist. */
+export const suggestionsSchema = {
+  type: 'object',
+  required: ['schema', 'steps'],
+  additionalProperties: false,
+  properties: {
+    schema: { type: 'string', enum: ['sureship/qa-suggestions@1'] },
+    by: { type: ['string', 'null'] },
+    steps: { type: 'object', additionalProperties: { type: 'array', items: { type: 'string', minLength: 1 } } },
   },
 };
 
@@ -103,9 +120,7 @@ export function prFromCommit(subject, body = '') {
  */
 export function testSteps(text) {
   if (!text) return null;
-  // eslint-disable-next-line no-control-regex
-  const clean = String(text).replace(/<!--[\s\S]*?(-->|$)/g, '').replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '');
-  const lines = clean.split('\n');
+  const lines = setextToAtx(cleanText(text).split('\n'));
   const heading = (l) => {
     const h = /^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/.exec(l);
     if (h) return { level: h[1].length, text: h[2] };
@@ -127,9 +142,54 @@ export function testSteps(text) {
     while (out.length && !out[0].trim()) out.shift();
     while (out.length && !out.at(-1).trim()) out.pop();
     if (!out.length) return null;
-    return capSteps(out.map((l) => l.replace(/^(\s*[-*+]\s+)\[[xX]\]/, '$1[ ]').replace(/\s+$/, '')));
+    return safeSteps(out);
   }
   return null;
+}
+
+function cleanText(text) {
+  // eslint-disable-next-line no-control-regex
+  return String(text).replace(/<!--[\s\S]*?(-->|$)/g, '').replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '');
+}
+
+const FENCE = /^\s*(```|~~~)/;
+
+/** "Title" over "-----" or "=====" is a heading too: rewrite it as "## Title" or "# Title". */
+function setextToAtx(lines) {
+  const out = [];
+  let fence = false;
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    if (FENCE.test(l)) fence = !fence;
+    const under = !fence && i + 1 < lines.length ? /^\s{0,3}(=+|-+)\s*$/.exec(lines[i + 1]) : null;
+    if (under && l.trim() && !/^\s{0,3}([-*+>#]|\d+[.)])\s/.test(l) && !/^\s{0,3}(=+|-+)\s*$/.test(l) && !/^\s{4}/.test(l)) {
+      out.push(`${under[1][0] === '=' ? '#' : '##'} ${l.trim()}`);
+      i++;
+      continue;
+    }
+    out.push(l);
+  }
+  return out;
+}
+
+/** Make copied lines safe in the checklist: ticks cleared, HTML escaped outside code, length capped. */
+function safeSteps(lines) {
+  let fence = false;
+  const out = lines.map((raw) => {
+    const l = raw.replace(/\s+$/, '');
+    if (FENCE.test(l)) {
+      fence = !fence;
+      return l;
+    }
+    if (fence) return l;
+    return escapeHtml(l.replace(/^(\s*[-*+]\s+)\[[xX]\]/, '$1[ ]'));
+  });
+  return capSteps(out);
+}
+
+/** Keep raw HTML (a <details>, a <script>) from changing how the checklist renders. */
+export function escapeHtml(text) {
+  return String(text).replace(/&(?![a-zA-Z]+;|#\d+;)/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
 function capSteps(lines) {
@@ -148,25 +208,36 @@ function capSteps(lines) {
   return out;
 }
 
+const SHA_RE = new RegExp(SHA_PATTERN);
+
+/** The release branch's own commits after `sinceSha`, oldest first. Messages are read one at a time, never split from a stream. */
 function commitsBetween(root, sinceSha, toSha) {
-  const raw = git(['log', '--first-parent', '--reverse', '--format=%H%x1f%s%x1f%b%x1e', `${sinceSha}..${toSha}`], root);
-  return raw
-    .split('\x1e')
-    .map((r) => r.replace(/^\n/, ''))
-    .filter(Boolean)
-    .map((r) => {
-      const [sha, subject, body = ''] = r.split('\x1f');
-      return { sha, subject, body: body.trim() };
-    });
+  const shas = git(['rev-list', '--first-parent', '--reverse', `${sinceSha}..${toSha}`], root).split('\n').filter(Boolean);
+  return shas.map((sha) => {
+    if (!SHA_RE.test(sha)) throw new Error(`git listed "${oneLine(sha, 60)}", which is not a commit`);
+    const subject = git(['show', '-s', '--format=%s', '--end-of-options', sha], root);
+    const body = git(['show', '-s', '--format=%b', '--end-of-options', sha], root);
+    const parents = git(['show', '-s', '--format=%P', '--end-of-options', sha], root).split(' ').filter(Boolean);
+    return { sha, subject, body: body.trim(), parents };
+  });
 }
 
 function filesOf(root, sha) {
-  const out = git(['diff', '--name-only', '--no-renames', `${sha}^1`, sha], root);
-  return out ? out.split('\n') : [];
+  const out = git(['-c', 'core.quotePath=false', 'diff', '--name-only', '--no-renames', '-z', '--end-of-options', `${sha}^1`, sha], root);
+  return out.split('\0').filter(Boolean);
+}
+
+/** The pull request or commit a revert commit undoes, from `Revert "..."` and "This reverts commit <sha>". */
+function revertOf(subject, body) {
+  const m = /^Revert "(.*)"(?:\s*\(#\d+\))?\s*$/.exec(subject);
+  if (!m) return null;
+  const sha = /This reverts commit ([0-9a-f]{40})/.exec(body)?.[1] || null;
+  return { pr: prFromCommit(m[1])?.number ?? null, sha };
 }
 
 function resolveCommit(root, ref, what) {
-  if (!ref || typeof ref !== 'string' || ref.startsWith('-')) throw new Error(`${what} is required`);
+  if (!ref || ref === true) throw new Error(`${what} needs a tag or commit`);
+  if (typeof ref !== 'string' || ref.startsWith('-')) throw new Error(`"${oneLine(String(ref), 60)}" is not a tag or commit`);
   const sha = tryGit(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], root);
   if (!sha) throw new Error(`there is no tag or commit "${ref}" here (fetch tags with \`git fetch --tags\`)`);
   return sha;
@@ -207,33 +278,41 @@ export function resolveVersion(root, since, given) {
 }
 
 /** Everything merged between `since` and `to`, read from git and, when it can, GitHub. */
-export async function collectRelease({ root, gh = null, since, to = 'HEAD', version, now = new Date() }) {
+export async function collectRelease({ root, gh = null, since, to = 'HEAD', version, baseBranches = null, suggestions = null, now = new Date() }) {
   const sinceSha = resolveCommit(root, since, 'the last release (--since <tag>)');
   const toSha = resolveCommit(root, to, 'the release commit (--to)');
   if (tryGit(['merge-base', '--is-ancestor', sinceSha, toSha], root) === null) {
     throw new Error(`${since} is not an earlier commit of ${to}, so "merged since" means nothing here`);
   }
+  const inRelease = (sha) => sha && tryGit(['merge-base', '--is-ancestor', sha, toSha], root) !== null && tryGit(['merge-base', '--is-ancestor', sha, sinceSha], root) === null;
   const { lessons } = loadLessons(root);
   const byNumber = new Map();
   const direct = [];
+  const reverts = [];
+  const prOfSha = new Map();
   for (const c of commitsBetween(root, sinceSha, toSha)) {
+    // a merge of a branch that was already released (a release branch merged back) brings nothing new
+    if (c.parents.length > 1 && c.parents.slice(1).every((p) => tryGit(['merge-base', '--is-ancestor', p, sinceSha], root) !== null)) continue;
     let pr = prFromCommit(c.subject, c.body);
     if (!pr && gh) {
       // a rebase merge leaves no number in the subject: ask GitHub which pull request it came from
-      const merged = (await gh.commitPulls(c.sha)).filter((p) => p.mergedAt);
-      if (merged.length === 1) pr = { number: merged[0].number, title: merged[0].title, body: '' };
+      const merged = (await gh.commitPulls(c.sha)).filter((p) => p.mergedAt && (!baseBranches || baseBranches.includes(p.baseRef)));
+      if (merged.length === 1) pr = { number: merged[0].number, title: merged[0].title, body: '', viaGitHub: true };
     }
     const files = filesOf(root, c.sha);
+    const revert = revertOf(c.subject, c.body);
+    if (revert) reverts.push({ ...revert, by: pr ? `#${pr.number}` : `\`${c.sha.slice(0, 7)}\`` });
     if (!pr) {
-      direct.push({ sha: c.sha, subject: oneLine(c.subject, 200), files, area: areasOf(files, lessons).area });
+      direct.push({ sha: c.sha, subject: oneLine(c.subject, 200), files, area: areasOf(files, lessons).area, revertedBy: null });
       continue;
     }
+    prOfSha.set(c.sha, pr.number);
     const seen = byNumber.get(pr.number);
     if (seen) {
       seen.commits.push(c.sha);
       for (const f of files) seen.files.add(f);
     } else {
-      byNumber.set(pr.number, { number: pr.number, title: pr.title, body: pr.body, commits: [c.sha], files: new Set(files) });
+      byNumber.set(pr.number, { number: pr.number, title: pr.title, body: pr.body, commits: [c.sha], files: new Set(files), subject: c.subject });
     }
   }
   const prs = [];
@@ -241,7 +320,7 @@ export async function collectRelease({ root, gh = null, since, to = 'HEAD', vers
     let { title, body } = p;
     let author = null;
     let url = null;
-    let stepsFrom = 'commit message';
+    let source = 'commit message';
     let live = null;
     if (gh) {
       try {
@@ -250,18 +329,33 @@ export async function collectRelease({ root, gh = null, since, to = 'HEAD', vers
         if (e.status !== 404) throw e; // a number that isn't a pull request here: go by the commit
       }
     }
+    if (live && !(live.merged && (inRelease(live.mergeCommitSha) || p.commits.includes(live.mergeCommitSha)))) {
+      // "(#12)" in a subject, but #12 didn't merge in this release: the commit stands on its own
+      for (const sha of p.commits) {
+        const files = filesOf(root, sha);
+        direct.push({ sha, subject: oneLine(p.subject, 200), files, area: areasOf(files, lessons).area, revertedBy: null });
+        prOfSha.delete(sha);
+      }
+      continue;
+    }
     if (live) {
       title = live.title || title;
       body = live.body;
       author = live.author || null;
       url = live.url || null;
-      stepsFrom = 'pull request';
+      source = 'pull request';
     }
     const files = [...p.files].sort();
-    const steps = testSteps(body);
+    let steps = testSteps(body);
+    let stepsBy = steps ? 'author' : null;
+    const suggested = suggestions?.steps?.[String(p.number)];
+    if (!steps && suggested) {
+      steps = safeSteps(cleanText(suggested.join('\n')).split('\n'));
+      stepsBy = 'suggested';
+    }
     const regressions = [];
     for (const l of matchLessons(lessons, files)) {
-      if (!regressions.some((r) => r.rule === l.rule)) regressions.push({ rule: oneLine(l.rule, 240), area: l.area, from: l.from || [] });
+      if (!regressions.some((r) => r.rule === l.rule)) regressions.push({ rule: escapeHtml(oneLine(l.rule, 240)), area: l.area, from: l.from || [] });
     }
     let work = null;
     try {
@@ -271,18 +365,31 @@ export async function collectRelease({ root, gh = null, since, to = 'HEAD', vers
     }
     prs.push({
       number: p.number,
-      title: oneLine(title, 200) || `Pull request #${p.number}`,
+      title: escapeHtml(oneLine(title, 200)) || `Pull request #${p.number}`,
       author,
       url,
       commits: p.commits,
       files,
       ...areasOf(files, lessons),
       steps,
-      stepsFrom: steps ? stepsFrom : null,
+      source,
+      stepsBy,
+      revertedBy: null,
       regressions,
       work,
     });
   }
+  // a change reverted in the same release: there is nothing to test but that it's gone
+  for (const r of reverts) {
+    const number = r.pr ?? (r.sha ? prOfSha.get(r.sha) : undefined);
+    const target = number ? prs.find((p) => p.number === number) : direct.find((d) => d.sha === r.sha);
+    if (target && !target.revertedBy) target.revertedBy = r.by;
+  }
+  if (suggestions) {
+    const stray = Object.keys(suggestions.steps).filter((n) => !prs.some((p) => String(p.number) === n));
+    if (stray.length) throw new Error(`${SUGGESTED_FILE} has steps for ${stray.map((n) => `#${n}`).join(', ')}, which ${stray.length === 1 ? "isn't" : "aren't"} in this release`);
+  }
+  for (const d of direct) d.subject = escapeHtml(d.subject);
   const release = {
     schema: 'sureship/release-qa@1',
     version,
@@ -315,8 +422,9 @@ export function renderChecklist(r) {
       (r.direct.length ? `, and ${plural(r.direct.length, 'commit')} pushed without one.` : '.'),
     `Made by \`sureship qa --since ${r.since}\` on ${r.generatedAt.slice(0, 10)}${r.checkedGitHub ? '' : ', from git only'}.`,
     '',
-    'Tick each box once it is checked. Test steps are copied as their authors wrote them. "Check',
-    'again" lines are rules from lessons in `.sureship/lessons/` whose paths the change touches.',
+    'Tick each box once it is checked. Test steps are copied as their authors wrote them, unless',
+    'they are marked as suggested. "Check again" lines are rules from lessons in',
+    '`.sureship/lessons/` whose paths the change touches.',
   ];
   for (const area of areas) {
     const prs = r.prs.filter((p) => p.area === area);
@@ -329,12 +437,17 @@ export function renderChecklist(r) {
       const others = p.areas.filter((a) => a !== area);
       if (others.length) lines.push(`  - Also touches: ${others.join(', ')}`);
       if (p.work) lines.push(`  - Work item: ${p.work}`);
+      if (p.revertedBy) {
+        lines.push(`  - Reverted in this release by ${p.revertedBy}: check that the change is gone.`);
+        continue;
+      }
       if (p.steps) {
-        lines.push(`  - How to test, from the ${p.stepsFrom}:`, '');
+        const head = p.stepsBy === 'suggested' ? `suggested from the change, since the ${p.source} gives none` : `from the ${p.source}`;
+        lines.push(`  - How to test, ${head}:`, '');
         for (const s of p.steps) lines.push(s.trim() ? `    ${s}` : '');
         lines.push('');
       } else {
-        lines.push(`  - How to test: the ${r.checkedGitHub ? 'pull request' : 'commit message'} gives no test steps. Read the change and check the behaviour it affects.`);
+        lines.push(`  - How to test: the ${p.source} gives no test steps. Read the change and check the behaviour it affects.`);
       }
       for (const g of p.regressions) {
         const from = g.from.length ? ` (lesson from ${g.from.map((n) => `#${n}`).join(', ')})` : ` (lesson in ${g.area})`;
@@ -343,22 +456,51 @@ export function renderChecklist(r) {
     }
   }
   if (r.direct.length) {
-    lines.push('', '## Pushed without a pull request', '', 'These commits were never reviewed through a pull request. Check each one.', '');
-    for (const d of r.direct) lines.push(`- [ ] \`${d.sha.slice(0, 7)}\` ${d.subject.replace(/`/g, '')} (${d.area}): ${fileList(d.files)}`);
+    const why = r.checkedGitHub
+      ? 'GitHub ties these commits to no pull request merged here, so they were not reviewed through one. Check each one.'
+      : 'These commits name no pull request. Some may be rebase merges, which only GitHub can tell; run qa with GitHub access to know. Check each one.';
+    lines.push('', '## Pushed without a pull request', '', why, '');
+    for (const d of r.direct) {
+      const rev = d.revertedBy ? ` Reverted in this release by ${d.revertedBy}: check that it is gone.` : '';
+      lines.push(`- [ ] \`${d.sha.slice(0, 7)}\` ${d.subject.replace(/`/g, '')} (${d.area}): ${fileList(d.files)}.${rev}`);
+    }
   }
   return lines.join('\n').replace(/\n{3,}/g, '\n\n') + '\n';
 }
 
+/** Suggested steps for this release, written by the qa skill, or null when there are none. */
+export function loadSuggestions(root, version) {
+  const rel = `${RELEASES_DIR}/${version}/${SUGGESTED_FILE}`;
+  let text;
+  try {
+    text = readFileSync(join(root, rel), 'utf8');
+  } catch {
+    return null;
+  }
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch (e) {
+    throw new Error(`${rel} is not valid JSON: ${e.message}`);
+  }
+  assertValid(value, suggestionsSchema, rel);
+  const bad = Object.keys(value.steps).find((k) => !/^[1-9]\d*$/.test(k));
+  if (bad) throw new Error(`${rel}: "${oneLine(bad, 40)}" is not a pull request number`);
+  return value;
+}
+
 /** The whole command: collect, render and write .sureship/releases/<version>/qa.md. */
-export async function runQa({ root, gh = null, since, to = 'HEAD', version, force = false, dryRun = false, now = new Date() }) {
+export async function runQa({ root, gh = null, since, to = 'HEAD', version, baseBranches = null, force = false, dryRun = false, now = new Date() }) {
   if (!since || since === true) throw new Error('give the last release: `sureship qa --since v1.3.0`');
+  if (to === true) throw new Error('--to needs a tag or commit, such as --to v1.4.0-rc.1');
   const v = resolveVersion(root, since, version);
+  const suggestions = loadSuggestions(root, v);
   const rel = `${RELEASES_DIR}/${v}/${QA_FILE}`;
   const file = join(root, rel);
   if (!dryRun && !force && existsSync(file)) {
     throw new Error(`${rel} already exists, and rewriting it would lose its ticks: use --force to rewrite it`);
   }
-  const release = await collectRelease({ root, gh, since, to, version: v, now });
+  const release = await collectRelease({ root, gh, since, to, version: v, baseBranches, suggestions, now });
   if (!release.prs.length && !release.direct.length) throw new Error(`nothing was merged between ${since} and ${to}`);
   const text = renderChecklist(release);
   if (!dryRun) {

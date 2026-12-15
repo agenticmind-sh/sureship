@@ -132,7 +132,7 @@ export class GitHub {
 
   /** The pull requests GitHub ties to a commit (for a rebase merge, the one it came from). */
   async commitPulls(sha) {
-    const list = await this.request('GET', this.r(`/commits/${sha}/pulls`), undefined, { allow404: true });
+    const list = await this.request('GET', this.r(`/commits/${sha}/pulls?per_page=100`), undefined, { allow404: true });
     return (list || []).map((p) => ({ ...normalizePR(p), mergedAt: p.merged_at || null }));
   }
 

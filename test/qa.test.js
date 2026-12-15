@@ -7,6 +7,7 @@ import { join, dirname } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { runQa, collectRelease, renderChecklist, testSteps, prFromCommit, resolveVersion } from '../src/commands/qa.js';
+import { GitHub } from '../src/github.js';
 
 const BIN = fileURLToPath(new URL('../src/cli.js', import.meta.url));
 const NOW = new Date('2026-12-15T12:00:00Z');
@@ -88,19 +89,27 @@ test('with GitHub, titles, steps and authors come from the pull request, and a r
   put(root, 'src/ui/theme.js');
   g(root, 'commit', '-qm', 'Dark theme colours'); // a rebase merge: no number in the subject
   const rebased = g(root, 'rev-parse', 'HEAD');
+  const shaOf = (text) => g(root, 'log', '--format=%H', '-1', '-F', `--grep=${text}`);
+  const mergedAs = { 12: shaOf('(#12)'), 13: shaOf('#13'), 14: shaOf('(#14)'), 15: rebased };
   const asked = [];
   const gh = {
     repo: 'o/r',
     async commitPulls(sha) {
       asked.push(sha);
-      return sha === rebased ? [{ number: 15, title: 'Dark theme', mergedAt: '2026-12-10T00:00:00Z' }, { number: 9, title: 'old', mergedAt: null }] : [];
+      return sha === rebased
+        ? [
+            { number: 15, title: 'Dark theme', mergedAt: '2026-12-10T00:00:00Z', baseRef: 'main' },
+            { number: 9, title: 'old', mergedAt: null, baseRef: 'main' },
+            { number: 16, title: 'backport', mergedAt: '2026-12-11T00:00:00Z', baseRef: 'release-1.0' },
+          ]
+        : [];
     },
     async getPR(n) {
       if (n === 13) throw Object.assign(new Error('Not Found'), { status: 404 });
-      return { number: n, title: `Live title ${n}`, body: n === 14 ? '### QA\nOpen the menu twice.' : '', author: 'alice', url: `https://github.com/o/r/pull/${n}` };
+      return { number: n, title: `Live title ${n}`, body: n === 14 ? '### QA\nOpen the menu twice.' : '', author: 'alice', url: `https://github.com/o/r/pull/${n}`, merged: true, mergeCommitSha: mergedAs[n] };
     },
   };
-  const r = await collectRelease({ root, gh, since: 'v1.0.0', version: '1.1.0', now: NOW });
+  const r = await collectRelease({ root, gh, since: 'v1.0.0', version: '1.1.0', baseBranches: ['main'], now: NOW });
   assert.deepEqual(r.prs.map((p) => p.number), [12, 13, 14, 15]);
   assert.deepEqual(asked.length, 2, 'GitHub is asked only about commits with no number: the readme fix and the rebase');
   const by = Object.fromEntries(r.prs.map((p) => [p.number, p]));
@@ -119,7 +128,8 @@ test('qa refuses without a tag, with an unknown or later tag, over an existing c
   const root = fixture();
   await assert.rejects(runQa({ root, now: NOW }), /give the last release: `sureship qa --since v1\.3\.0`/);
   await assert.rejects(runQa({ root, since: 'v9.9.9', now: NOW }), /there is no tag or commit "v9\.9\.9" here/);
-  await assert.rejects(runQa({ root, since: '--all', now: NOW }), /there is no tag|is required/);
+  await assert.rejects(runQa({ root, since: '--all', now: NOW }), /^Error: "--all" is not a tag or commit$/);
+  await assert.rejects(runQa({ root, since: 'v1.0.0', to: true, now: NOW }), /--to needs a tag or commit/);
   g(root, 'tag', 'v1.1.0');
   await assert.rejects(runQa({ root, since: 'v1.1.0', version: '1.2.0', now: NOW }), /nothing was merged between v1\.1\.0 and HEAD/);
   await assert.rejects(runQa({ root, since: 'v1.1.0', to: 'v1.0.0', version: '1.2.0', now: NOW }), /v1\.1\.0 is not an earlier commit of v1\.0\.0/);
@@ -182,4 +192,96 @@ test('the CLI writes the checklist, prints it with --dry-run and explains a refu
   const bad = run('qa', '--since', 'v1.0.0', '--version', '1.1.0-rc.1');
   assert.equal(bad.status, 1);
   assert.match(bad.stderr, /already exists/);
+  assert.match(run('qa', '--since', 'v1.0.0', '--version').stderr, /--version needs a value/);
+  assert.match(run('qa', '--since', 'v1.0.0', '--to', '--dry-run').stderr, /--to needs a tag or commit/);
+  assert.match(run('--version').stdout, /^\d+\.\d+\.\d+/, "sureship's own version still prints");
+});
+
+test('a commit message cannot smuggle arguments into git, and odd paths keep their names', async () => {
+  const root = fixture();
+  const out = join(root, 'PWNED');
+  put(root, 'src/ui/café.js');
+  g(root, 'commit', '-qm', 'Accents (#20)', '-m', `body\x1e--output=${out}\x1fx\x1e--output=${out}`);
+  const r = await collectRelease({ root, since: 'v1.0.0', version: '1.1.0', now: NOW });
+  assert.ok(!existsSync(out) && !existsSync(`${out}^1`), 'git wrote nothing');
+  const p20 = r.prs.find((p) => p.number === 20);
+  assert.deepEqual(p20.files, ['src/ui/café.js']);
+  assert.equal(p20.area, 'ui', 'a non-ASCII path is read as it is, not quoted');
+});
+
+test('a release branch merged back brings nothing, and a change reverted in the release says so', async () => {
+  const root = fixture();
+  g(root, 'checkout', '-qb', 'release-1.0', 'v1.0.0');
+  put(root, 'hot.js');
+  g(root, 'commit', '-qm', 'hotfix');
+  g(root, 'tag', 'v1.0.1');
+  g(root, 'checkout', '-q', 'main');
+  g(root, 'merge', '-q', '--no-ff', 'release-1.0', '-m', "Merge branch 'release-1.0'");
+  const twelve = g(root, 'log', '--format=%H', '-1', '-F', '--grep=(#12)');
+  g(root, 'revert', '--no-edit', twelve);
+  g(root, 'commit', '--amend', '-qm', `Revert "Show dates in the user's locale (#12)" (#21)`, '-m', `This reverts commit ${twelve}.`);
+  const r = await collectRelease({ root, since: 'v1.0.1', version: '1.1.0', now: NOW });
+  assert.ok(!r.direct.some((d) => /Merge branch/.test(d.subject)), 'the merge of an already released branch is skipped');
+  assert.equal(r.prs.find((p) => p.number === 12).revertedBy, '#21');
+  const text = renderChecklist(r);
+  assert.match(text, /#12 Show dates[^\n]*\n  - Changed: [^\n]*\n  - Reverted in this release by #21: check that the change is gone\.\n/);
+  assert.doesNotMatch(text, /Set the language to French/, 'a reverted change has nothing else to test');
+});
+
+test('a "(#N)" for a pull request that did not merge in this release is a commit on its own', async () => {
+  const root = fixture();
+  const gh = {
+    repo: 'o/r',
+    async commitPulls() { return []; },
+    async getPR(n) {
+      return { number: n, title: `Live ${n}`, body: '', merged: n !== 14, mergeCommitSha: n === 13 ? g(root, 'log', '--format=%H', '-1', '-F', '--grep=#13') : n === 12 ? g(root, 'log', '--format=%H', '-1', '-F', '--grep=(#12)') : 'f'.repeat(40) };
+    },
+  };
+  const r = await collectRelease({ root, gh, since: 'v1.0.0', version: '1.1.0', now: NOW });
+  assert.deepEqual(r.prs.map((p) => p.number), [12, 13]);
+  assert.deepEqual(r.direct.map((d) => d.subject), ['Fix a typo in the readme', 'Tidy the menu (#14)']);
+  assert.match(renderChecklist(r), /GitHub ties these commits to no pull request merged here/);
+});
+
+test('steps keep their HTML from changing the checklist, and setext headings end a section', () => {
+  assert.deepEqual(testSteps('## QA\n<details><summary>x</summary>\n1. a & b\n```\n<kept>\n```\nScreens\n-------\nshot'), [
+    '&lt;details&gt;&lt;summary&gt;x&lt;/summary&gt;',
+    '1. a &amp; b',
+    '```',
+    '<kept>',
+    '```',
+  ]);
+  assert.deepEqual(testSteps('How to test\n===========\n1. go\n\nNext\n====\nno'), ['1. go']);
+  assert.equal(testSteps('## Tests\n- unit tests added'), null, 'a list of automated tests is not manual QA');
+});
+
+test('suggested steps fill the gaps, marked as suggested, and a bad suggestions file is refused', async () => {
+  const root = fixture();
+  const dir = join(root, '.sureship/releases/1.1.0');
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, 'suggested.json');
+  writeFileSync(file, JSON.stringify({ schema: 'sureship/qa-suggestions@1', by: 'Claude', steps: { 14: ['1. Open the menu.', '2. <b>Close</b> it.'], 12: ['ignored: the author wrote steps'] } }));
+  const { text } = await runQa({ root, since: 'v1.0.0', dryRun: true, now: NOW });
+  assert.match(text, /#14 Tidy the menu[\s\S]*?  - How to test, suggested from the change, since the commit message gives none:\n\n {4}1\. Open the menu\.\n {4}2\. &lt;b&gt;Close&lt;\/b&gt; it\./);
+  assert.doesNotMatch(text, /ignored: the author/);
+  writeFileSync(file, JSON.stringify({ schema: 'sureship/qa-suggestions@1', steps: { 99: ['x'] } }));
+  await assert.rejects(runQa({ root, since: 'v1.0.0', dryRun: true, now: NOW }), /suggested\.json has steps for #99, which isn't in this release/);
+  writeFileSync(file, JSON.stringify({ schema: 'sureship/qa-suggestions@1', steps: { abc: ['x'] } }));
+  await assert.rejects(runQa({ root, since: 'v1.0.0', dryRun: true, now: NOW }), /"abc" is not a pull request number/);
+  writeFileSync(file, JSON.stringify({ steps: {} }));
+  await assert.rejects(runQa({ root, since: 'v1.0.0', dryRun: true, now: NOW }), /schema/);
+  writeFileSync(file, '{');
+  await assert.rejects(runQa({ root, since: 'v1.0.0', dryRun: true, now: NOW }), /is not valid JSON/);
+});
+
+test('GitHub.commitPulls reads the pull requests GitHub ties to a commit', async () => {
+  const seen = [];
+  const fetch = async (url) => {
+    seen.push(new URL(url).pathname);
+    const body = [{ number: 5, title: 'T', merged_at: '2026-12-01T00:00:00Z', base: { ref: 'main' }, user: { login: 'a' }, merge_commit_sha: 'c'.repeat(40) }, { number: 6, title: 'U', merged_at: null, base: { ref: 'main' } }];
+    return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body), headers: new Map() };
+  };
+  const list = await new GitHub({ token: 't', repo: 'o/r', fetch }).commitPulls('a'.repeat(40));
+  assert.deepEqual(seen, [`/repos/o/r/commits/${'a'.repeat(40)}/pulls`]);
+  assert.deepEqual(list.map((p) => [p.number, p.mergedAt, p.baseRef, p.mergeCommitSha]), [[5, '2026-12-01T00:00:00Z', 'main', 'c'.repeat(40)], [6, null, 'main', null]]);
 });
