@@ -353,5 +353,12 @@ export async function gatherFacts(gh, config, number, pr) {
   const [files, comments, reviews] = await Promise.all([gh.listFiles(number), gh.listComments(number), gh.listReviews(number)]);
   const { findVerdict } = await import('./verdict.js');
   const { verdict, comment, ignored, rejected } = findVerdict(comments, { repo: gh.repo, keys: config.reviewers.keys });
-  return { pr, files, verdict, verdictComment: comment, ignored, rejected, reviews };
+  const { driftOfPull } = await import('./drift.js');
+  let drift;
+  try {
+    drift = await driftOfPull(gh, pr, files);
+  } catch (e) {
+    drift = { spec: null, findings: [], problems: [`couldn't read the spec this pull request is built from: ${e.message}`] };
+  }
+  return { pr, files, verdict, verdictComment: comment, ignored, rejected, reviews, drift };
 }

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Review against the spec, and the drift check.** For a pull request built from a spec,
+  `sureship review prepare` adds the spec and its verification rows to the context, and the
+  verdict gains a `verification` section with one pass or fail per row. `sureship drift <pr>`
+  turns a changed path the spec doesn't name, and a named path that is gone, into findings.
+  The `sureship/verdict` check fails such a pull request with a missing or failed row, or any
+  drift finding. `review submit` carries the drift findings into the verdict. `--json` prints
+  `driftSchema`.
 - **The build.** `sureship build start <name>` runs the spec check and the clash check again
   and refuses unless both pass, then makes branch `sureship/<name>` in its own worktree and
   records the build. `sureship build stop <name>` records a contradiction between the code and

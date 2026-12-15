@@ -337,6 +337,37 @@ Only `review-only` runs end to end in this version. The engine already enforces 
 chain; the idea, spec and build stages run now, and review against the spec arrives with the
 drift check.
 
+### Review against the spec, and the drift check
+
+A pull request is **spec'd** when its work item, read at the pull request's head, is linked to
+it and is on a path with a spec stage, or when its branch is `sureship/<name>` and the base
+branch has that work item on such a path. For a spec'd pull request:
+
+- `sureship review prepare` adds `spec` (the file, its tasks' paths and its verification rows)
+  and `drift` to the context, so the reviewer reads the approved instructions.
+- The verdict has a `verification` section with one result per row of the spec's
+  Verification table: `{"id": "V1", "result": "pass" | "fail", "note": "what was found"}`.
+  A failed row needs a note, a row may be answered once, and a verdict with a failed row
+  can't be `ship`. The comment shows them as a table.
+- The rows are those of the spec at the pull request's head **and** those of the base
+  branch's copy, so a pull request can't drop a row the approved spec has. A pull request
+  that changes its own work item's path, or carries two spec'd work items, is refused.
+- `sureship drift <pr>` compares the pull request with the spec. A changed file that no
+  task's `Path:` line names (the file itself, or a folder it is in) is a finding, and so is a
+  named path that the pull request's head doesn't have and the pull request doesn't change.
+  The work item's own folder is never drift. A named file that the pull request deletes is
+  the change itself, not drift. For a program, every phase's paths count.
+- `review submit` refuses a verdict that misses a row or answers one the spec doesn't have,
+  and adds the drift findings (as majors) that the verdict doesn't already carry, so a
+  verdict with drift can't be `ship`.
+- The `sureship/verdict` check fails a spec'd pull request with a missing or failed row, any
+  drift finding, or a spec it can't read, whatever the verdict says. A pull request with no
+  spec is checked as before.
+
+Drift is fixed in the plan first: take the change out, or add the path to its task, pass
+`sureship spec check` again and have the change approved. When GitHub lists only part of the
+head's files, the check names that and skips the gone-path half.
+
 ## Lessons
 
 Lessons are the project's memory of its own mistakes, so an agent doesn't repeat last month's

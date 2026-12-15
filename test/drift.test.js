@@ -1,0 +1,183 @@
+// M12, review against the spec and the drift check: review prepare adds the spec, the verdict
+// answers every verification row, the check fails a spec'd pull request with a row missing or
+// failed, and `sureship drift` turns changed paths the spec didn't name, and named paths that
+// are gone, into findings.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { runCheck } from '../src/commands/check.js';
+import { runDrift, renderDrift } from '../src/commands/drift.js';
+import { withDrift, prepareReview } from '../src/commands/review.js';
+import { driftFindings, specOfPull, driftSchema } from '../src/drift.js';
+import { renderComment, checkVerdict } from '../src/verdict.js';
+import { validate } from '../src/schema.js';
+import { FakeGitHub, pr, verdict, comment, signed, SHA, config as testConfig } from './helpers.js';
+import { specText, SLUG } from './work-fixture.js';
+
+const ANCHOR = 'c'.repeat(40);
+const ITEM = `.sureship/work/${SLUG}`;
+const work = (over = {}) => JSON.stringify({ schema: 'sureship/work@1', slug: SLUG, title: 'Cancel an order', path: 'full', owner: 'Zach', createdAt: '2026-12-15T10:00:00Z', ...over });
+
+/** GitHub with files at the pull request's head and on main. */
+class SpecGitHub extends FakeGitHub {
+  constructor({ head = {}, base = {}, truncated = false, ...o } = {}) {
+    super({ pr: pr({ headRef: `sureship/${SLUG}` }), ...o });
+    this.blobs = { [SHA]: head, main: base };
+    this.truncated = truncated;
+  }
+  async getFile(path, ref) {
+    if (path === '.sureship/config.json') return super.getFile(path, ref);
+    this.calls.push(`getFile ${path}@${ref}`);
+    return this.blobs[ref]?.[path] ?? null;
+  }
+  async listTree(ref) {
+    return { paths: Object.keys(this.blobs[ref] ?? {}), truncated: this.truncated };
+  }
+}
+
+/** A spec'd pull request: the work item linked to #7 at its head, the spec on both sides. */
+function specced({ files = ['src/orders/cancel.js', 'src/orders/state.js', 'test/orders.test.js', `${ITEM}/work.json`], head = {}, base = {}, comments } = {}) {
+  const spec = specText(ANCHOR);
+  return new SpecGitHub({
+    files,
+    comments,
+    head: { [`${ITEM}/work.json`]: work({ pr: 7, build: { kind: 'build', branch: `sureship/${SLUG}`, base: 'main', startedAt: 'x', by: 'Zach' } }), [`${ITEM}/spec.md`]: spec, 'src/orders/state.js': 'x', 'src/orders/cancel.js': 'x', 'test/orders.test.js': 'x', ...head },
+    base: { [`${ITEM}/work.json`]: work(), [`${ITEM}/spec.md`]: spec, 'src/orders/state.js': 'x', 'test/orders.test.js': 'x', ...base },
+  });
+}
+
+const rows = (...results) => results.map(([id, result, note]) => ({ id, result, ...(note ? { note } : {}) }));
+const reviewed = (over) => [comment(renderComment(signed(verdict(over))))];
+
+test('a pull request touching a path the spec does not name gets a drift finding', async () => {
+  const gh = specced({ files: ['src/orders/cancel.js', 'src/billing/charge.js', `${ITEM}/work.json`] });
+  const r = await runDrift(gh, 7);
+  assert.deepEqual(validate(r, driftSchema), []);
+  assert.equal(r.spec.file, `${ITEM}/spec.md`);
+  assert.deepEqual(r.findings.map((f) => [f.id, f.severity, f.file, f.title]), [['D1', 'major', 'src/billing/charge.js', "src/billing/charge.js is changed, but the spec doesn't name it"]]);
+  assert.match(r.findings[0].fix, /add the path to the task it belongs to in \.sureship\/work\/cancel-order\/spec\.md/);
+  assert.match(renderDrift(r), /1 finding against .*spec\.md/);
+  // the check fails on it, whatever the review says
+  gh.comments = reviewed({ verification: rows(['V1', 'pass'], ['V2', 'pass']) });
+  const { result } = await runCheck(gh, 7);
+  assert.equal(result.state, 'failure');
+  assert.ok(result.problems.includes("drift: src/billing/charge.js is changed, but the spec doesn't name it"));
+});
+
+test('a named path that is gone is a drift finding, and a folder on a Path line covers its files', async () => {
+  // test/ is named as a folder; src/orders/cancel.js is new but not in the pull request
+  const gh = specced({ files: ['src/orders/state.js', 'test/new.test.js'], head: { 'src/orders/cancel.js': undefined } });
+  delete gh.blobs[SHA]['src/orders/cancel.js'];
+  const r = await runDrift(gh, 7);
+  assert.deepEqual(r.findings.map((f) => f.title), ["src/orders/cancel.js is named in the spec, but it isn't in the pull request"]);
+  assert.match(r.findings[0].problem, /says it adds src\/orders\/cancel\.js/);
+  // a named file that is gone from the code: the spec is out of date
+  const stale = specced({ files: ['src/orders/cancel.js'] });
+  delete stale.blobs[SHA]['src/orders/state.js'];
+  const s = await runDrift(stale, 7);
+  assert.match(s.findings.map((f) => f.problem).join('\n'), /names src\/orders\/state\.js, which the pull request's head doesn't have/);
+  // but a named file the pull request deletes is the change itself
+  const deleted = specced({ files: ['src/orders/cancel.js', 'src/orders/state.js'] });
+  delete deleted.blobs[SHA]['src/orders/state.js'];
+  assert.deepEqual((await runDrift(deleted, 7)).findings, []);
+});
+
+test('no drift and every row answered: the check passes', async () => {
+  const gh = specced({ comments: reviewed({ verification: rows(['V1', 'pass'], ['V2', 'pass']) }) });
+  const r = await runDrift(gh, 7);
+  assert.deepEqual([r.findings, r.problems], [[], []]);
+  assert.match(renderDrift(r), /no drift/);
+  const { result } = await runCheck(gh, 7);
+  assert.equal(result.state, 'success', result.problems.join('\n'));
+});
+
+test('a verdict missing a row fails the check, and so does a failed row', async () => {
+  const missing = specced({ comments: reviewed({ verification: rows(['V1', 'pass']) }) });
+  let { result } = await runCheck(missing, 7);
+  assert.equal(result.state, 'failure');
+  assert.ok(result.problems.includes(`the review has no result for verification row V2 of ${ITEM}/spec.md`), result.problems.join('\n'));
+  const none = specced({ comments: reviewed() });
+  ({ result } = await runCheck(none, 7));
+  assert.ok(result.problems.includes(`the review has no result for verification rows V1, V2 of ${ITEM}/spec.md`));
+  const failed = specced({ comments: reviewed({ decision: 'changes', verification: rows(['V1', 'pass'], ['V2', 'fail', 'two refunds on a double click']) }) });
+  ({ result } = await runCheck(failed, 7));
+  assert.ok(result.problems.includes('verification row V2 failed: two refunds on a double click'));
+});
+
+test('a pull request can\'t drop a row the base branch\'s spec has, or change its own path', async () => {
+  const fewer = specText(ANCHOR, { Verification: '| Id | What is checked | How |\n|----|-----------------|-----|\n| V1 | A shipped order can\'t be cancelled | test "refuses shipped" |' });
+  const gh = specced({ head: { [`${ITEM}/spec.md`]: fewer }, comments: reviewed({ verification: rows(['V1', 'pass']) }) });
+  const { result } = await runCheck(gh, 7);
+  assert.ok(result.problems.includes(`the review has no result for verification row V2 of ${ITEM}/spec.md`));
+  const moved = specced({ head: { [`${ITEM}/work.json`]: work({ pr: 7, path: 'review-full' }) } });
+  moved.blobs[SHA][`${ITEM}/work.json`] = work({ pr: 7, path: 'review-qa' });
+  // review-qa has no spec stage at the head, but the branch's base item does: still spec'd
+  const s = await specOfPull(moved, moved.pr, moved.files);
+  assert.equal(s.slug, SLUG);
+  assert.match(s.problems.join('\n'), /moves "cancel-order" from the full path to the review-qa path/);
+});
+
+test('a pull request with no spec is checked as before', async () => {
+  const gh = new FakeGitHub();
+  assert.equal(await specOfPull(gh, gh.pr, gh.files), null);
+  const r = await runDrift(gh, 7);
+  assert.equal(r.spec, null);
+  assert.match(renderDrift(r), /not built from a spec/);
+  assert.equal((await runCheck(gh, 7)).result.state, 'success');
+  // a work item at the head linked to another pull request is not this one's spec
+  const other = specced();
+  other.pr = pr({ headRef: 'other' });
+  other.blobs[SHA][`${ITEM}/work.json`] = work({ pr: 99 });
+  assert.equal(await specOfPull(other, other.pr, other.files), null);
+});
+
+test('the verdict answers each row once, says what a failed row found, and never ships one', () => {
+  const v = (verification, decision = 'ship') => checkVerdict(verdict({ decision, verification, ...(decision === 'changes' ? {} : {}) }));
+  assert.deepEqual(v(rows(['V1', 'pass'], ['V2', 'pass'])), []);
+  assert.match(v(rows(['V1', 'pass'], ['V1', 'pass'])).join('\n'), /V1 has more than one result/);
+  assert.match(v(rows(['V1', 'fail']), 'changes').join('\n'), /\(V1\) failed: say in "note" what was found/);
+  assert.match(v(rows(['V1', 'fail', 'broke'])).join('\n'), /decision is "ship" but verification V1 failed/);
+  assert.match(v([{ id: 'X1', result: 'pass' }]).join('\n'), /verification/);
+  const body = renderComment(verdict({ verification: rows(['V1', 'pass'], ['V2', 'pass', 'a | b']) }));
+  assert.match(body, /### 📋 Verification against the spec/);
+  assert.match(body, /\| V2 \| ✅ pass \| a \\\| b \|/);
+});
+
+test('review submit carries the drift findings into the verdict and wants every row', () => {
+  const drift = { spec: { slug: SLUG, file: `${ITEM}/spec.md`, rows: [{ id: 'V1', cells: [] }, { id: 'V2', cells: [] }], paths: [] }, problems: [], findings: driftFindings({ pr: 7, spec: { slug: SLUG, file: `${ITEM}/spec.md`, paths: [] }, files: ['src/x.js'], headPaths: ['src/x.js'] }) };
+  assert.throws(() => withDrift(verdict({ verification: rows(['V1', 'pass']) }), drift), /no result for verification row V2/);
+  assert.throws(() => withDrift(verdict({ verification: rows(['V1', 'pass'], ['V2', 'pass'], ['V9', 'pass']) }), drift), /results for V9, which .* doesn't have/);
+  const v = withDrift(verdict({ verification: rows(['V1', 'pass'], ['V2', 'pass']) }), drift);
+  assert.deepEqual(v.findings.map((f) => [f.severity, f.file]), [['major', 'src/x.js']]);
+  assert.match(checkVerdict(v).join('\n'), /decision is "ship" but there are 0 blocker\(s\) and 1 major/);
+  // no spec: the verdict is left as it is
+  const plain = verdict();
+  assert.equal(withDrift(plain, { spec: null, findings: [], problems: [] }), plain);
+});
+
+test('review prepare puts the spec and the drift check in the reviewer\'s context', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'sureship-drift-'));
+  const gh = specced({ files: ['src/orders/cancel.js', 'src/billing/charge.js'] });
+  gh.listTree = async (ref) => ({ paths: Object.keys(gh.blobs[ref] ?? {}), truncated: false });
+  const lines = [];
+  const { context, file } = await prepareReview({ root, config: testConfig(), gh, number: 7, log: (l) => lines.push(l) });
+  assert.equal(context.spec.file, `${ITEM}/spec.md`);
+  assert.deepEqual(context.spec.rows.map((r) => r.id), ['V1', 'V2']);
+  assert.deepEqual(context.drift.findings.map((f) => f.file), ['src/billing/charge.js']);
+  assert.match(lines[0], /built from .*spec\.md \(2 verification rows, 1 drift finding\)/);
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).spec.slug, SLUG);
+});
+
+test('the CLI lists `sureship drift` and refuses a pull request that is not a number', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { fileURLToPath } = await import('node:url');
+  const bin = fileURLToPath(new URL('../src/cli.js', import.meta.url));
+  const env = { ...process.env, GITHUB_TOKEN: '', GH_TOKEN: '' };
+  const run = (args) => spawnSync(process.execPath, [bin, ...args], { cwd: tmpdir(), encoding: 'utf8', env });
+  assert.match(run(['--help']).stdout, /sureship drift <pr> \[--json\]/);
+  const bad = run(['drift', 'seven']);
+  assert.notEqual(bad.status, 0);
+  assert.match(bad.stderr, /pull request|number/i);
+});

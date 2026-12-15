@@ -49,6 +49,19 @@ export const verdictSchema = {
     },
     findings: { type: 'array', items: findingSchema },
     verified: { type: 'array', items: { type: 'string' } },
+    verification: {
+      type: 'array',
+      items: {
+        type: 'object',
+        required: ['id', 'result'],
+        additionalProperties: false,
+        properties: {
+          id: { type: 'string', pattern: '^V\\d{1,4}$' },
+          result: { type: 'string', enum: ['pass', 'fail'] },
+          note: { type: 'string', maxLength: 2000 },
+        },
+      },
+    },
     evidence: { type: 'array', items: evidenceEntrySchema },
     reviewer: {
       type: 'object',
@@ -93,6 +106,14 @@ export function checkVerdict(v) {
       errors.push(`findings[${i}] (${f.severity}) needs "repro": how to see the problem`);
     }
   });
+  const ids = new Set();
+  for (const [i, r] of (v.verification || []).entries()) {
+    if (ids.has(r.id)) errors.push(`verification[${i}]: ${r.id} has more than one result`);
+    ids.add(r.id);
+    if (r.result === 'fail' && !(r.note && r.note.trim())) errors.push(`verification[${i}] (${r.id}) failed: say in "note" what was found`);
+  }
+  const failed = (v.verification || []).filter((r) => r.result === 'fail').map((r) => r.id);
+  if (v.decision === 'ship' && failed.length) errors.push(`decision is "ship" but verification ${failed.join(', ')} failed`);
   for (const e of v.evidence || []) {
     if (!v.headSha.startsWith(e.sha) && e.sha !== v.headSha) {
       errors.push(`evidence for gate "${e.gate}" was recorded on ${e.sha}, not on the reviewed commit`);
@@ -148,6 +169,10 @@ export function renderComment(v, { skip } = {}) {
     list.forEach((f, i) => out.push('', fmtFinding(f, i)));
   }
   out.push('', '### 🔐 Security pass', `${v.securityPass.status}${v.securityPass.note ? `: ${v.securityPass.note}` : ''}`);
+  if (v.verification?.length) {
+    out.push('', '### 📋 Verification against the spec', '', '| Row | Result | What was found |', '|---|---|---|');
+    for (const r of v.verification) out.push(`| ${r.id} | ${r.result === 'pass' ? '✅ pass' : '❌ fail'} | ${String(r.note ?? '').replace(/\r?\n/g, ' ').replace(/\|/g, '\\|')} |`);
+  }
   if (v.verified?.length) {
     out.push('', '### Checked and sound');
     for (const s of v.verified) out.push(`- ${s}`);

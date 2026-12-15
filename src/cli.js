@@ -25,6 +25,8 @@ import { runClaimsCheck, renderClaimsCheck } from './commands/claims.js';
 import { claimsSchema } from './claims.js';
 import { runBuildStart, runFixStart, runBuildStop, runBuildOpen, renderBuild, renderStop } from './commands/build.js';
 import { buildResultSchema, buildStopSchema } from './build.js';
+import { driftSchema } from './drift.js';
+import { runDrift, renderDrift } from './commands/drift.js';
 import { verifyDeploy, renderVerify } from './commands/verify-deploy.js';
 import { runLessonsMatch, renderMatch, runLessonsIndex, runLessonsCheck, runRetro, renderRetro, runRetroDecide } from './commands/lessons.js';
 
@@ -89,6 +91,9 @@ Usage:
       Make the reviewer signing key and add its public key to .sureship/config.json.
   sureship keys show
       Print the public key of the signing key in use.
+  sureship drift <pr> [--json]
+      For a pull request built from a spec: every changed file a task names, and every path
+      the spec names still there. Each miss is a finding.
   sureship check <pr> [--post]
       Work out the ${'sureship/verdict'} result. --post publishes it as a commit status.
   sureship merge <pr> [--dry-run] [--wait-checks <minutes>]
@@ -336,6 +341,13 @@ async function main(argv) {
       if (args.json) console.log(JSON.stringify(assertValid(r, claimsSchema, 'claims check'), null, 2));
       else (r.ok ? console.log : console.error)(renderClaimsCheck(r));
       return r.ok ? 0 : 1;
+    }
+    case 'drift': {
+      const number = prNumber(rest[0]);
+      const r = await runDrift(github(root), number);
+      if (args.json) console.log(JSON.stringify(assertValid(r, driftSchema, 'drift'), null, 2));
+      else ((r.findings.length || r.problems.length) ? console.error : console.log)(renderDrift(r));
+      return r.findings.length || r.problems.length ? 1 : 0;
     }
     case 'check': {
       const gh = github(root);

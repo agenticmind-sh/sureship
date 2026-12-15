@@ -31,7 +31,7 @@ export function clip(text, max = 140) {
  * opts.strict: ignore mode and the skip label (used by merge, which never relaxes).
  */
 export function evaluate(config, facts, opts = {}) {
-  const { pr, files = [], verdict = null, ignored = [], rejected = ignored.length, reviews = [] } = facts;
+  const { pr, files = [], verdict = null, ignored = [], rejected = ignored.length, reviews = [], drift = null } = facts;
   const mode = opts.strict ? 'enforce' : config.mode;
   const problems = [];
   const notes = [...ignored];
@@ -86,12 +86,27 @@ export function evaluate(config, facts, opts = {}) {
     if (config.review.requireSecurityPass && verdict.securityPass.status === 'skipped') {
       problems.push('the security pass was skipped, and this repo requires it');
     }
+    if (drift?.spec) {
+      // a spec'd pull request: the review answers every row of the spec's verification table
+      const results = new Map((verdict.verification || []).map((r) => [r.id, r]));
+      const missing = drift.spec.rows.filter((r) => !results.has(r.id)).map((r) => r.id);
+      if (missing.length) problems.push(`the review has no result for verification ${missing.length === 1 ? 'row' : 'rows'} ${missing.join(', ')} of ${drift.spec.file}`);
+      for (const r of drift.spec.rows) {
+        const got = results.get(r.id);
+        if (got?.result === 'fail') problems.push(`verification row ${r.id} failed: ${clip(got.note || 'no note')}`);
+      }
+    }
     for (const gate of requiredGatesFor(config, files)) {
       const ev = (verdict.evidence || []).find((e) => e.gate === gate.name && head.startsWith(e.sha));
       if (!ev) problems.push(`required gate "${gate.name}" has no result on commit ${short(head)}`);
       else if (!isPassing(ev.status)) problems.push(`required gate "${gate.name}" did not pass (${ev.status})`);
       else if (ev.status === 'flaky') notes.push(`gate "${gate.name}" passed only on retry`);
     }
+  }
+
+  if (drift) {
+    problems.push(...drift.problems.map((p) => `spec: ${p}`));
+    for (const f of drift.findings) problems.push(`drift: ${f.title}`);
   }
 
   const risky = filterFiles(files, config.risk.humanSignoff);
