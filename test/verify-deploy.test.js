@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
 import { verifyDeploy, renderVerify, labelsAt } from '../src/commands/verify-deploy.js';
 import { GitHub } from '../src/github.js';
-import { FakeGitHub, pr, comment, signed, verdict, SHA, KEYS_SETTING, OTHER_KEY } from './helpers.js';
+import { FakeGitHub, pr, comment, signed, verdict, SHA, SHA2, KEYS_SETTING, OTHER_KEY } from './helpers.js';
 import { renderComment } from '../src/verdict.js';
 
 const MERGED = 'c'.repeat(40);
@@ -143,6 +143,11 @@ test('a squash with an edited title is read as a squash, not a rebase', async ()
   assert.ok(gh.calls.includes(`getFile .sureship/config.json@${BASE}`), 'the settings one commit back');
 });
 
+test('a pull request too long for GitHub to list in full fails closed on where the branch was', async () => {
+  const gh = new DeployGitHub({ prOver: { commits: 300 }, own: [{ message: 'x' }] });
+  assert.match((await run(gh)).reasons[0], /could not find where main was before #7 merged/);
+});
+
 test('code pushed straight to the branch before a good merge stops the deploy of that merge', async () => {
   const ZERO = '0'.repeat(40);
   const unseen = { total: 1, commits: [{ sha: BASE, parents: [ZERO] }] };
@@ -150,17 +155,32 @@ test('code pushed straight to the branch before a good merge stops the deploy of
   assert.equal(pushed.ok, false);
   assert.match(pushed.reasons[0], /9999999 reached main before #7 merged without a pull request, so its code shipped unreviewed/);
 
-  const other = { ...pr({ number: 5, baseRef: 'main', merged: true, mergeCommitSha: BASE }), mergedAt: '2026-12-15T09:00:00Z' };
-  const viaPull = new DeployGitHub({ unseen });
-  viaPull.pulls[BASE] = [other];
-  assert.equal((await run(viaPull)).ok, true, 'a change merged by its own pull request in between is fine');
+  const other = { ...pr({ number: 5, baseRef: 'main', state: 'closed', merged: true, mergeCommitSha: BASE, headSha: SHA2 }), mergedAt: '2026-12-15T09:00:00Z' };
+  const fiveReview = comment(renderComment(signed(verdict({ pr: 5, headSha: SHA2, evidence: [{ gate: 'test', sha: SHA2, status: 'pass', required: true, exitCode: 0, durationMs: 1 }] }))), 'dev', '2026-12-15T08:00:00Z', 5);
+  const withFive = ({ fiveComments = [fiveReview], fiveEvents = [], fiveLabels = [] } = {}) => {
+    const gh = new DeployGitHub({ unseen });
+    const five = { ...other, labels: fiveLabels };
+    gh.pulls[BASE] = [five];
+    const base = { getPR: gh.getPR.bind(gh), listComments: gh.listComments.bind(gh), labelEvents: gh.labelEvents.bind(gh) };
+    gh.getPR = async (n) => (n === 5 ? { ...five } : base.getPR(n));
+    gh.listComments = async (n) => (n === 5 ? fiveComments : base.listComments(n));
+    gh.labelEvents = async (n) => (n === 5 ? fiveEvents : base.labelEvents(n));
+    return gh;
+  };
+  const ok = await run(withFive());
+  assert.equal(ok.ok, true, ok.reasons.join('; '));
+  assert.match(renderVerify(ok), /the 1 pull request merged into main since the review was proven too/);
 
-  const skipped = new DeployGitHub({ unseen });
-  skipped.pulls[BASE] = [{ ...other, labels: ['sureship:skip'] }];
-  assert.match((await run(skipped)).reasons[0], /#5, merged into main before #7, carries the "sureship:skip" label/);
+  assert.match((await run(withFive({ fiveComments: [] }))).reasons[0], /9999999 came in before #7 by #5, which isn't proven: #5, under the settings on main now: no Sureship review/);
+  assert.match((await run(withFive({ fiveLabels: ['sureship:skip'] }))).reasons[0], /by #5, which isn't proven: #5 merged with the "sureship:skip" label/);
+  const takenOff = [
+    { event: 'labeled', label: 'sureship:skip', createdAt: '2026-12-15T08:30:00Z' },
+    { event: 'unlabeled', label: 'sureship:skip', createdAt: '2026-12-15T10:00:00Z' },
+  ];
+  assert.match((await run(withFive({ fiveEvents: takenOff }))).reasons[0], /#5 merged with the "sureship:skip" label/, 'judged by its label history too');
 
-  const far = await run(new DeployGitHub({ unseen: { total: 300, commits: [] } }));
-  assert.match(far.reasons[0], /main gained 300 commits that the review of #7 didn't include/);
+  const far = await run(new DeployGitHub({ unseen: { total: 60, commits: [] } }));
+  assert.match(far.reasons[0], /main gained 60 commits that the review of #7 didn't include/);
 });
 
 test('a person\'s sign-off on sensitive paths counts only from before the merge', async () => {

@@ -201,9 +201,10 @@ clean one still counts.
 
 The review saw the pull request's head, not what the branch gained since. So every commit on
 the branch between the reviewed head and the merge has to have come in through a pull request
-merged into that branch, without the skip label; a commit pushed straight in between stops
-the deploy of the next merge too. Sureship checks up to 100 such commits and asks for a new
-review on top of the branch beyond that. On a branch other than the default, a pull request
+merged into that branch and proven the same way: no skip label when it merged, and a signed
+clean review from before its merge under the settings now. A commit pushed straight in
+between stops the deploy of the next merge too. Sureship checks up to 50 such commits and asks
+for a new review on top of the branch beyond that. On a branch other than the default, a pull request
 merged there by rebase isn't recognised in between, so it stops the deploy as well.
 
 Anyone who can push straight to the guarded branch can also change the settings this check

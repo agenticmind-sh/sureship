@@ -140,7 +140,7 @@ export class GitHub {
   async getCommit(ref) {
     let c;
     try {
-      c = await this.request('GET', this.r(`/commits/${encodeURIComponent(ref)}`), undefined, { allow404: true });
+      c = await this.request('GET', this.r(`/commits/${ref.split('/').map(encodeURIComponent).join('/')}`), undefined, { allow404: true });
     } catch (e) {
       if (e.status === 422) return null; // not a commit GitHub can resolve
       throw e;
@@ -168,10 +168,10 @@ export class GitHub {
 
   /**
    * The commits reachable from `head` but not from `base`, as { total, commits: [{ sha, parents }] },
-   * or null when either is unknown. GitHub lists at most 250.
+   * or null when either is unknown. Only the first 100 are listed.
    */
   async commitsBetween(base, head) {
-    const c = await this.request('GET', this.r(`/compare/${base}...${head}?per_page=250`), undefined, { allow404: true });
+    const c = await this.request('GET', this.r(`/compare/${base}...${head}?per_page=100`), undefined, { allow404: true });
     if (!c) return null;
     return { total: c.total_commits ?? c.ahead_by ?? 0, commits: (c.commits || []).map((x) => ({ sha: x.sha, parents: (x.parents || []).map((p) => p.sha) })) };
   }
