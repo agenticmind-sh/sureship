@@ -8,8 +8,8 @@
   the spec (file, symbol, expected, actual), and the build waits until the spec is fixed.
   `sureship build open <name>` pushes the branch and opens the pull request, its body carrying
   the spec's verification table. Contradiction reports are committed and can't be
-  taken back by deleting the file. On a path with a build stage, `sureship work link` refuses
-  until the build has started. New skill `/sureship:build`; new setting `worktrees`.
+  taken back by deleting the file. On a path with a build stage, `sureship work link` and
+  `work new --pr` refuse: the pull request comes from the build. New skill `/sureship:build`; new setting `worktrees`.
 - **Fixes.** `sureship fix start <name>` and `fix open <name>` handle a small change with no
   spec on the review-only path, refused past 10 files or 400 changed lines. New skill
   `/sureship:fix`.

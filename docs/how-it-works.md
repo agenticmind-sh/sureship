@@ -299,7 +299,8 @@ the build starts from it.
 Then it makes branch `sureship/<name>` from the current commit, which must be on the base
 branch (so the pull request carries only what it builds), in its own worktree
 (`.sureship/worktrees/<name>`, kept out of git in this clone through `.git/info/exclude`, or
-the folder the `worktrees` setting names, which must be a folder git keeps no files in), and commits `work.json` there with a `build` record:
+the folder the `worktrees` setting names: outside the project, or inside it a folder of its
+own under `.sureship` that git keeps no files in), and commits `work.json` there with a `build` record:
 the branch, the base it merges into, who started it and the spec digest it follows. The main
 checkout is not touched.
 
@@ -315,9 +316,9 @@ empty change, an open contradiction, and anything `build start` would refuse. Th
 branch, opens the pull request (or finds the one already open for the branch), links the work
 item to it, and commits and pushes that link. If that last push fails, the pull request stays
 open and linked, and running `build open` again pushes the branch. Whether an item is a build or
-a fix comes from its path, never from what `work.json` says. On a path with a build stage the
-pull request comes from the build, so `sureship work link` refuses there until the build has
-started. The body carries the spec's verification table,
+a fix comes from its path, never from what `work.json` says, and a build's path is the one the
+base branch has: the branch can't change it. On a path with a build stage the pull request
+comes from the build, so `sureship work link`, and `work new --pr`, refuse there. The body carries the spec's verification table,
 one row per spec row with an empty Result column for the review, after a
 `<!-- sureship:verification -->` marker. The pull request is the build stage's proof.
 

@@ -26,6 +26,25 @@ import { branchFor, worktreeFor, excludeLocally, loadContradictions, saveContrad
 /** A path with a build stage builds from a spec; any other path is a fix. work.json can't say otherwise. */
 const kindOf = (work) => (PATHS[work.path].includes('build') ? 'build' : 'fix');
 
+/**
+ * The work item's path as the base branch has it. A build's work item is on the base before
+ * the build starts, and the branch can't change what the base says; a fix's work item exists
+ * only on its branch. Null when the base doesn't have the item.
+ */
+function pathOnBase(root, base, slug) {
+  for (const ref of [`origin/${base}`, base]) {
+    if (!tryGit(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], root)) continue;
+    const text = tryGit(['show', `${ref}:${workFile(slug, WORK_FILE)}`], root);
+    if (text == null) return null;
+    try {
+      return JSON.parse(text).path ?? null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 const who = (root, by) => (by || tryGit(['config', 'user.name'], root) || '').trim() || null;
 
 function baseOf(root, config, base) {
@@ -80,8 +99,9 @@ function makeWorktree(root, slug, branch, config) {
   if (inside) {
     const work = workFile('x', '').replace(/\/x\/$/, '');
     const tracked = folder && (tryGit(['ls-files', '--', folder], root) || '').trim();
-    if (!folder || tracked || folder === work || folder.startsWith(`${work}/`)) {
-      return { problem: `"worktrees" in .sureship/config.json is ${folder || 'the project itself'}, a folder git keeps files in: pick a folder of its own, such as .sureship/worktrees` };
+    const own = folder.startsWith('.sureship/') && folder !== work && !folder.startsWith(`${work}/`);
+    if (!own || tracked) {
+      return { problem: `"worktrees" in .sureship/config.json is ${folder || 'the project itself'}: inside the project, worktrees go in a folder of their own under .sureship that git keeps no files in, such as .sureship/worktrees, or anywhere outside the project` };
     }
   }
   if (existsSync(dir)) return { problem: `${dir} already exists: remove it, or set "worktrees" in .sureship/config.json` };
@@ -187,6 +207,7 @@ export function runBuildStop(root, { slug, file, symbol, expected, actual, task 
   const work = loadWork(root, slug);
   if (!work) throw new Error(`no work item "${slug}"`);
   if (kindOf(work) !== 'build' || work.build?.kind !== 'build' || !work.passed?.spec) throw new Error(`work item "${slug}" has no build from a spec: a contradiction is reported against the spec the build follows`);
+  if (task === true || task === '') throw new Error('--task needs a task number from the spec');
   const fields = { file, symbol, expected, actual };
   const missing = Object.entries(fields).filter(([, v]) => typeof v !== 'string' || !v.trim()).map(([k]) => `--${k}`);
   if (missing.length) throw new Error(`a contradiction names the file, symbol, expected and actual: give ${missing.join(', ')}`);
@@ -248,6 +269,12 @@ function ctxFor(root, config, env) {
 export async function runBuildOpen(root, { slug, gh, offline = null, config = {}, env = process.env, title, summary = '', draft = false, push = pushBranch } = {}) {
   const work = loadWork(root, slug);
   if (!work) throw new Error(`no work item "${slug}"`);
+  const onBaseBranch = work.build?.base ? pathOnBase(root, work.build.base, slug) : null;
+  if (onBaseBranch && PATHS[onBaseBranch] && onBaseBranch !== work.path) {
+    const out = result(slug, kindOf({ path: onBaseBranch }), { branch: work.build.branch, base: work.build.base });
+    out.problems.push(`${workFile(slug, WORK_FILE)} puts "${slug}" on the ${work.path} path, but ${work.build.base} has it on the ${onBaseBranch} path: a build can't change its own path`);
+    return out;
+  }
   const kind = kindOf(work);
   const out = result(slug, kind);
   if (!work.build) {
@@ -269,6 +296,13 @@ export async function runBuildOpen(root, { slug, gh, offline = null, config = {}
     // opened before: only a push the last run couldn't make is left to do
     if (!unpushed(root, out.branch)) {
       out.problems.push(`work item "${slug}" already has pull request #${work.pr}`);
+      return out;
+    }
+    const open = gh ? await gh.findOpenPull(out.branch) : null;
+    if (!open || open.number !== work.pr) {
+      out.problems.push(gh
+        ? `work item "${slug}" is linked to #${work.pr}, but ${open ? `#${open.number}` : 'no pull request'} is open for ${out.branch}: a build's pull request comes from \`build open\`, so remove the link from ${workFile(slug, WORK_FILE)} and run it again`
+        : `can't check pull request #${work.pr} without GitHub${offline ? ` (${offline})` : ''}`);
       return out;
     }
     try {
@@ -305,14 +339,14 @@ export async function runBuildOpen(root, { slug, gh, offline = null, config = {}
   }
   if (out.problems.length) return out;
 
+  let pr = await gh.findOpenPull(out.branch);
+  if (pr?.baseRef && pr.baseRef !== out.base) {
+    out.problems.push(`#${pr.number} is already open for ${out.branch}, but into ${pr.baseRef}, not ${out.base}: change its base on GitHub, or close it, then run this again`);
+    return out;
+  }
   push(root, out.branch);
   const body = pullBody({ work, kind, specFile: r?.spec.file, specDigest: r?.spec.digest, anchor: r?.spec.anchor, tasks: r?.spec.tasks ?? [], rows: r?.spec.rows ?? [], summary });
-  let pr = await gh.findOpenPull(out.branch);
   if (pr) {
-    if (pr.baseRef && pr.baseRef !== out.base) {
-      out.problems.push(`#${pr.number} is already open for ${out.branch}, but into ${pr.baseRef}, not ${out.base}: change its base on GitHub, or close it, then run this again`);
-      return out;
-    }
     out.notes.push(`#${pr.number} was already open for ${out.branch}: linked it, and left its body as it is${kind === 'build' && !String(pr.body ?? '').includes(VERIFICATION_MARK) ? '. Its body has no verification table: the review needs one, so add it from the spec' : ''}`);
   } else pr = await gh.createPull({ title: String(title || work.title), head: out.branch, base: out.base, body, draft: Boolean(draft) });
   linkWork(root, slug, pr.number);

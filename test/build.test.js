@@ -12,7 +12,7 @@ import { runBuildStart, runBuildOpen, runBuildStop, runFixStart, renderBuild } f
 import { runSpecCheck } from '../src/commands/spec.js';
 import { tableInBody, verificationTable, buildResultSchema, contradictionsSchema, VERIFICATION_MARK, FIX_LIMITS } from '../src/build.js';
 import { loadWork, saveWork, itemForWork, withSigners } from '../src/work.js';
-import { runWorkLink } from '../src/commands/work.js';
+import { runWorkLink, runWorkNew } from '../src/commands/work.js';
 import { stepHolds, loadItem } from '../src/state.js';
 import { validate } from '../src/schema.js';
 import { config as testConfig, SIGNERS, REPO } from './helpers.js';
@@ -287,18 +287,29 @@ test('build open goes by the path, not by what work.json says the build is', asy
   assert.equal(r.ok, false);
   assert.equal(r.kind, 'build');
   assert.match(r.problems[0], /says this is a fix, but on the full path it is a build/);
+  // in the worktree too, a pull request can't be linked by hand in place of build open
+  assert.throws(() => runWorkLink(wt, { slug: SLUG, pr: 77, log: () => {} }), /the pull request comes from the build/);
+  // and the path too: the base branch says what it is
+  work.path = 'review-only';
+  saveWork(wt, work);
+  commitAll(wt, 'call it review-only');
+  const p = await runBuildOpen(wt, { slug: SLUG, gh, config: CONFIG, env: ENV, push: pushes().push });
+  assert.equal(p.ok, false);
+  assert.equal(p.kind, 'build');
+  assert.match(p.problems[0], /puts "cancel-order" on the review-only path, but main has it on the full path/);
   assert.equal(gh.opened.length, 0);
   // and a pull request can't be linked by hand in place of the build
   const { root: other } = await buildReady();
   assert.throws(() => runWorkLink(other, { slug: SLUG, pr: 9, log: () => {} }), /the pull request comes from the build: `sureship build start cancel-order`/);
+  assert.throws(() => runWorkNew(other, {}, { slug: 'other', path: 'full', pr: 5, log: () => {} }), /on the full path the pull request comes from the build: make the work item without --pr/);
 });
 
-test('build start refuses a worktrees folder git keeps files in, and a checkout not on the base', async () => {
+test('build start refuses a worktrees folder that isn\'t its own, and a checkout not on the base', async () => {
   const { root } = await buildReady();
-  for (const worktrees of ['src', '.sureship', '.', '.sureship/work']) {
+  for (const worktrees of ['src', 'src/orders/new', '.git', '.sureship', '.', '.sureship/work', '.sureship/work/x']) {
     const r = await start(root, { config: { ...CONFIG, worktrees } });
     assert.equal(r.ok, false, worktrees);
-    assert.match(r.problems[0], /a folder git keeps files in: pick a folder of its own/, worktrees);
+    assert.match(r.problems[0], /worktrees go in a folder of their own under \.sureship that git keeps no files in/, worktrees);
   }
   assert.equal(git(root, 'branch', '--list', 'sureship/*'), '');
   assert.ok(!existsSync(join(root, '.git/info/exclude')) || !/^\/(src|\.sureship)\/$/m.test(readFileSync(join(root, '.git/info/exclude'), 'utf8')));
@@ -358,4 +369,34 @@ test('build open after a failed push: the pull request is kept, and a second run
   assert.equal(stepHolds(itemForWork(wt, loadWork(wt, SLUG), ctx), 'build', ctx).ok, true);
   const third = await runBuildOpen(wt, { slug: SLUG, gh, config: CONFIG, env: ENV, push });
   assert.match(third.problems[0], /already has pull request #40/);
+});
+
+test('a retried build open pushes only for the pull request GitHub has open for the branch', async () => {
+  const { root } = await buildReady();
+  const { worktree: wt } = await start(root);
+  writeFileSync(join(wt, 'src/orders/cancel.js'), 'x\n');
+  const work = loadWork(wt, SLUG);
+  work.pr = 77; // linked by hand, not by build open
+  saveWork(wt, work);
+  commitAll(wt, 'link by hand');
+  const { calls, push } = pushes();
+  const r = await runBuildOpen(wt, { slug: SLUG, gh: new FakeGitHub(), config: CONFIG, env: ENV, push });
+  assert.equal(r.ok, false);
+  assert.match(r.problems[0], /linked to #77, but no pull request is open for sureship\/cancel-order/);
+  assert.deepEqual(calls, []);
+});
+
+test('build open refuses a pull request already open into another base before it pushes', async () => {
+  const { root } = await buildReady();
+  const { worktree: wt } = await start(root);
+  writeFileSync(join(wt, 'src/orders/cancel.js'), 'x\n');
+  commitAll(wt, 'cancel');
+  const gh = new FakeGitHub();
+  gh.opened.push({ number: 3, head: 'sureship/cancel-order', baseRef: 'release' });
+  const { calls, push } = pushes();
+  const r = await runBuildOpen(wt, { slug: SLUG, gh, config: CONFIG, env: ENV, push });
+  assert.equal(r.ok, false);
+  assert.match(r.problems[0], /#3 is already open for sureship\/cancel-order, but into release, not main/);
+  assert.deepEqual(calls, []);
+  assert.throws(() => runBuildStop(wt, { slug: SLUG, file: 'a.js', symbol: 's', expected: 'e', actual: 'a', task: true }), /--task needs a task number/);
 });

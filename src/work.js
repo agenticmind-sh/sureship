@@ -367,7 +367,7 @@ function stageWait(stage, item, work, ctx) {
     case 'build':
       if (!slug) waitsOn = 'a pull request';
       else if (work.build) waitsOn = `the build on ${work.build.branch} to open its pull request: \`sureship build open ${slug}\` in its worktree`;
-      else waitsOn = `the build to start: \`sureship build start ${slug}\``;
+      else waitsOn = `the build to start: \`sureship build start ${slug}\` (once started, its record is on branch sureship/${slug}: run status in its worktree)`;
       break;
     case 'review':
       if (!pr) waitsOn = 'a pull request to review';

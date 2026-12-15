@@ -18,6 +18,10 @@ export function runWorkNew(root, config, { slug, title, path, owner, pr, log = c
   if (!STARTABLE_PATHS.includes(chosen)) {
     throw new Error(`path "${chosen}" is planned but not in this version yet. Use one of: ${STARTABLE_PATHS.join(', ')}.`);
   }
+  if (pr && PATHS[chosen].includes('build')) {
+    // on these paths the pull request comes from the build, after the spec and clash checks
+    throw new Error(`on the ${chosen} path the pull request comes from the build: make the work item without --pr, then \`sureship build start ${slug}\` and \`sureship build open ${slug}\``);
+  }
   const who = owner || tryGit(['config', 'user.name'], root) || null;
   const { work, file } = createWork(root, { slug, title, path: chosen, owner: who, pr: pr || null });
   let concept = null;
@@ -36,9 +40,9 @@ export function runWorkNew(root, config, { slug, title, path, owner, pr, log = c
 
 export function runWorkLink(root, { slug, pr, log = console.log }) {
   const before = loadWork(root, slug);
-  if (before && PATHS[before.path].includes('build') && !before.build && before.pr !== pr) {
+  if (before && PATHS[before.path].includes('build') && before.pr !== pr) {
     // on these paths the pull request is the build: it opens after the spec and clash checks
-    throw new Error(`work item "${slug}" is on the ${before.path} path, where the pull request comes from the build: \`sureship build start ${slug}\`, then \`sureship build open ${slug}\``);
+    throw new Error(`work item "${slug}" is on the ${before.path} path, where the pull request comes from the build: \`sureship build start ${slug}\`, then \`sureship build open ${slug}\` in its worktree`);
   }
   const { work, changed } = linkWork(root, slug, pr);
   log(changed ? `sureship work: "${slug}" is now pull request #${pr}. Commit ${WORK_DIR}/${slug}/work.json.` : `sureship work: "${slug}" was already pull request #${pr}.`);
