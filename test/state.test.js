@@ -45,7 +45,7 @@ test('steps not on the path are refused', () => {
 // Files for the file stages, with digests that tests can change to mimic an edit.
 function files(over = {}) {
   const map = { '.sureship/work/w/concept.md': 'sha256:' + '1'.repeat(64), '.sureship/work/w/spec.md': 'sha256:' + '2'.repeat(64), '.sureship/releases/r/qa.md': 'sha256:' + '3'.repeat(64), ...over };
-  return { map, ctx: { digestOf: (rel) => map[rel] ?? null, rulesText: confirmedRules() } };
+  return { map, ctx: { digestOf: (rel) => map[rel] ?? null, rulesText: confirmedRules(), confirmed: () => ({ ok: true }) } };
 }
 const FILE_OF = { idea: '.sureship/work/w/concept.md', spec: '.sureship/work/w/spec.md', qa: '.sureship/releases/r/qa.md' };
 

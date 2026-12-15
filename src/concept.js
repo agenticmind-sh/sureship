@@ -12,8 +12,9 @@
 // This module only reads and writes text. The commands that touch files are in
 // src/commands/concept.js.
 
-import { scan, visible, normalize, TO_FILL } from './rules.js';
-import { SLUG_PATTERN } from './work.js';
+import { scan, normalize, TO_FILL } from './rules.js';
+import { verifyVerdict } from './signing.js';
+import { validate } from './schema.js';
 
 export const CONCEPT_FILE = 'concept.md';
 export const CONFIRMATION_FILE = 'confirmation.json';
@@ -66,7 +67,7 @@ export const confirmationSchema = {
   additionalProperties: false,
   properties: {
     schema: { type: 'string', enum: [CONFIRMATION_PREFIX] },
-    slug: { type: 'string', pattern: SLUG_PATTERN },
+    slug: { type: 'string', pattern: '^[a-z0-9][a-z0-9-]{0,62}$' },
     file: { type: 'string', minLength: 1, maxLength: 300 },
     digest: { type: 'string', pattern: '^sha256:[0-9a-f]{64}$' },
     commit: { type: 'string', pattern: '^([0-9a-f]{40}|[0-9a-f]{64})$' },
@@ -143,37 +144,141 @@ export function listItems(body) {
   return items;
 }
 
-/** The body as a reader sees it, line by line: no HTML comments, no fenced code. */
+/** Reader-visible lines that are not part of any top-level list item. */
+function outsideItems(body) {
+  const loose = [];
+  let inItem = false;
+  let blank = false;
+  for (const line of visibleLines(body)) {
+    if (ITEM_RE.test(line)) {
+      inItem = true;
+      blank = false;
+    } else if (!line.trim()) blank = true;
+    else if (inItem && (!blank || /^( {2,}|\t)/.test(line))) blank = false;
+    else {
+      inItem = false;
+      blank = false;
+      loose.push(line.trim());
+    }
+  }
+  return loose;
+}
+
+/** The body as a reader sees it, line by line: no fenced code. Comments are already gone. */
 function visibleLines(body) {
-  const sc = scan(visible(body ?? ''), []);
+  const sc = scan(body ?? '', []);
   return sc.lines.filter((_, i) => !sc.inFence[i]);
 }
 
+const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+
 /**
- * A value that still has to be written: empty, the to-fill marker, or a placeholder. For a
- * gate, "none" and "n/a" are placeholders too; for an answer they can be the answer.
+ * The text with HTML comments blanked out the way a markdown reader hides them, keeping every
+ * line (so line numbers stay) and every code block and code span as written: a `<!--` inside
+ * fenced code or a `code span` is text, not a comment. Returns { text, unclosed } where
+ * unclosed is the line of a comment that never closes, which hides everything after it.
  */
-function unsettled(v, { noneCounts = false } = {}) {
-  const t = String(v ?? '').trim().replace(/[.!]+$/, '');
-  if (!t || t === TO_FILL || /^\(?(tbd|todo|tba|open|pending|unknown|\?+|-+)\)?$/i.test(t)) return true;
-  return !noneCounts && /^\(?(n\/?a|none)\)?$/i.test(t);
+export function stripComments(text) {
+  const raw = String(text ?? '');
+  const eol = /\r\n/.test(raw) ? '\r\n' : '\n';
+  const lines = raw.replace(/\r\n?/g, '\n').split('\n');
+  const out = [];
+  let fence = null;
+  let comment = null; // line where the open comment started
+  for (let i = 0; i < lines.length; i++) {
+    let line = lines[i];
+    if (comment == null && fence) {
+      const f = FENCE_OPEN.exec(line);
+      if (f && f[1][0] === fence.ch && f[1].length >= fence.len && !f[2].trim()) fence = null;
+      out.push(line);
+      continue;
+    }
+    if (comment == null) {
+      const f = FENCE_OPEN.exec(line);
+      if (f && !(f[1][0] === '`' && f[2].includes('`'))) {
+        fence = { ch: f[1][0], len: f[1].length };
+        out.push(line);
+        continue;
+      }
+    }
+    let kept = '';
+    let k = 0;
+    while (k < line.length) {
+      if (comment != null) {
+        const close = line.indexOf('-->', k);
+        if (close === -1) {
+          k = line.length;
+          break;
+        }
+        comment = null;
+        k = close + 3;
+        continue;
+      }
+      if (line[k] === '`') {
+        const run = /^`+/.exec(line.slice(k))[0];
+        const end = line.indexOf(run, k + run.length);
+        // a span closes only on a run of exactly the same length
+        let close = end;
+        while (close !== -1 && line[close + run.length] === '`') close = line.indexOf(run, close + run.length + 1);
+        if (close === -1) {
+          kept += run;
+          k += run.length;
+        } else {
+          kept += line.slice(k, close + run.length);
+          k = close + run.length;
+        }
+        continue;
+      }
+      if (line.startsWith('<!--', k)) {
+        comment = i + 1;
+        k += 4;
+        if (line.startsWith('>', k) || line.startsWith('->', k)) {
+          comment = null; // <!--> and <!---> end at once
+          k += line.startsWith('>', k) ? 1 : 2;
+        }
+        continue;
+      }
+      kept += line[k];
+      k += 1;
+    }
+    out.push(kept);
+  }
+  return { text: out.join(eol), unclosed: comment };
 }
 
-/** The text after `Label:` in an item, or null. Looks at the start of each line of the item. */
+/**
+ * A value that still has to be written: empty, the to-fill marker, or a placeholder such as
+ * TBD, "pending" or "not yet". For a gate, "none" and "n/a" are placeholders too; for an
+ * answer they can be the answer.
+ */
+const PLACEHOLDER = /^[(\[]?\s*(tbd|tba|todo|to ?do|to be (decided|determined|confirmed|agreed|defined)|pending|unknown|undecided|unsure|not (yet|decided|sure|known)|open|later|\?+|-+|…|\.\.\.)(?![a-z])/i;
+function unsettled(v, { noneCounts = false } = {}) {
+  const t = String(v ?? '').trim();
+  if (!t || t.includes(TO_FILL) || PLACEHOLDER.test(t)) return true;
+  if (/^(none|n\/?a)\s+(yet|for now|so far)\b/i.test(t)) return true;
+  return !noneCounts && /^[(\[]?\s*(n\/?a|none)(?![a-z])/i.test(t);
+}
+
+/**
+ * The text after `Label:` in an item, or null. It counts at the start of a line after the
+ * item's first, or on the first line after the question or statement has ended (`?`, `.`,
+ * `!`, `)`), so "Should the API answer: 404 or 410?" is a question, not an answer.
+ */
 function field(item, label) {
-  const re = new RegExp(`^(?:[-*+][ \\t]+)?(?:\\*\\*|__)?${label}(?:\\*\\*|__)?[ \\t]*:(?:\\*\\*|__)?[ \\t]*(.*)$`, 'i');
-  for (const line of item.lines) {
-    const m = re.exec(line);
+  const deco = '(?:\\*\\*|__)?';
+  const start = new RegExp(`^(?:[-*+][ \\t]+)?${deco}${label}${deco}[ \\t]*:${deco}[ \\t]*(.*)$`, 'i');
+  for (const line of item.lines.slice(1)) {
+    const m = start.exec(line);
     if (m) return m[1].trim();
   }
-  // `... Answer: x` on the item's first line, after the question itself
-  const inline = new RegExp(`(?:^|[\\s(—–-])${label}[ \\t]*:[ \\t]*(.*)$`, 'i').exec(item.lines[0]);
+  const inline = new RegExp(`[?.!)][ \\t]+(?:[—–-][ \\t]+)?${deco}${label}${deco}[ \\t]*:${deco}[ \\t]*(.*)$`, 'i').exec(item.lines[0]);
   return inline ? inline[1].trim() : null;
 }
 
 /** "None" written as the whole section: the person decided there is nothing to list. */
 function saysNone(body) {
-  return /^none\b/i.test(visibleLines(body).join('\n').trim());
+  const t = visibleLines(body).join('\n').trim();
+  return /^none\b/i.test(t) && !/^none\s+(yet|for now|so far)\b/i.test(t) && !/^none\b[^\n]*\b(still|tbd|later)\b/i.test(t);
 }
 
 /** A short one-line form of an item for messages. */
@@ -190,14 +295,19 @@ function brief(text) {
  * unclosedComment, odd, eol }.
  */
 export function parseConcept(text) {
-  const sc = scan(text ?? '', CONCEPT_SECTION_NAMES);
+  const stripped = stripComments(text ?? '');
+  const sc = scan(stripped.text, CONCEPT_SECTION_NAMES);
   const fm = parseFrontMatter(sc.lines);
   const bodies = {};
   const duplicates = [];
+  const unknown = [];
   sc.heads.forEach((h, k) => {
     if (fm.end != null && h <= fm.end) return;
     const name = CONCEPT_SECTION_NAMES.find((n) => n.toLowerCase() === sc.names[k].toLowerCase());
-    if (!name) return;
+    if (!name) {
+      unknown.push({ line: h + 1, name: sc.names[k] });
+      return;
+    }
     const body = normalize(sc.lines.slice(h + 1, k + 1 < sc.heads.length ? sc.heads[k + 1] : sc.lines.length));
     if (name in bodies) duplicates.push(name);
     else bodies[name] = body;
@@ -208,8 +318,9 @@ export function parseConcept(text) {
     frontEnd: fm.end,
     sections: Object.fromEntries(CONCEPT_SECTION_NAMES.map((n) => [n, n in bodies ? bodies[n] : null])),
     duplicates,
+    unknown,
     unclosedFence: sc.unclosedFence,
-    unclosedComment: sc.unclosedComment,
+    unclosedComment: stripped.unclosed,
     odd: sc.odd,
     eol: sc.eol,
   };
@@ -248,6 +359,9 @@ export function checkConceptReady(text, { file = CONCEPT_FILE } = {}) {
     for (const e of validateFront(parsed.front)) problems.push(e);
   }
   for (const name of parsed.duplicates) problems.push(`${name}: the section appears more than once; keep one`);
+  for (const u of parsed.unknown) {
+    problems.push(`line ${u.line}: "## ${brief(u.name)}" is not one of the nine concept sections, so the check doesn't read it: move its text under one of them (### headings are fine inside a section)`);
+  }
   if (parsed.unclosedFence) problems.push(`the code block that opens on line ${parsed.unclosedFence} is never closed, so everything after it reads as code; close it`);
   if (parsed.unclosedComment) problems.push(`the HTML comment that opens on line ${parsed.unclosedComment} is never closed, so a reader sees nothing after it; close it with -->`);
   for (const o of parsed.odd) {
@@ -266,14 +380,21 @@ export function checkConceptReady(text, { file = CONCEPT_FILE } = {}) {
     }
   }
 
-  const questions = parsed.sections['Questions ledger'] == null ? [] : questionsOf(parsed.sections['Questions ledger']);
+  const ledger = parsed.sections['Questions ledger'];
+  const questions = ledger == null ? [] : questionsOf(ledger);
+  if (ledger != null) {
+    const loose = outsideItems(ledger);
+    if (loose.length && !(saysNone(ledger) && !questions.length)) {
+      problems.push(`Questions ledger: "${brief(loose[0])}" is not a list item: write each question as \`- <question>\` with an \`Answer:\` line, so the check can tell whether it is answered`);
+    }
+  }
   for (const q of questions.filter((x) => !x.answer)) {
     problems.push(`Questions ledger: an open question: "${brief(q.text)}": answer it on a line starting \`Answer:\`, or move it to Parked`);
   }
 
   const invBody = parsed.sections.Invariants;
   const invariants = invBody == null ? [] : invariantsOf(invBody);
-  if (invBody != null && !invariants.length && visibleLines(invBody).join('\n').trim() && !saysNone(invBody)) {
+  if (invBody != null && visibleLines(invBody).join('\n').trim() && !(saysNone(invBody) && !invariants.length) && outsideItems(invBody).length) {
     problems.push('Invariants: write each invariant as a list item (`- I1: ...` with a `Gate:` line), or "None." if nothing must stay true');
   }
   const seen = new Set();
@@ -360,4 +481,28 @@ An open question blocks \`sureship concept ready\`; move one that can wait to Pa
 
 <!-- Ideas and questions kept for later. -->
 `;
+}
+
+/**
+ * Whether a confirmation record counts for this concept as it is now: `raw` is the text of
+ * confirmation.json (or null), and it must be a valid record for `file`, with the file's
+ * current `digest`, signed by one of `keys` (the reviewer keys from the settings) for `repo`.
+ * Returns { ok, reason, record }.
+ */
+export function checkConfirmationRecord(raw, { file, digest, keys, repo, slug } = {}) {
+  if (raw == null) return { ok: false, reason: 'no person has confirmed it yet', record: null };
+  let record;
+  try {
+    record = JSON.parse(String(raw));
+  } catch {
+    return { ok: false, reason: `its ${CONFIRMATION_FILE} is not valid JSON`, record: null };
+  }
+  const errors = validate(record, confirmationSchema, CONFIRMATION_FILE);
+  if (errors.length) return { ok: false, reason: `its ${CONFIRMATION_FILE} is not a valid confirmation: ${errors[0]}`, record: null };
+  if (record.file !== file || (slug && record.slug !== slug)) return { ok: false, reason: `its ${CONFIRMATION_FILE} confirms ${record.file}, not ${file}`, record };
+  if (record.digest !== digest) return { ok: false, reason: `${file} changed after ${record.by} confirmed it, so it needs \`sureship concept ready\` and a new confirmation`, record };
+  if (!keys || !repo) return { ok: false, reason: `the signature on ${CONFIRMATION_FILE} can't be checked without the reviewer keys and the repository`, record };
+  const v = verifyVerdict(record, repo, keys, CONFIRMATION_PREFIX, { changed: 'the confirmation was edited after signing, or it was signed for another repository' });
+  if (!v.ok) return { ok: false, reason: `the confirmation does not count: ${v.reason}`, record };
+  return { ok: true, reason: null, record };
 }

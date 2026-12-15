@@ -49,7 +49,7 @@ export function baseTree(root, baseRef) {
 export async function prepareReview({ root, config, gh, number, log = console.log }) {
   const pr = await gh.getPR(number);
   // on the full path, review waits for idea, spec and build, read at the pull request's head
-  const { item, work, ctx } = itemForPr(root, number, config.path, pr.headSha);
+  const { item, work, ctx } = itemForPr(root, number, config.path, pr.headSha, { keys: config.reviewers.keys, repo: gh.repo });
   moveToCommit(item, pr.headSha);
   syncBuild(item, ctx);
   assertCanStart(item, 'review', ctx);
@@ -112,7 +112,7 @@ export async function submitReview({ root, config, gh, number, verdictFile, sign
   }
   assertVerdict(verdict);
 
-  const { item, ctx } = itemForPr(root, number, config.path, pr.headSha);
+  const { item, ctx } = itemForPr(root, number, config.path, pr.headSha, { keys: config.reviewers.keys, repo: gh.repo });
   moveToCommit(item, pr.headSha);
   syncBuild(item, ctx);
   assertCanStart(item, 'review', ctx);

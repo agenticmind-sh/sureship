@@ -151,11 +151,12 @@ skill (`/sureship:idea`) fills it in with you, one question at a time.
 `sureship concept ready <name>` passes only when nothing is left open, and then writes
 `status: ready`. It refuses:
 
-- a missing, repeated or (for Problem, Invariants and Breakdown) empty section, a heading
-  that looks like a section but isn't one, a code block or comment that never closes, and
-  unknown front matter;
+- a missing, repeated or (for Problem, Invariants and Breakdown) empty section, a `##`
+  section that isn't one of the nine (use `###` inside a section), a heading that looks like a
+  section but isn't one, a code block or comment that never closes, and unknown front matter;
 - an open question: a list item in the questions ledger with no `Answer:` line, or one whose
-  answer is still a placeholder such as TBD (move a question that can wait to Parked);
+  answer is still a placeholder such as TBD, and any text in the ledger that isn't a list
+  item (move a question that can wait to Parked);
 - an invariant with no id (`I1:`, `I2:`...), an id used twice, or no `Gate:` line naming the
   test or check that proves it. Write "None." when nothing must stay true.
 
@@ -172,8 +173,15 @@ refuses where nobody is at the terminal. It writes `status: confirmed` and
 and the sha256 digest of the file, signed with the reviewer key for this repository, with a
 prefix of its own so a confirmation can never pass as a verdict. It refuses before asking
 when there is no reviewer key, when that key isn't in `reviewers.keys`, when the repository
-has no commit or no GitHub remote, or when the house rules aren't confirmed. On the full path
-it also passes the idea stage.
+has no commit or no GitHub remote, or when the house rules aren't confirmed. It shows the
+person the whole file they are about to sign. On the full path it also passes the idea stage.
+
+The idea stage holds only while `concept.md` is exactly what was confirmed **and**
+`confirmation.json` beside it verifies against a key in `reviewers.keys` for this repository.
+The receipt in `work.json` isn't signed, so on its own it counts for nothing: a hand-written
+receipt or a made-up confirmation leaves the stage waiting. Comments are read the way a
+markdown reader shows them, so a `<!--` inside code is text, and anything inside a comment is
+not part of the check.
 
 Editing the concept changes its digest, so it is no longer confirmed and the idea stage stops
 holding: run `concept ready` again and have a person confirm it again. Setting

@@ -12,6 +12,7 @@ import { assertValid } from './schema.js';
 import { PATHS, STAGE_INFO, SUPPORTED_PATHS, newItem, loadItem, itemPr, nextStep, stepHolds, syncBuild, markDone, assertCanStart, saveItem, short } from './state.js';
 import { projectTree, digestOf, hasCommit } from './tree.js';
 import { rulesFileOf } from './config.js';
+import { checkConfirmationRecord } from './concept.js';
 import { execFileSync } from 'node:child_process';
 
 export const WORK_DIR = '.sureship/work';
@@ -181,6 +182,15 @@ function assertPrFree(root, pr, slug) {
 }
 
 /**
+ * ctx with the check a confirmed stage (idea) needs: the reviewer keys from the settings and
+ * the repository its signed confirmation is verified against. Without them that stage can't
+ * be shown to hold.
+ */
+export function withSigners(ctx = {}, { keys, repo } = {}) {
+  return { ...ctx, confirmed: ({ file, digest, record }) => checkConfirmationRecord(record, { file, digest, keys, repo }) };
+}
+
+/**
  * The cached progress for a work item, rebuilt from the committed record where the cache is
  * missing or behind: the path, the pull request, and each stage file that passed its check.
  * A cache made for the pull request before it had a work item (`pr-<n>`) carries over.
@@ -207,14 +217,14 @@ export function itemForWork(root, work, ctx = { root }) {
  * Record that a stage's file passed its check: in the cache and, committed, in work.json.
  * This is what the stage checks (concept, spec, qa) call once they pass.
  */
-export function recordPass(root, slug, step, { file, by = null, now = new Date(), rulesFile } = {}) {
+export function recordPass(root, slug, step, { file, by = null, now = new Date(), rulesFile, keys, repo } = {}) {
   const info = STAGE_INFO[step];
   if (info?.binds !== 'file') throw new Error(`${step} is not a stage that passes on a file`);
   const work = loadWork(root, slug);
   if (!work) throw new Error(`no work item "${slug}"`);
   const rel = file || workFile(slug, info.file);
   // the idea stage reads the house rules from the file the settings name
-  const ctx = { root, rulesFile: rulesFile ?? (step === 'idea' ? rulesFileOf(root) : undefined) };
+  const ctx = withSigners({ root, rulesFile: rulesFile ?? (step === 'idea' ? rulesFileOf(root) : undefined) }, { keys, repo });
   const item = itemForWork(root, work, ctx);
   assertCanStart(item, step, ctx); // out of order is refused before anything is read
   const buf = projectTree(root).read(rel);
@@ -232,7 +242,7 @@ export function recordPass(root, slug, step, { file, by = null, now = new Date()
  * gate checks what will be merged: its work item, or `pr-<n>` without one.
  * Returns { item, work, ctx }; pass ctx on to the state machine.
  */
-export function itemForPr(root, number, path, headSha) {
+export function itemForPr(root, number, path, headSha, signers = {}) {
   if (!hasCommit(root, headSha)) fetchHead(root, number);
   let tree = null;
   if (hasCommit(root, headSha)) tree = projectTree(root, headSha);
@@ -242,7 +252,7 @@ export function itemForPr(root, number, path, headSha) {
   // Without the head commit, the review-only path is judged as in 0.1: a work item on the
   // pull request's branch could only add stages, never take any away.
   tree ||= projectTree(root);
-  const ctx = { tree };
+  const ctx = withSigners({ tree }, signers);
   const work = workForPr(root, number, tree);
   if (work) return { item: itemForWork(root, work, ctx), work, ctx };
   const id = `pr-${number}`;
@@ -261,10 +271,10 @@ function fetchHead(root, number) {
  * Every item: work folders first, then cached pull requests that have no work folder.
  * A work record that can't be read becomes a row with its error, so nothing is hidden.
  */
-export function listItems(root) {
+export function listItems(root, signers = {}) {
   const broken = [];
   const works = listWork(root, { onError: (slug, e) => broken.push({ slug, error: e.message }) });
-  const out = works.map((work) => ({ work, item: itemForWork(root, work) }));
+  const out = works.map((work) => ({ work, item: itemForWork(root, work, withSigners({ root }, signers)) }));
   const taken = new Set(works.flatMap((w) => [w.slug, w.pr ? `pr-${w.pr}` : null]));
   for (const b of broken) out.push({ work: null, item: null, broken: b });
   const dir = join(root, '.sureship', 'state');

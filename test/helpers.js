@@ -143,3 +143,26 @@ export function confirmedRules(by = 'Ana') {
   };
   return confirmRulesText(renderRulesFile(bodies, '## Rules\n'), { by, date: '2026-12-15' });
 }
+
+/**
+ * A person's signed confirmation of a work item's concept as it is now, as
+ * `sureship concept confirm` writes it (without the terminal), for tests of later stages.
+ */
+export async function signConcept(root, slug, { key = KEY, repo = REPO, by = 'Ana' } = {}) {
+  const { readFileSync, writeFileSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { createHash } = await import('node:crypto');
+  const file = `.sureship/work/${slug}/concept.md`;
+  const digest = 'sha256:' + createHash('sha256').update(readFileSync(join(root, file))).digest('hex');
+  const record = signVerdict(
+    { schema: 'sureship/concept-confirmation@1', slug, file, digest, commit: 'c'.repeat(40), by, at: '2026-12-15T12:00:00.000Z' },
+    repo,
+    key,
+    'sureship/concept-confirmation@1',
+  );
+  writeFileSync(join(root, `.sureship/work/${slug}/confirmation.json`), JSON.stringify(record, null, 2) + '\n');
+  return record;
+}
+
+/** The reviewer keys and repository a confirmed stage is checked against in tests. */
+export const SIGNERS = Object.freeze({ keys: normalizeConfig({ version: 1, reviewers: { keys: KEYS_SETTING } }).reviewers.keys, repo: REPO });

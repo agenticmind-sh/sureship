@@ -21,12 +21,12 @@ import {
 import { runConceptReady, runConceptConfirm, conceptConfirmation, conceptFile } from '../src/commands/concept.js';
 import { runWorkNew } from '../src/commands/work.js';
 import { firstConcept } from '../src/interview.js';
-import { loadWork, itemForWork } from '../src/work.js';
+import { loadWork, itemForWork, withSigners } from '../src/work.js';
 import { stepHolds, assertCanStart } from '../src/state.js';
 import { validate } from '../src/schema.js';
 import { signVerdict, verifyVerdict } from '../src/signing.js';
 import { renderRulesFile } from '../src/rules.js';
-import { KEY, OTHER_KEY, config as testConfig, confirmedRules, REPO } from './helpers.js';
+import { KEY, OTHER_KEY, config as testConfig, confirmedRules, REPO, SIGNERS } from './helpers.js';
 
 const BIN = fileURLToPath(new URL('../src/cli.js', import.meta.url));
 const NOW = new Date('2026-12-15T12:00:00.000Z');
@@ -181,13 +181,17 @@ test('ready refuses a broken file: front matter, sections, fences, comments and 
   assert.deepEqual(p(base.replace('status: exploring', 'status: done')), ['front matter: status "done" is not one of exploring, questions, ready, confirmed']);
   assert.deepEqual(p(base.replace('status: exploring', 'status: exploring\nowner: zach')), ['front matter: "owner" is not a known field (only status)']);
   assert.deepEqual(p(base.replace('status: exploring', '')), ['front matter: `status` is missing (one of exploring, questions, ready, confirmed)']);
-  assert.deepEqual(p(base.replace('## Traps\n', '')), ['Traps: the section is missing (## Traps: what could go wrong and how it would show)']);
+  assert.deepEqual(p(base.replace('## Traps\n', '')), [
+    'Traps: the section is missing (## Traps: what could go wrong and how it would show)',
+    'Questions ledger: "Refunding twice if the button is pressed twice." is not a list item: write each question as `- <question>` with an `Answer:` line, so the check can tell whether it is answered',
+  ]);
   assert.deepEqual(p(`${base}\n## Problem\n\nAgain.\n`), ['Problem: the section appears more than once; keep one']);
   assert.match(p(base.replace('## Traps', '```\n## Traps'))[0], /code block that opens on line \d+ is never closed/);
   assert.match(p(base.replace('## Parked\n', '## Parked\n\n<!-- later'))[0], /HTML comment that opens on line \d+ is never closed/);
   assert.deepEqual(p(base.replace('## Traps', '# Traps')), [
     'line 37 ("# Traps") looks like a concept heading but isn\'t one: write it as `## Traps` or reword it',
     'Traps: the section is missing (## Traps: what could go wrong and how it would show)',
+    'Questions ledger: "# Traps" is not a list item: write each question as `- <question>` with an `Answer:` line, so the check can tell whether it is answered',
   ]);
   assert.match(p(base.replace('Buyers can\'t cancel', '(to fill in) Buyers can\'t cancel'))[0], /^Problem: still has a line to fill in/);
   assert.match(checkConceptReady(null, { file: 'x/concept.md' }).problems[0], /x\/concept\.md is missing/);
@@ -283,9 +287,13 @@ test('confirm signs who, the commit and the digest, passes idea, and an edit mak
   // the idea stage passed and holds
   const work = loadWork(root, slug);
   assert.equal(work.passed.idea.by, 'Zach Owner');
-  const ctx = { root };
+  const ctx = withSigners({ root }, SIGNERS);
   assert.equal(stepHolds(itemForWork(root, work, ctx), 'idea', ctx).ok, true);
-  assert.equal(runConceptReady(root, { slug, log: null }).notes.at(-1), 'confirmed by Zach Owner and unchanged since');
+  assert.equal(runConceptReady(root, { slug, config, env: ENV, log: null }).notes.at(-1), 'confirmed by Zach Owner and unchanged since');
+  // without the keys to check it, ready reports it and leaves it as it is
+  const unchecked = runConceptReady(root, { slug, env: {}, log: null });
+  assert.equal(unchecked.changed, false);
+  assert.match(unchecked.notes.at(-1), /confirmed by Zach Owner, but the signature on confirmation\.json can't be checked/);
   await assert.rejects(runConceptConfirm(root, { slug, config, env: ENV, interactive: true, ask: fakeAsk([]).ask, log: () => {} }), /hasn't changed since: nothing to confirm/);
 
   // editing the confirmed concept undoes the confirmation and the idea stage
@@ -352,7 +360,7 @@ test('a work item on a path without the idea stage keeps the confirmation as a r
   const r = await runConceptConfirm(root, { slug, config: testConfig(), env: ENV, interactive: true, ask: fakeAsk(['Ana', 'yes']).ask, now: NOW, log: () => {} });
   assert.equal(r.ideaPassed, false);
   assert.equal(loadWork(root, slug).passed, undefined);
-  assert.equal(conceptConfirmation(root, slug).confirmed, true);
+  assert.equal(conceptConfirmation(root, slug, SIGNERS).confirmed, true);
 });
 
 test('concept ready and confirm through the CLI', () => {
@@ -380,4 +388,67 @@ test('concept ready and confirm through the CLI', () => {
   const ctx = { root };
   assert.doesNotThrow(() => assertCanStart(itemForWork(root, work, ctx), 'idea', ctx));
   assert.match(stepHolds(itemForWork(root, work, ctx), 'idea', ctx).reason, /idea is not done/);
+});
+
+// ---- found in review ----------------------------------------------------------
+
+test('a forged confirmation and a hand-written receipt never pass the idea stage', async () => {
+  const root = project();
+  const slug = withConcept(root, readyConcept({ status: 'confirmed' }));
+  const file = conceptFile(slug);
+  const digest = 'sha256:' + (await import('node:crypto')).createHash('sha256').update(readFileSync(join(root, file))).digest('hex');
+  // a receipt in work.json, written by hand
+  const workPath = join(root, '.sureship/work/cancel-order/work.json');
+  const work = JSON.parse(readFileSync(workPath, 'utf8'));
+  work.passed = { idea: { file, digest, at: NOW.toISOString(), by: 'Zach' } };
+  writeFileSync(workPath, JSON.stringify(work));
+  const ctx = withSigners({ root }, SIGNERS);
+  const holds = () => stepHolds(itemForWork(root, loadWork(root, slug), ctx), 'idea', ctx);
+  assert.match(holds().reason, /idea is not done: no person has confirmed it yet/);
+  // plus a record that passes the schema but carries a made-up signature
+  const forged = { schema: 'sureship/concept-confirmation@1', slug, file, digest, commit: 'c'.repeat(40), by: 'Zach', at: NOW.toISOString(), signature: { alg: 'ed25519', keyId: '0123456789abcdef', value: 'AAAA' } };
+  writeFileSync(join(root, '.sureship/work/cancel-order/confirmation.json'), JSON.stringify(forged));
+  assert.match(holds().reason, /the confirmation does not count: it is signed with key 0123456789abcdef, which is not in reviewers\.keys/);
+  forged.signature.keyId = KEY.keyId;
+  writeFileSync(join(root, '.sureship/work/cancel-order/confirmation.json'), JSON.stringify(forged));
+  assert.match(holds().reason, /its signature does not match/);
+  // without the keys, nothing can say it holds
+  assert.match(stepHolds(itemForWork(root, loadWork(root, slug), { root }), 'idea', { root }).reason, /needs the reviewer keys/);
+  // and ready doesn't call it confirmed: it is ready again
+  const r = runConceptReady(root, { slug, config: testConfig(), env: ENV, log: null });
+  assert.equal(r.status, 'ready');
+  assert.equal(r.changed, true);
+});
+
+test('ready refuses a question or invariant written so the check would miss it', () => {
+  const q = (questions) => checkConceptReady(readyConcept({ questions })).problems;
+  assert.match(q('Should buyers be able to cancel after shipping?')[0], /Questions ledger: "Should buyers be able to cancel after shipping\?" is not a list item/);
+  assert.deepEqual(q('None.'), []);
+  // a comment marker in code is text, and a comment hides only what it covers
+  assert.match(q('Questions about the `<!--` marker:\n\n- Should we strip comments?').join('\n'), /open question: "Should we strip comments\?"/);
+  assert.match(q('```html\n<!--\n```\n\n- Do we need X?\n\n<!-- end -->').join('\n'), /open question: "Do we need X\?"/);
+  assert.match(q('- Q1? Answer: keep `<!--` as is\n- Q2: do we refund shipping?').join('\n'), /open question: "Q2: do we refund shipping\?"/);
+  assert.match(q('- Q1? Answer: yes <!-- hidden\n- Q2? -->\n- Q3?').join('\n'), /open question: "Q3\?"/);
+  // "answer:" inside the question is not an answer, and an id is not a gate
+  assert.match(q('- Should the API answer: 404 or 410?')[0], /open question/);
+  const inv = (invariants) => checkConceptReady(readyConcept({ invariants })).problems;
+  assert.match(inv('- I1: Gate: the merge gate must stay closed')[0], /I1 has no gate/);
+  // placeholders with more words after them
+  assert.match(q('- Who pays?\n  Answer: TBD later')[0], /open question/);
+  assert.match(q('- Who pays?\n  Answer: not decided yet')[0], /open question/);
+  assert.match(inv('- I1: Never twice.\n  Gate: none yet')[0], /I1 has no gate/);
+  assert.match(inv('None yet, still thinking.')[0], /write each invariant as a list item/);
+  assert.match(inv('- I1: Never twice.\n  Gate: test/a.test.js\n\nSome prose after the list.')[0], /write each invariant as a list item/);
+});
+
+test('a section the check does not know is refused, and confirm shows the whole file', async () => {
+  const extra = `${readyConcept({ status: 'ready' })}\n## Open questions\n\n- Who pays the refund fee?\n`;
+  assert.match(checkConceptReady(extra).problems[0], /line \d+: "## Open questions" is not one of the nine concept sections/);
+  // ### headings inside a section are fine
+  assert.deepEqual(checkConceptReady(readyConcept().replace('## Parked\n', '## Parked\n\n### Someday\n')).problems, []);
+  const root = project();
+  const slug = withConcept(root, readyConcept({ status: 'ready' }).replace('- Partial cancels.', '- Partial cancels.\n\n<!-- a note for the reader -->'));
+  const logs = [];
+  await runConceptConfirm(root, { slug, config: testConfig(), env: ENV, interactive: true, ask: fakeAsk(['Ana', 'yes']).ask, now: NOW, log: (l) => logs.push(l) });
+  assert.ok(logs.some((l) => l.includes('<!-- a note for the reader -->') && l.includes('# Cancel an order')), 'the person sees the whole file they sign');
 });

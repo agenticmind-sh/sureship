@@ -10,8 +10,8 @@
 
 import { digestOf, readPlainText, writePlainText } from '../tree.js';
 import { tryGit } from '../git.js';
-import { assertValid, validate } from '../schema.js';
-import { loadSigningKey, signVerdict, verifyVerdict } from '../signing.js';
+import { assertValid } from '../schema.js';
+import { loadSigningKey, signVerdict } from '../signing.js';
 import { resolveRepo } from '../github.js';
 import { loadConfig, rulesFileOf } from '../config.js';
 import { PATHS, assertCanStart } from '../state.js';
@@ -19,10 +19,10 @@ import { loadWork, workFile, itemForWork, recordPass } from '../work.js';
 import { personAtTerminal } from './rules.js';
 import {
   CONCEPT_FILE,
-  CONCEPT_SECTION_NAMES,
   CONFIRMATION_FILE,
   CONFIRMATION_PREFIX,
   checkConceptReady,
+  checkConfirmationRecord,
   confirmationSchema,
   parseConcept,
   setConceptStatus,
@@ -40,51 +40,42 @@ export function conceptFile(slug) {
 
 /**
  * Whether the concept is confirmed as it is now: its confirmation.json is a valid record for
- * this file, the digest matches the file, the front matter says confirmed and, when `keys`
- * and `repo` are given, the signature verifies against those reviewer keys.
+ * this file, the digest matches the file, the front matter says confirmed, and the signature
+ * verifies against `keys` (the reviewer keys from the settings) for `repo`.
  * Returns { confirmed, reason, record }.
  */
 export function conceptConfirmation(root, slug, { keys, repo, text } = {}) {
   const file = conceptFile(slug);
-  const recFile = workFile(slug, CONFIRMATION_FILE);
   let raw;
+  let now = text;
   try {
-    raw = readPlainText(root, recFile);
+    raw = readPlainText(root, workFile(slug, CONFIRMATION_FILE));
+    if (now === undefined) now = readPlainText(root, file);
   } catch (e) {
     return { confirmed: false, reason: e.message, record: null };
   }
-  if (raw == null) return { confirmed: false, reason: 'no person has confirmed it yet', record: null };
-  let record;
-  try {
-    record = JSON.parse(raw);
-  } catch {
-    return { confirmed: false, reason: `${recFile} is not valid JSON`, record: null };
-  }
-  const errors = validate(record, confirmationSchema, recFile);
-  if (errors.length) return { confirmed: false, reason: `${recFile} is not a valid confirmation: ${errors[0]}`, record: null };
-  if (record.slug !== slug || record.file !== file) return { confirmed: false, reason: `${recFile} confirms ${record.file}, not ${file}`, record };
-  let now = text;
-  if (now === undefined) {
+  if (now == null) return { confirmed: false, reason: `${file} is missing`, record: null };
+  const c = checkConfirmationRecord(raw, { file, slug, digest: digestOf(Buffer.from(now, 'utf8')), keys, repo });
+  if (!c.ok) return { confirmed: false, reason: c.reason, record: c.record };
+  if (parseConcept(now).front?.status !== 'confirmed') return { confirmed: false, reason: `${file} does not say \`status: confirmed\``, record: c.record };
+  return { confirmed: true, reason: null, record: c.record };
+}
+
+/** The reviewer keys and the repository a confirmation is checked against, as far as they can be found. */
+export function signers(root, { config, env = process.env } = {}) {
+  let keys = config?.reviewers?.keys;
+  if (!keys) {
     try {
-      now = readPlainText(root, file);
-    } catch (e) {
-      return { confirmed: false, reason: e.message, record };
+      keys = loadConfig(root).reviewers.keys;
+    } catch {
+      keys = undefined;
     }
   }
-  if (now == null) return { confirmed: false, reason: `${file} is missing`, record };
-  if (digestOf(Buffer.from(now, 'utf8')) !== record.digest) {
-    return { confirmed: false, reason: `${file} changed after ${record.by} confirmed it, so it needs \`sureship concept ready\` and a new confirmation`, record };
-  }
-  if (parseConcept(now).front?.status !== 'confirmed') return { confirmed: false, reason: `${file} does not say \`status: confirmed\``, record };
-  if (keys && repo) {
-    const v = verifyVerdict(record, repo, keys, CONFIRMATION_PREFIX, { changed: 'the confirmation was edited after signing, or it was signed for another repository' });
-    if (!v.ok) return { confirmed: false, reason: `the confirmation does not count: ${v.reason}`, record };
-  }
-  return { confirmed: true, reason: null, record };
+  return { keys, repo: resolveRepo(env, root) || undefined };
 }
 
 /** Check the concept and, when it passes, record `status: ready`. */
-export function runConceptReady(root, { slug, log = console.log } = {}) {
+export function runConceptReady(root, { slug, config, env = process.env, log = console.log } = {}) {
   workOrThrow(root, slug);
   const file = conceptFile(slug);
   let text;
@@ -97,9 +88,13 @@ export function runConceptReady(root, { slug, log = console.log } = {}) {
   const status = check.parsed?.front?.status ?? null;
   if (!check.ok) return { file, ok: false, status, problems: check.problems, notes: check.notes, changed: false };
   if (status === 'confirmed') {
-    const c = conceptConfirmation(root, slug, { text });
+    const c = conceptConfirmation(root, slug, { text, ...signers(root, { config, env }) });
     if (c.confirmed) {
       return { file, ok: true, status, problems: [], notes: [...check.notes, `confirmed by ${c.record.by} and unchanged since`], changed: false, confirmation: c.record };
+    }
+    // a matching record whose signature can't be checked here is left as it is
+    if (c.record && c.record.digest === digestOf(Buffer.from(text, 'utf8')) && /can't be checked/.test(c.reason)) {
+      return { file, ok: true, status, problems: [], notes: [...check.notes, `confirmed by ${c.record.by}, but ${c.reason}`], changed: false, confirmation: c.record };
     }
   }
   const changed = status !== 'ready';
@@ -136,7 +131,7 @@ export async function runConceptConfirm(root, { slug, config, by, ask, interacti
   if (!check.ok) throw new Error(`${file} is not ready to confirm:\n${check.problems.map((p) => `  - ${p}`).join('\n')}`);
   const status = check.parsed.front.status;
   if (status === 'confirmed') {
-    const c = conceptConfirmation(root, slug, { text });
+    const c = conceptConfirmation(root, slug, { text, ...signers(root, { config, env }) });
     if (c.confirmed) throw new Error(`${file} was confirmed by ${c.record.by} and hasn't changed since: nothing to confirm`);
     throw new Error(`${c.reason}: run \`sureship concept ready ${slug}\` first`);
   }
@@ -158,8 +153,9 @@ export async function runConceptConfirm(root, { slug, config, by, ask, interacti
     assertCanStart(itemForWork(root, work, ctx), 'idea', ctx);
   }
 
-  log(`Concept in ${file}:\n`);
-  for (const name of CONCEPT_SECTION_NAMES) log(`## ${name}\n${check.parsed.sections[name]}\n`);
+  // the whole file, as it will be signed, not only the sections the check reads
+  log(`Concept in ${file}, as you are about to confirm it:\n`);
+  log(text);
   for (const n of check.notes) log(n);
   const suggested = (by || tryGit(['config', 'user.name'], root) || '').trim();
   const typed = String((await ask(`Type your name to confirm this concept${suggested ? ` (Enter for ${suggested})` : ''}: `)) ?? '').trim();
