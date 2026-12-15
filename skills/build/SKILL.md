@@ -48,7 +48,8 @@ Run the CLI as the init skill describes (`node "$CLAUDE_PLUGIN_ROOT/src/cli.js"`
    Tell the user the file, symbol, expected and actual, and that the spec needs fixing. Don't
    change the spec yourself unless the user asks. When the spec is fixed and passes
    `sureship spec check <name>` again (in the worktree, then committed), the report is closed
-   and the build goes on.
+   and the build goes on. A spec changed in the build's pull request needs an approving review
+   from a person on the head commit before it can merge.
 5. **Check before opening.** Every task's gate passes. Every row of the verification table can
    be shown true; run the checks it names. Nothing outside the spec's paths changed (other
    than tests the gates need). All changes are committed.

@@ -288,6 +288,7 @@ test('verification is a table and only a table, one row per check with its own i
   assert.deepEqual(p('| Id | How |\n|---|---|\n| V1 | a |'), ['Verification: the table needs at least three columns: the id, what is checked and how']);
   assert.deepEqual(p(`${head}\n| V1 | a \\| b | c |`), [], 'an escaped pipe stays in its cell');
   assert.match(p(`<!-- notes -->\n${head}\n| V1 | a | b |`)[0], /^Verification: has a comment/);
+  assert.match(p(`${head}\n| V1 | a | b |\n\n| V2 | c | d |`)[0], /the table is broken by a blank line/);
 });
 
 test('claims are typed and plain, or "None."', () => {

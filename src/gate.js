@@ -105,19 +105,22 @@ export function evaluate(config, facts, opts = {}) {
   }
 
   if (drift) {
-    problems.push(...drift.problems.map((p) => `spec: ${p}`));
-    for (const f of drift.findings) problems.push(`drift: ${f.title}`);
+    problems.push(...(drift.problems || []).map((p) => `spec: ${p}`));
+    for (const f of drift.findings || []) problems.push(`drift: ${f.title}`);
+    notes.push(...(drift.notes || []));
   }
 
+  const signedOff = reviews.some(
+    (r) => r.state === 'APPROVED' && r.commitId === head && r.userType !== 'Bot' && r.login !== pr.author,
+  );
   const risky = filterFiles(files, config.risk.humanSignoff);
-  if (risky.length) {
-    const signedOff = reviews.some(
-      (r) => r.state === 'APPROVED' && r.commitId === head && r.userType !== 'Bot' && r.login !== pr.author,
-    );
-    if (!signedOff) {
-      const list = risky.slice(0, 3).join(', ') + (risky.length > 3 ? ` and ${risky.length - 3} more` : '');
-      problems.push(`changes to sensitive paths (${list}) need an approving review from a person on commit ${short(head)}`);
-    }
+  if (risky.length && !signedOff) {
+    const list = risky.slice(0, 3).join(', ') + (risky.length > 3 ? ` and ${risky.length - 3} more` : '');
+    problems.push(`changes to sensitive paths (${list}) need an approving review from a person on commit ${short(head)}`);
+  }
+  // a change to an approved plan goes through a person, like a sensitive path
+  for (const reason of drift?.signoff || []) {
+    if (!signedOff) problems.push(`${reason}: it needs an approving review from a person on commit ${short(head)}`);
   }
 
   return result({});

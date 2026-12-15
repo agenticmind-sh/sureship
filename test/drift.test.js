@@ -181,3 +181,95 @@ test('the CLI lists `sureship drift` and refuses a pull request that is not a nu
   assert.notEqual(bad.status, 0);
   assert.match(bad.stderr, /pull request|number/i);
 });
+
+const approved = [{ login: 'ana', state: 'APPROVED', commitId: SHA, userType: 'User' }];
+const passing = () => reviewed({ verification: rows(['V1', 'pass'], ['V2', 'pass']) });
+
+test('a pull request that changes its own spec needs a person: paths and rows are the approved plan', async () => {
+  // widen a task's Path: line to cover a new file, and change it
+  const wider = specText(ANCHOR).replace('Path: test/', 'Path: test/, src/billing/charge.js');
+  const gh = specced({ files: ['src/orders/cancel.js', 'src/billing/charge.js', `${ITEM}/spec.md`], head: { [`${ITEM}/spec.md`]: wider, 'src/billing/charge.js': 'x' }, comments: passing() });
+  const r = await runDrift(gh, 7);
+  assert.deepEqual(r.findings, []);
+  assert.deepEqual(r.signoff, [`the pull request changes the spec it is built from (${ITEM}/spec.md)`]);
+  assert.match(renderDrift(r), /A person must approve: the pull request changes the spec/);
+  let { result } = await runCheck(gh, 7);
+  assert.equal(result.state, 'failure');
+  assert.ok(result.problems.some((p) => /changes the spec it is built from .*needs an approving review from a person on commit aaaaaaa/.test(p)), result.problems.join('\n'));
+  // a person's approval on the head commit is the approval of the new plan
+  gh.reviews = approved;
+  ({ result } = await runCheck(gh, 7));
+  assert.equal(result.state, 'success', result.problems.join('\n'));
+  // the author's own approval doesn't count
+  gh.reviews = [{ ...approved[0], login: 'dev' }];
+  assert.equal((await runCheck(gh, 7)).result.state, 'failure');
+  // a row weakened at the head is a spec change too
+  const weak = specced({ head: { [`${ITEM}/spec.md`]: specText(ANCHOR).replace('One refund per cancel', 'The file exists') }, comments: passing() });
+  assert.equal((await runCheck(weak, 7)).result.state, 'failure');
+});
+
+test('a spec\'d work item stays spec\'d whatever the pull request says about it', async () => {
+  // from another branch, relink the item to this pull request and move it off the spec path
+  const moved = specced({ comments: passing() });
+  moved.pr = pr({ headRef: 'feature' });
+  moved.blobs[SHA][`${ITEM}/work.json`] = work({ pr: 7, path: 'review-only' });
+  let { result } = await runCheck(moved, 7);
+  assert.ok(result.problems.some((p) => /moves "cancel-order" from the full path to the review-only path/.test(p)), result.problems.join('\n'));
+  // from another branch, delete the approved spec and the work item
+  const gone = specced({ files: ['src/x.js', `${ITEM}/work.json`, `${ITEM}/spec.md`], comments: [comment(renderComment(signed()))] });
+  gone.pr = pr({ headRef: 'feature' });
+  delete gone.blobs[SHA][`${ITEM}/work.json`];
+  delete gone.blobs[SHA][`${ITEM}/spec.md`];
+  ({ result } = await runCheck(gone, 7));
+  assert.ok(result.problems.some((p) => /changes \.sureship\/work\/cancel-order, a work item built from a spec, outside its own pull request: it needs an approving review/.test(p)), result.problems.join('\n'));
+  gone.reviews = approved;
+  assert.equal((await runCheck(gone, 7)).result.state, 'success');
+  // on its own branch, deleting the work item is refused
+  const own = specced({ comments: passing() });
+  delete own.blobs[SHA][`${ITEM}/work.json`];
+  ({ result } = await runCheck(own, 7));
+  assert.ok(result.problems.includes(`spec: the pull request deletes ${ITEM}/work.json, so "cancel-order" has no work item at its head`), result.problems.join('\n'));
+});
+
+test('a partial file list fails a spec\'d pull request; a partial tree is only a note', async () => {
+  const many = specced({ comments: passing() });
+  many.pr = pr({ headRef: `sureship/${SLUG}`, changedFiles: 3001 });
+  let { result } = await runCheck(many, 7);
+  assert.ok(result.problems.some((p) => /GitHub listed only 4 of the 3001 files/.test(p)), result.problems.join('\n'));
+  const big = specced({ comments: passing() });
+  big.truncated = true;
+  ({ result } = await runCheck(big, 7));
+  assert.equal(result.state, 'success', result.problems.join('\n'));
+  assert.ok(result.notes.some((n) => /didn't look for named paths that are gone/.test(n)));
+});
+
+test('odd work items and broken specs are problems, never a crash', async () => {
+  for (const path of ['constructor', '__proto__', 'toString', 7]) {
+    const gh = specced();
+    gh.blobs.main[`${ITEM}/work.json`] = work({ path });
+    gh.blobs[SHA][`${ITEM}/work.json`] = work({ path });
+    assert.equal(await specOfPull(gh, gh.pr, gh.files), null);
+  }
+  const broken = specText(ANCHOR).replace('cancelled | test "refuses shipped" |\n', 'cancelled | test "refuses shipped" |\n\n');
+  const gh = specced({ head: { [`${ITEM}/spec.md`]: broken } });
+  const s = await specOfPull(gh, gh.pr, gh.files);
+  assert.match(s.problems.join('\n'), /spec\.md: Verification: the table is broken/);
+});
+
+test('only the work item\'s own records are left out of the drift check', async () => {
+  const gh = specced({ files: ['src/orders/cancel.js', `${ITEM}/payload.js`, `${ITEM}/notes.md`] });
+  gh.blobs[SHA][`${ITEM}/payload.js`] = 'x';
+  assert.deepEqual((await runDrift(gh, 7)).findings.map((f) => f.file), [`${ITEM}/payload.js`]);
+});
+
+test('review submit keeps drift findings major and won\'t ship a spec it can\'t check', () => {
+  const spec = { slug: SLUG, file: `${ITEM}/spec.md`, rows: [{ id: 'V1', cells: [] }], paths: [] };
+  const findings = driftFindings({ pr: 7, spec, files: ['src/x.js'], headPaths: ['src/x.js'] });
+  const soft = verdict({ verification: rows(['V1', 'pass']), findings: [{ ...findings[0], severity: 'minor' }] });
+  const v = withDrift(soft, { spec, findings, problems: [] });
+  assert.deepEqual(v.findings.map((f) => f.severity), ['major']);
+  assert.match(checkVerdict(v).join('\n'), /decision is "ship"/);
+  assert.throws(() => withDrift(verdict(), { spec: null, findings: [], problems: ['couldn\'t read the spec this pull request is built from: boom'] }), /can't be checked: couldn't read the spec/);
+  const changes = verdict({ decision: 'changes', findings: [{ ...findings[0] }] });
+  assert.equal(withDrift(changes, { spec: null, findings: [], problems: ['x'] }), changes);
+});

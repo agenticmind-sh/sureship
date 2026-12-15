@@ -334,6 +334,7 @@ export function normalizePR(p) {
     merged: Boolean(p.merged),
     mergedAt: p.merged_at || null,
     commits: typeof p.commits === 'number' ? p.commits : null,
+    changedFiles: typeof p.changed_files === 'number' ? p.changed_files : null,
     mergeCommitSha: p.merge_commit_sha || null,
     mergeable: p.mergeable, // true, false or null while GitHub is still computing it
     mergeableState: p.mergeable_state || 'unknown',
@@ -358,7 +359,7 @@ export async function gatherFacts(gh, config, number, pr) {
   try {
     drift = await driftOfPull(gh, pr, files);
   } catch (e) {
-    drift = { spec: null, findings: [], problems: [`couldn't read the spec this pull request is built from: ${e.message}`] };
+    drift = { spec: null, findings: [], problems: [`couldn't read the spec this pull request is built from: ${e.message}`], signoff: [], notes: [] };
   }
   return { pr, files, verdict, verdictComment: comment, ignored, rejected, reviews, drift };
 }

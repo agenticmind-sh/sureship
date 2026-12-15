@@ -375,16 +375,16 @@ function cells(line) {
 export function verificationOf(body) {
   const problems = [];
   const all = visibleLines(body ?? '', { breaks: true });
-  const used = all.map((l) => l.trim() && l !== HTML_BLOCK);
+  const used = all.map((l) => Boolean(l.trim()) && l !== HTML_BLOCK);
   const first = used.indexOf(true);
   const last = used.lastIndexOf(true);
   const rows = [];
-  if (first >= 0 && used.slice(first, last + 1).includes(false)) {
+  const lines = all.filter((l, i) => used[i]);
+  const other = lines.find((l) => !/^ {0,3}\|/.test(l));
+  if (!other && first >= 0 && used.slice(first, last + 1).includes(false)) {
     problems.push('Verification: the table is broken by a blank line or a comment, and a reader sees the rows after it as a paragraph: keep the table in one piece');
     return { rows, problems };
   }
-  const lines = all.filter((l, i) => used[i]);
-  const other = lines.find((l) => !/^ {0,3}\|/.test(l));
   if (other) problems.push(`Verification: "${brief(other.trim())}" is outside the table: the section holds only the table, so the reviewer ticks every check (one row each)`);
   const table = lines.filter((l) => /^ {0,3}\|/.test(l));
   if (table.length < 3) {

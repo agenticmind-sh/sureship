@@ -7,7 +7,7 @@ import { driftOfPull } from '../drift.js';
 export async function runDrift(gh, number) {
   const pr = await gh.getPR(number);
   const files = await gh.listFiles(number);
-  const { spec, findings, problems } = await driftOfPull(gh, pr, files);
+  const { spec, findings, problems, signoff, notes } = await driftOfPull(gh, pr, files);
   return {
     schema: 'sureship/drift@1',
     pr: number,
@@ -15,19 +15,23 @@ export async function runDrift(gh, number) {
     spec: spec && { slug: spec.slug, file: spec.file, rows: spec.rows, paths: spec.paths },
     findings,
     problems,
+    signoff,
+    notes,
   };
 }
 
 export function renderDrift(r) {
   const at = r.headSha.slice(0, 7);
-  if (!r.spec) return `sureship drift #${r.pr}: not built from a spec, so there is nothing to compare (at ${at}).`;
   const lines = [];
-  if (!r.findings.length && !r.problems.length) {
+  if (!r.spec) lines.push(`sureship drift #${r.pr}: not built from a spec, so there is nothing to compare (at ${at}).`);
+  else if (!r.findings.length && !r.problems.length) {
     lines.push(`sureship drift #${r.pr}: no drift. Every changed file is named in ${r.spec.file}, and every path it names is there (at ${at}).`);
-    return lines.join('\n');
+  } else {
+    lines.push(`sureship drift #${r.pr}: ${r.findings.length} finding${r.findings.length === 1 ? '' : 's'} against ${r.spec.file ?? `"${r.spec.slug}"`} (at ${at}).`);
+    for (const p of r.problems) lines.push(`  - ${p}`);
+    for (const f of r.findings) lines.push(`  ${f.id}. ${f.title}. ${f.fix}`);
   }
-  lines.push(`sureship drift #${r.pr}: ${r.findings.length} finding${r.findings.length === 1 ? '' : 's'} against ${r.spec.file ?? `"${r.spec.slug}"`} (at ${at}).`);
-  for (const p of r.problems) lines.push(`  - ${p}`);
-  for (const f of r.findings) lines.push(`  ${f.id}. ${f.title}. ${f.fix}`);
+  for (const s of r.signoff) lines.push(`  A person must approve: ${s}.`);
+  for (const n of r.notes) lines.push(`  Note: ${n}.`);
   return lines.join('\n');
 }
