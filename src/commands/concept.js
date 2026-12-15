@@ -8,7 +8,7 @@
 // there to answer (a script, CI or an agent's shell), so an agent can prepare the concept but
 // can not confirm it.
 
-import { digestOf, readPlainText, writePlainText } from '../tree.js';
+import { digestOf, plainFile, readPlainText, writePlainText } from '../tree.js';
 import { tryGit } from '../git.js';
 import { assertValid } from '../schema.js';
 import { loadSigningKey, signVerdict } from '../signing.js';
@@ -90,11 +90,21 @@ export function runConceptReady(root, { slug, config, env = process.env, log = c
   if (status === 'confirmed') {
     const c = conceptConfirmation(root, slug, { text, ...signers(root, { config, env }) });
     if (c.confirmed) {
-      return { file, ok: true, status, problems: [], notes: [...check.notes, `confirmed by ${c.record.by} and unchanged since`], changed: false, confirmation: c.record };
+      return { file, ok: true, status, verified: true, problems: [], notes: [...check.notes, `confirmed by ${c.record.by} and unchanged since`], changed: false, confirmation: c.record };
     }
-    // a matching record whose signature can't be checked here is left as it is
-    if (c.record && c.record.digest === digestOf(Buffer.from(text, 'utf8')) && /can't be checked/.test(c.reason)) {
-      return { file, ok: true, status, problems: [], notes: [...check.notes, `confirmed by ${c.record.by}, but ${c.reason}`], changed: false, confirmation: c.record };
+    // a record for this very text whose signature doesn't check out here is left as it is
+    // (the keys or the repository may be what's wrong here), but it is never reported as
+    // confirmed: the idea stage won't count it either
+    if (c.record && c.record.slug === slug && c.record.file === file && c.record.digest === digestOf(Buffer.from(text, 'utf8'))) {
+      return {
+        file,
+        ok: true,
+        status,
+        verified: false,
+        problems: [],
+        notes: [...check.notes, `it says it was confirmed by ${c.record.by}, but that doesn't check out here: ${c.reason}. The idea stage won't count it until it does; a person can run \`sureship concept confirm ${slug}\` again.`],
+        changed: false,
+      };
     }
   }
   const changed = status !== 'ready';
@@ -105,7 +115,9 @@ export function runConceptReady(root, { slug, config, env = process.env, log = c
 
 export function renderConceptReady(r) {
   const out = [];
-  if (r.ok) out.push(`sureship concept: ${r.file} is ${r.status === 'confirmed' ? 'confirmed' : 'ready to confirm'}.`);
+  if (r.ok && r.status === 'confirmed' && r.verified) out.push(`sureship concept: ${r.file} is confirmed.`);
+  else if (r.ok && r.status === 'confirmed') out.push(`sureship concept: ${r.file} is ready, and its confirmation is unverified.`);
+  else if (r.ok) out.push(`sureship concept: ${r.file} is ready to confirm.`);
   else {
     out.push(`sureship concept: ${r.file} is not ready:`);
     for (const p of r.problems) out.push(`  - ${p}`);
@@ -130,12 +142,16 @@ export async function runConceptConfirm(root, { slug, config, by, ask, interacti
   const check = checkConceptReady(text, { file });
   if (!check.ok) throw new Error(`${file} is not ready to confirm:\n${check.problems.map((p) => `  - ${p}`).join('\n')}`);
   const status = check.parsed.front.status;
+  let replaces = null;
   if (status === 'confirmed') {
     const c = conceptConfirmation(root, slug, { text, ...signers(root, { config, env }) });
     if (c.confirmed) throw new Error(`${file} was confirmed by ${c.record.by} and hasn't changed since: nothing to confirm`);
-    throw new Error(`${c.reason}: run \`sureship concept ready ${slug}\` first`);
-  }
-  if (status !== 'ready') throw new Error(`${file} says \`status: ${status}\`: run \`sureship concept ready ${slug}\` first`);
+    // a record for this very text that doesn't check out may be confirmed again; anything
+    // else (an edited file, another item's record) goes back through `concept ready` first
+    const same = c.record && c.record.slug === slug && c.record.file === file && c.record.digest === digestOf(Buffer.from(text, 'utf8'));
+    if (!same) throw new Error(`${c.reason}: run \`sureship concept ready ${slug}\` first`);
+    replaces = c.reason;
+  } else if (status !== 'ready') throw new Error(`${file} says \`status: ${status}\`: run \`sureship concept ready ${slug}\` first`);
 
   // everything that could refuse is checked before the person is asked or anything is written
   const repo = resolveRepo(env, root);
@@ -147,6 +163,10 @@ export async function runConceptConfirm(root, { slug, config, by, ask, interacti
   if (!(config?.reviewers?.keys || []).some((k) => k.keyId === key.keyId)) {
     throw new Error(`the reviewer key here (${key.keyId}) is not in reviewers.keys in .sureship/config.json, so its confirmation would not count`);
   }
+  // both files are written only as plain files: refuse a link now, not halfway through
+  const recFile = workFile(slug, CONFIRMATION_FILE);
+  plainFile(root, file);
+  plainFile(root, recFile);
   const onPath = PATHS[work.path].includes('idea');
   if (onPath) {
     const ctx = { root, rulesFile: rulesFileOf(root) };
@@ -157,6 +177,7 @@ export async function runConceptConfirm(root, { slug, config, by, ask, interacti
   log(`Concept in ${file}, as you are about to confirm it:\n`);
   log(text);
   for (const n of check.notes) log(n);
+  if (replaces) log(`This replaces a confirmation that doesn't check out here: ${replaces}.`);
   const suggested = (by || tryGit(['config', 'user.name'], root) || '').trim();
   const typed = String((await ask(`Type your name to confirm this concept${suggested ? ` (Enter for ${suggested})` : ''}: `)) ?? '').trim();
   const who = typed || suggested;
@@ -172,7 +193,6 @@ export async function runConceptConfirm(root, { slug, config, by, ask, interacti
     key,
     CONFIRMATION_PREFIX,
   );
-  const recFile = workFile(slug, CONFIRMATION_FILE);
   assertValid(record, confirmationSchema, recFile);
   writePlainText(root, file, next);
   writePlainText(root, recFile, JSON.stringify(record, null, 2) + '\n');

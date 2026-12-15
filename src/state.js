@@ -169,7 +169,7 @@ export function stepHolds(item, step, ctx = {}) {
     if (!ctx.confirmed) return { ok: false, reason: `${step} can't be checked: Sureship needs the reviewer keys to check who confirmed ${s.file}` };
     const rec = s.file.replace(/[^/]*$/, info.confirmation);
     const read = reader(ctx);
-    const c = ctx.confirmed({ step, file: s.file, digest: now, record: read ? read(rec) : null });
+    const c = ctx.confirmed({ step, item: item.id, file: s.file, digest: now, record: read ? read(rec) : null });
     if (!c.ok) return { ok: false, reason: `${step} is not done: ${c.reason}` };
   }
   return { ok: true };

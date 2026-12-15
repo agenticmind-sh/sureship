@@ -153,10 +153,12 @@ skill (`/sureship:idea`) fills it in with you, one question at a time.
 
 - a missing, repeated or (for Problem, Invariants and Breakdown) empty section, a `##`
   section that isn't one of the nine (use `###` inside a section), a heading that looks like a
-  section but isn't one, a code block or comment that never closes, and unknown front matter;
+  section but isn't one, any line underlined with `---` or `===` (a reader takes it for a
+  heading), a code block or comment that never closes, a comment that starts inside a code
+  span running over two lines, and unknown front matter;
 - an open question: a list item in the questions ledger with no `Answer:` line, or one whose
   answer is still a placeholder such as TBD, and any text in the ledger that isn't a list
-  item (move a question that can wait to Parked);
+  item (move a question that can wait to Parked), or a question nested under another one;
 - an invariant with no id (`I1:`, `I2:`...), an id used twice, or no `Gate:` line naming the
   test or check that proves it. Write "None." when nothing must stay true.
 
@@ -179,7 +181,11 @@ person the whole file they are about to sign. On the full path it also passes th
 The idea stage holds only while `concept.md` is exactly what was confirmed **and**
 `confirmation.json` beside it verifies against a key in `reviewers.keys` for this repository.
 The receipt in `work.json` isn't signed, so on its own it counts for nothing: a hand-written
-receipt or a made-up confirmation leaves the stage waiting. Comments are read the way a
+receipt or a made-up confirmation leaves the stage waiting. A confirmation counts only for
+its own work item's `concept.md`: another item's concept, receipt or record never stands in
+for it. When a confirmation doesn't check out where `concept ready` runs (no keys, another
+repository, a bad signature), `concept ready` leaves it in place and calls it unverified,
+never confirmed, and a person can run `concept confirm` again over it. Comments are read the way a
 markdown reader shows them, so a `<!--` inside code is text, and anything inside a comment is
 not part of the check.
 

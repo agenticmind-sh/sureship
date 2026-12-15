@@ -18,7 +18,7 @@ import {
   conceptFrontSchema,
   CONCEPT_SECTION_NAMES,
 } from '../src/concept.js';
-import { runConceptReady, runConceptConfirm, conceptConfirmation, conceptFile } from '../src/commands/concept.js';
+import { runConceptReady, renderConceptReady, runConceptConfirm, conceptConfirmation, conceptFile } from '../src/commands/concept.js';
 import { runWorkNew } from '../src/commands/work.js';
 import { firstConcept } from '../src/interview.js';
 import { loadWork, itemForWork, withSigners } from '../src/work.js';
@@ -26,7 +26,7 @@ import { stepHolds, assertCanStart } from '../src/state.js';
 import { validate } from '../src/schema.js';
 import { signVerdict, verifyVerdict } from '../src/signing.js';
 import { renderRulesFile } from '../src/rules.js';
-import { KEY, OTHER_KEY, config as testConfig, confirmedRules, REPO, SIGNERS } from './helpers.js';
+import { KEY, OTHER_KEY, config as testConfig, confirmedRules, REPO, SIGNERS, signConcept } from './helpers.js';
 
 const BIN = fileURLToPath(new URL('../src/cli.js', import.meta.url));
 const NOW = new Date('2026-12-15T12:00:00.000Z');
@@ -293,7 +293,15 @@ test('confirm signs who, the commit and the digest, passes idea, and an edit mak
   // without the keys to check it, ready reports it and leaves it as it is
   const unchecked = runConceptReady(root, { slug, env: {}, log: null });
   assert.equal(unchecked.changed, false);
-  assert.match(unchecked.notes.at(-1), /confirmed by Zach Owner, but the signature on confirmation\.json can't be checked/);
+  assert.equal(unchecked.verified, false);
+  assert.match(unchecked.notes.at(-1), /says it was confirmed by Zach Owner, but that doesn't check out here: the signature on confirmation\.json can't be checked/);
+  assert.match(renderConceptReady(unchecked), /is ready, and its confirmation is unverified/);
+  assert.doesNotMatch(renderConceptReady(unchecked), /is confirmed\./);
+  // a wrong repository here doesn't wipe the confirmation either
+  const elsewhere = runConceptReady(root, { slug, config, env: { ...ENV, GITHUB_REPOSITORY: 'o/other' }, log: null });
+  assert.equal(elsewhere.changed, false);
+  assert.equal(elsewhere.verified, false);
+  assert.equal(parseConcept(read(root)).front.status, 'confirmed');
   await assert.rejects(runConceptConfirm(root, { slug, config, env: ENV, interactive: true, ask: fakeAsk([]).ask, log: () => {} }), /hasn't changed since: nothing to confirm/);
 
   // editing the confirmed concept undoes the confirmation and the idea stage
@@ -414,10 +422,17 @@ test('a forged confirmation and a hand-written receipt never pass the idea stage
   assert.match(holds().reason, /its signature does not match/);
   // without the keys, nothing can say it holds
   assert.match(stepHolds(itemForWork(root, loadWork(root, slug), { root }), 'idea', { root }).reason, /needs the reviewer keys/);
-  // and ready doesn't call it confirmed: it is ready again
+  // and ready doesn't call it confirmed: it says the confirmation doesn't check out
   const r = runConceptReady(root, { slug, config: testConfig(), env: ENV, log: null });
-  assert.equal(r.status, 'ready');
-  assert.equal(r.changed, true);
+  assert.equal(r.verified, false);
+  assert.match(r.notes.at(-1), /doesn't check out here: the confirmation does not count/);
+  assert.match(renderConceptReady(r), /unverified/);
+  // a person can confirm it again over the forged record, which then holds
+  const { ask } = fakeAsk(['Zach Owner', 'yes']);
+  const logs = [];
+  await runConceptConfirm(root, { slug, config: testConfig(), env: ENV, interactive: true, ask, now: NOW, log: (m) => logs.push(m) });
+  assert.ok(logs.some((m) => /replaces a confirmation that doesn't check out here/.test(m)));
+  assert.equal(holds().ok, true);
 });
 
 test('ready refuses a question or invariant written so the check would miss it', () => {
@@ -451,4 +466,64 @@ test('a section the check does not know is refused, and confirm shows the whole 
   const logs = [];
   await runConceptConfirm(root, { slug, config: testConfig(), env: ENV, interactive: true, ask: fakeAsk(['Ana', 'yes']).ask, now: NOW, log: (l) => logs.push(l) });
   assert.ok(logs.some((l) => l.includes('<!-- a note for the reader -->') && l.includes('# Cancel an order')), 'the person sees the whole file they sign');
+});
+
+test('one item never passes idea with another item\'s concept, receipt or confirmation', async () => {
+  const root = project();
+  const a = withConcept(root, readyConcept({ status: 'ready' }), { slug: 'item-a' });
+  const b = withConcept(root, readyConcept({ status: 'confirmed' }), { slug: 'item-b' });
+  await signConcept(root, b, { by: 'Zach' });
+  const ctx = withSigners({ root }, SIGNERS);
+  // b holds on its own
+  const bWork = loadWork(root, b);
+  const bFile = conceptFile(b);
+  const digest = 'sha256:' + (await import('node:crypto')).createHash('sha256').update(readFileSync(join(root, bFile))).digest('hex');
+  bWork.passed = { idea: { file: bFile, digest, at: NOW.toISOString(), by: 'Zach' } };
+  writeFileSync(join(root, '.sureship/work/item-b/work.json'), JSON.stringify(bWork));
+  assert.equal(stepHolds(itemForWork(root, loadWork(root, b), ctx), 'idea', ctx).ok, true);
+  // a's receipt pointing at b's concept doesn't hold for a
+  const aWork = loadWork(root, a);
+  aWork.passed = { idea: { file: bFile, digest, at: NOW.toISOString(), by: 'Zach' } };
+  writeFileSync(join(root, '.sureship/work/item-a/work.json'), JSON.stringify(aWork));
+  assert.match(stepHolds(itemForWork(root, loadWork(root, a), ctx), 'idea', ctx).reason, /idea is not done: \.sureship\/work\/item-b\/concept\.md is not the concept of work item item-a/);
+  // nor does b's record copied beside a's identical concept
+  writeFileSync(join(root, conceptFile(a)), readFileSync(join(root, bFile)));
+  writeFileSync(join(root, '.sureship/work/item-a/confirmation.json'), readFileSync(join(root, '.sureship/work/item-b/confirmation.json')));
+  aWork.passed = { idea: { file: conceptFile(a), digest, at: NOW.toISOString(), by: 'Zach' } };
+  writeFileSync(join(root, '.sureship/work/item-a/work.json'), JSON.stringify(aWork));
+  assert.match(stepHolds(itemForWork(root, loadWork(root, a), ctx), 'idea', ctx).reason, /idea is not done: its confirmation\.json confirms \.sureship\/work\/item-b\/concept\.md, not \.sureship\/work\/item-a\/concept\.md/);
+  assert.equal(conceptConfirmation(root, a, SIGNERS).confirmed, false);
+});
+
+test('ready refuses markdown that hides text from the check', () => {
+  const problems = (t) => checkConceptReady(t).problems;
+  // a code span that runs over two lines makes `<!--` text to a reader
+  const span = readyConcept({ status: 'ready' }).replace('Refunding twice if the button is pressed twice.', 'Refunding twice with `retry\n<!-- x` and the rest -->');
+  assert.match(problems(span).join('\n'), /an HTML comment starts where a `code span` may still be open/);
+  // a code span closed on its own line is fine
+  assert.deepEqual(problems(readyConcept({ status: 'ready' }).replace('Refunding twice', 'Refunding `twice` <!-- note -->')), []);
+  // a heading written over --- that isn't a section name
+  const setext = readyConcept({ status: 'ready' }).replace('## Parked\n', 'Open problems\n---\n\n- Who pays?\n\n## Parked\n');
+  assert.match(problems(setext).join('\n'), /line \d+ \("Open problems"\) reads as a heading because of the --- or === line under it/);
+  // a ### subheading in the ledger is fine, and a nested Answer counts
+  const sub = readyConcept({ status: 'ready', questions: '### Buyers\n\n- Who can cancel an order?\n  - Answer: the buyer, until it ships.' });
+  assert.deepEqual(problems(sub), []);
+  assert.equal(questionsOf('- Who can cancel?\n  - Answer: the buyer.').length, 1);
+  // a question nested under an answered one is refused
+  const nested = readyConcept({ status: 'ready', questions: '- Who can cancel an order?\n  Answer: the buyer.\n  - And after it ships?' });
+  assert.match(problems(nested).join('\n'), /"And after it ships\?" is a question nested under another/);
+});
+
+test('confirm refuses a linked confirmation.json before it asks or writes anything', async () => {
+  const root = project();
+  const slug = withConcept(root, readyConcept({ status: 'ready' }));
+  const before = read(root);
+  const elsewhere = join(root, 'elsewhere.json');
+  writeFileSync(elsewhere, '{}');
+  symlinkSync(elsewhere, join(root, '.sureship/work/cancel-order/confirmation.json'));
+  const { ask, asked } = fakeAsk(['Zach Owner', 'yes']);
+  await assert.rejects(runConceptConfirm(root, { slug, config: testConfig(), env: ENV, interactive: true, ask, now: NOW, log: () => {} }), /confirmation\.json is not a plain file/);
+  assert.equal(asked.length, 0);
+  assert.equal(read(root), before);
+  assert.equal(readFileSync(elsewhere, 'utf8'), '{}');
 });

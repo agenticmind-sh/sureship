@@ -12,7 +12,7 @@ import { assertValid } from './schema.js';
 import { PATHS, STAGE_INFO, SUPPORTED_PATHS, newItem, loadItem, itemPr, nextStep, stepHolds, syncBuild, markDone, assertCanStart, saveItem, short } from './state.js';
 import { projectTree, digestOf, hasCommit } from './tree.js';
 import { rulesFileOf } from './config.js';
-import { checkConfirmationRecord } from './concept.js';
+import { checkConfirmationRecord, CONCEPT_FILE } from './concept.js';
 import { execFileSync } from 'node:child_process';
 
 export const WORK_DIR = '.sureship/work';
@@ -187,7 +187,19 @@ function assertPrFree(root, pr, slug) {
  * be shown to hold.
  */
 export function withSigners(ctx = {}, { keys, repo } = {}) {
-  return { ...ctx, confirmed: ({ file, digest, record }) => checkConfirmationRecord(record, { file, digest, keys, repo }) };
+  const confirmed = ({ item, file, digest, record }) => {
+    // the confirmation counts only for the item's own concept: another item's file, receipt
+    // or record never stands in for it
+    let own = null;
+    try {
+      own = workFile(item, CONCEPT_FILE);
+    } catch {
+      own = null;
+    }
+    if (!own || file !== own) return { ok: false, reason: `${file} is not the concept of work item ${item}`, record: null };
+    return checkConfirmationRecord(record, { file, digest, keys, repo, slug: item });
+  };
+  return { ...ctx, confirmed };
 }
 
 /**

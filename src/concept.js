@@ -122,8 +122,9 @@ export function listItems(body) {
   let blank = false;
   for (const line of lines) {
     const m = ITEM_RE.exec(line);
-    if (m) {
-      cur = { text: m[1].trim(), lines: [m[1].trim()] };
+    // an item indented to its parent's text is nested in it, as a reader sees it
+    if (m && !(cur && !blank && leading(line) >= cur.indent) && !(cur && blank && leading(line) >= cur.indent)) {
+      cur = { text: m[1].trim(), lines: [m[1].trim()], indent: line.length - m[1].length };
       items.push(cur);
       blank = false;
       continue;
@@ -144,7 +145,11 @@ export function listItems(body) {
   return items;
 }
 
-/** Reader-visible lines that are not part of any top-level list item. */
+function leading(line) {
+  return /^ */.exec(line)[0].length;
+}
+
+/** Reader-visible lines that are not part of any top-level list item, nor a ### subheading. */
 function outsideItems(body) {
   const loose = [];
   let inItem = false;
@@ -154,6 +159,10 @@ function outsideItems(body) {
       inItem = true;
       blank = false;
     } else if (!line.trim()) blank = true;
+    else if (/^ {0,3}#{3,6}([ \t]|$)/.test(line)) {
+      inItem = false;
+      blank = false;
+    }
     else if (inItem && (!blank || /^( {2,}|\t)/.test(line))) blank = false;
     else {
       inItem = false;
@@ -175,8 +184,9 @@ const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 /**
  * The text with HTML comments blanked out the way a markdown reader hides them, keeping every
  * line (so line numbers stay) and every code block and code span as written: a `<!--` inside
- * fenced code or a `code span` is text, not a comment. Returns { text, unclosed } where
- * unclosed is the line of a comment that never closes, which hides everything after it.
+ * fenced code or a `code span` is text, not a comment. Returns { text, unclosed, ambiguous }:
+ * unclosed is the line of a comment that never closes, which hides everything after it, and
+ * ambiguous the line of a `<!--` that may sit inside a code span running over several lines.
  */
 export function stripComments(text) {
   const raw = String(text ?? '');
@@ -185,8 +195,11 @@ export function stripComments(text) {
   const out = [];
   let fence = null;
   let comment = null; // line where the open comment started
+  let tick = null; // a backtick run with no close on its own line: a code span may run on
+  let ambiguous = null;
   for (let i = 0; i < lines.length; i++) {
     let line = lines[i];
+    if (!line.trim()) tick = null; // a code span never crosses a blank line
     if (comment == null && fence) {
       const f = FENCE_OPEN.exec(line);
       if (f && f[1][0] === fence.ch && f[1].length >= fence.len && !f[2].trim()) fence = null;
@@ -197,6 +210,7 @@ export function stripComments(text) {
       const f = FENCE_OPEN.exec(line);
       if (f && !(f[1][0] === '`' && f[2].includes('`'))) {
         fence = { ch: f[1][0], len: f[1].length };
+        tick = null;
         out.push(line);
         continue;
       }
@@ -221,6 +235,7 @@ export function stripComments(text) {
         let close = end;
         while (close !== -1 && line[close + run.length] === '`') close = line.indexOf(run, close + run.length + 1);
         if (close === -1) {
+          tick ??= i + 1;
           kept += run;
           k += run.length;
         } else {
@@ -230,6 +245,7 @@ export function stripComments(text) {
         continue;
       }
       if (line.startsWith('<!--', k)) {
+        if (tick != null) ambiguous ??= i + 1;
         comment = i + 1;
         k += 4;
         if (line.startsWith('>', k) || line.startsWith('->', k)) {
@@ -243,7 +259,7 @@ export function stripComments(text) {
     }
     out.push(kept);
   }
-  return { text: out.join(eol), unclosed: comment };
+  return { text: out.join(eol), unclosed: comment, ambiguous };
 }
 
 /**
@@ -312,9 +328,21 @@ export function parseConcept(text) {
     if (name in bodies) duplicates.push(name);
     else bodies[name] = body;
   });
+  // a line over a --- or === line is a heading to a reader, whatever its text: the check
+  // only reads ## sections, so any such heading would hide what follows from it
+  const setext = [];
+  for (let i = 0; i + 1 < sc.lines.length; i++) {
+    if (fm.end != null && i <= fm.end) continue;
+    const line = sc.lines[i];
+    if (sc.inFence[i] || sc.inFence[i + 1] || !line.trim() || !/^ {0,3}\S/.test(line)) continue;
+    if (/^ {0,3}(#|(=+|-+)[ \t]*$)/.test(line) || ITEM_RE.test(line)) continue;
+    if (/^ {0,3}(=+|-+)[ \t]*$/.test(sc.lines[i + 1])) setext.push({ line: i + 1, text: line.trim() });
+  }
   return {
     front: fm.data,
     frontProblems: fm.problems,
+    setext,
+    ambiguousComment: stripped.ambiguous,
     frontEnd: fm.end,
     sections: Object.fromEntries(CONCEPT_SECTION_NAMES.map((n) => [n, n in bodies ? bodies[n] : null])),
     duplicates,
@@ -364,6 +392,12 @@ export function checkConceptReady(text, { file = CONCEPT_FILE } = {}) {
   }
   if (parsed.unclosedFence) problems.push(`the code block that opens on line ${parsed.unclosedFence} is never closed, so everything after it reads as code; close it`);
   if (parsed.unclosedComment) problems.push(`the HTML comment that opens on line ${parsed.unclosedComment} is never closed, so a reader sees nothing after it; close it with -->`);
+  if (parsed.ambiguousComment) problems.push(`line ${parsed.ambiguousComment}: an HTML comment starts where a \`code span\` may still be open from an earlier line, so it's unclear what a reader sees: keep the code span on one line, or move the comment`);
+  const oddLines = new Set(parsed.odd.map((o) => o.line));
+  for (const h of parsed.setext) {
+    if (oddLines.has(h.line)) continue;
+    problems.push(`line ${h.line} ("${brief(h.text)}") reads as a heading because of the --- or === line under it, and the check reads only \`## \` sections: use \`### \` for a subheading, or leave a blank line before the line`);
+  }
   for (const o of parsed.odd) {
     const name = CONCEPT_SECTION_NAMES.find((n) => o.text.toLowerCase().includes(n.toLowerCase())) ?? 'Name';
     problems.push(`line ${o.line} ("${o.text.slice(0, 60)}") looks like a concept heading but isn't one: write it as \`## ${name}\` or reword it`);
@@ -387,6 +421,10 @@ export function checkConceptReady(text, { file = CONCEPT_FILE } = {}) {
     if (loose.length && !(saysNone(ledger) && !questions.length)) {
       problems.push(`Questions ledger: "${brief(loose[0])}" is not a list item: write each question as \`- <question>\` with an \`Answer:\` line, so the check can tell whether it is answered`);
     }
+  }
+  for (const q of questions) {
+    const nested = q.text.split('\n').slice(1).find((l) => /^([-*+]|\d{1,9}[.)])[ \t]+/.test(l) && /\?[ \t*_]*$/.test(l) && !/^([-*+]|\d{1,9}[.)])[ \t]+(?:\*\*|__)?[a-z][a-z ]{0,20}(?:\*\*|__)?[ \t]*:/i.test(l));
+    if (nested) problems.push(`Questions ledger: "${brief(nested.replace(/^([-*+]|\d{1,9}[.)])[ \t]+/, ''))}" is a question nested under another: give it its own \`- \` item with its own \`Answer:\` line`);
   }
   for (const q of questions.filter((x) => !x.answer)) {
     problems.push(`Questions ledger: an open question: "${brief(q.text)}": answer it on a line starting \`Answer:\`, or move it to Parked`);
@@ -499,7 +537,8 @@ export function checkConfirmationRecord(raw, { file, digest, keys, repo, slug } 
   }
   const errors = validate(record, confirmationSchema, CONFIRMATION_FILE);
   if (errors.length) return { ok: false, reason: `its ${CONFIRMATION_FILE} is not a valid confirmation: ${errors[0]}`, record: null };
-  if (record.file !== file || (slug && record.slug !== slug)) return { ok: false, reason: `its ${CONFIRMATION_FILE} confirms ${record.file}, not ${file}`, record };
+  if (record.file !== file) return { ok: false, reason: `its ${CONFIRMATION_FILE} confirms ${record.file}, not ${file}`, record };
+  if (slug && record.slug !== slug) return { ok: false, reason: `its ${CONFIRMATION_FILE} confirms work item ${record.slug}, not ${slug}`, record };
   if (record.digest !== digest) return { ok: false, reason: `${file} changed after ${record.by} confirmed it, so it needs \`sureship concept ready\` and a new confirmation`, record };
   if (!keys || !repo) return { ok: false, reason: `the signature on ${CONFIRMATION_FILE} can't be checked without the reviewer keys and the repository`, record };
   const v = verifyVerdict(record, repo, keys, CONFIRMATION_PREFIX, { changed: 'the confirmation was edited after signing, or it was signed for another repository' });
