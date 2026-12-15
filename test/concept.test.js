@@ -470,7 +470,7 @@ test('ready refuses a question or invariant written so the check would miss it',
 
 test('a section the check does not know is refused, and confirm shows the whole file', async () => {
   const extra = `${readyConcept({ status: 'ready' })}\n## Open questions\n\n- Who pays the refund fee?\n`;
-  assert.match(checkConceptReady(extra).problems[0], /line \d+: "## Open questions" is not one of the nine concept sections/);
+  assert.match(checkConceptReady(extra).problems[0], /line \d+: "## Open questions" is not one of the concept sections/);
   // ### headings inside a section are fine
   assert.deepEqual(checkConceptReady(readyConcept().replace('## Parked\n', '## Parked\n\n### Someday\n')).problems, []);
   const root = project();

@@ -10,9 +10,10 @@ import { mkdirSync, writeFileSync, renameSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { assertValid } from './schema.js';
 import { PATHS, STAGE_INFO, SUPPORTED_PATHS, newItem, loadItem, itemPr, nextStep, stepHolds, syncBuild, markDone, assertCanStart, saveItem, short } from './state.js';
-import { projectTree, digestOf, hasCommit } from './tree.js';
+import { projectTree, hasCommit } from './tree.js';
 import { rulesFileOf } from './config.js';
 import { checkConfirmationRecord, CONCEPT_FILE } from './concept.js';
+import { stageDigest, PROGRAM_FILE } from './spec.js';
 import { execFileSync } from 'node:child_process';
 
 export const WORK_DIR = '.sureship/work';
@@ -229,7 +230,7 @@ export function itemForWork(root, work, ctx = { root }) {
  * Record that a stage's file passed its check: in the cache and, committed, in work.json.
  * This is what the stage checks (concept, spec, qa) call once they pass.
  */
-export function recordPass(root, slug, step, { file, by = null, now = new Date(), rulesFile, keys, repo } = {}) {
+export function recordPass(root, slug, step, { file, by = null, now = new Date(), rulesFile, keys, repo, checked } = {}) {
   const info = STAGE_INFO[step];
   if (info?.binds !== 'file') throw new Error(`${step} is not a stage that passes on a file`);
   const work = loadWork(root, slug);
@@ -239,9 +240,13 @@ export function recordPass(root, slug, step, { file, by = null, now = new Date()
   const ctx = withSigners({ root, rulesFile: rulesFile ?? (step === 'idea' ? rulesFileOf(root) : undefined) }, { keys, repo });
   const item = itemForWork(root, work, ctx);
   assertCanStart(item, step, ctx); // out of order is refused before anything is read
-  const buf = projectTree(root).read(rel);
-  if (!buf) throw new Error(`${rel} is missing`);
-  const digest = digestOf(buf);
+  const tree = projectTree(root);
+  if (!tree.read(rel)) throw new Error(`${rel} is missing`);
+  // a program's digest covers its phases, so editing any phase undoes the pass
+  const digest = stageDigest((r) => tree.read(r), rel);
+  if (!digest) throw new Error(`a phase file listed in ${rel} is missing`);
+  // `checked` is the digest of the bytes the check read: a file edited since is not recorded
+  if (checked && checked !== digest) throw new Error(`${rel} changed while it was being checked: check it again`);
   markDone(item, step, { file: rel, digest, at: now.toISOString() }, ctx);
   work.passed = { ...(work.passed || {}), [step]: { file: rel, digest, at: now.toISOString(), by } };
   saveWork(root, work);
@@ -340,7 +345,10 @@ function stageWait(stage, item, work, ctx) {
     }
     case 'spec': {
       const file = slug ? workFile(slug, info.file) : info.file;
-      waitsOn = s?.status === 'done' ? `${held.reason.replace(/^\w+ is not done: /, '')}: check it again` : `${file} to pass \`${info.check}\`${soon}`;
+      const name = slug ?? '<name>';
+      waitsOn = s?.status === 'done'
+        ? `${held.reason.replace(/^\w+ is not done: /, '')}: run \`${info.check} ${name}\` again`
+        : `${file} (or ${PROGRAM_FILE} with its phases) to pass \`${info.check} ${name}\``;
       break;
     }
     case 'build':

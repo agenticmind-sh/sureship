@@ -157,6 +157,43 @@ export function projectTree(root, ref = null) {
   };
 }
 
+/**
+ * What is at a project path, at commit `ref` or in the working tree when ref is null:
+ * 'file', 'dir', 'link' (never followed), 'submodule' (at a commit), or null when nothing is there.
+ */
+export function pathKind(root, rel, ref = null) {
+  const p = insideProject(rel).replace(/\/+$/, '');
+  if (!p) return 'dir';
+  if (!ref) {
+    // every step on the way, so a link part-way never leads outside the project
+    let cur = root;
+    let st = null;
+    for (const part of p.split('/')) {
+      cur = join(cur, part);
+      try {
+        st = lstatSync(cur);
+      } catch {
+        return null;
+      }
+      if (st.isSymbolicLink()) return 'link';
+    }
+    return st.isDirectory() ? 'dir' : st.isFile() ? 'file' : null;
+  }
+  let out;
+  try {
+    // -z: names come back as they are, never quoted; the path is matched literally, never as a pattern
+    out = gitBuf(['--literal-pathspecs', 'ls-tree', '-z', '--full-tree', ref, '--', p], root).toString('utf8');
+  } catch {
+    return null;
+  }
+  const entry = out.split('\0').find((l) => l.slice(l.indexOf('\t') + 1) === p);
+  if (!entry) return null;
+  const [mode, type] = entry.slice(0, entry.indexOf('\t')).split(' ');
+  if (mode === '120000') return 'link';
+  if (mode === '160000') return 'submodule';
+  return type === 'tree' ? 'dir' : type === 'blob' ? 'file' : null;
+}
+
 export function digestOf(buf) {
   return 'sha256:' + createHash('sha256').update(buf).digest('hex');
 }

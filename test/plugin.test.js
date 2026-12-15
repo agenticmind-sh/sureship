@@ -59,7 +59,7 @@ test('the CLI lives outside bin/ and every reference to it points at the real fi
   assert.equal(pkg.bin.sureship, 'src/cli.js');
   assert.ok(existsSync(join(root, pkg.bin.sureship)));
   assert.match(read(pkg.bin.sureship), /^#!\/usr\/bin\/env node\n/);
-  for (const skill of ['skills/init/SKILL.md', 'skills/review/SKILL.md', 'skills/idea/SKILL.md']) {
+  for (const skill of ['skills/init/SKILL.md', 'skills/review/SKILL.md', 'skills/idea/SKILL.md', 'skills/spec/SKILL.md']) {
     assert.match(read(skill), /\$CLAUDE_PLUGIN_ROOT\/src\/cli\.js/, `${skill} runs src/cli.js`);
   }
 });

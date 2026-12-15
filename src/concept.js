@@ -203,7 +203,7 @@ function expandLead(line) {
 }
 
 /** A nested item that is only a `Label: value` line for its parent, such as `- Answer: yes`. */
-function fieldLine(nested, labels) {
+export function fieldLine(nested, labels) {
   return labels.some((l) => new RegExp(`^(?:\\*\\*|__)?${l}(?:\\*\\*|__)?[ \\t]*:`, 'i').test(nested.lines[0]));
 }
 
@@ -212,7 +212,7 @@ function leading(line) {
 }
 
 /** Reader-visible lines that are not part of any top-level list item, nor a ### subheading (one that asks a question still counts). */
-function outsideItems(body) {
+export function outsideItems(body) {
   const loose = [];
   let inItem = false;
   let indent = 0; // the column the current item's text starts at
@@ -247,7 +247,7 @@ function outsideItems(body) {
 }
 
 /** The body as a reader sees it, line by line: no fenced code. Comments are already gone. */
-function visibleLines(body, { breaks = false } = {}) {
+export function visibleLines(body, { breaks = false } = {}) {
   const sc = scan(body ?? '', []);
   return sc.lines.filter((l, i) => !sc.inFence[i] && (breaks || l !== HTML_BLOCK));
 }
@@ -270,8 +270,12 @@ const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})(.*)$/;
  * inside a code span running over several lines ('span'), or one that runs over several lines
  * without starting its line at column 0 ('multiline'), or one at column 0 with text after its
  * --> on the line that closes it ('trailing').
+ *
+ * With `mark`, a comment that `keep(comment)` doesn't keep leaves COMMENT_MARK on the line it
+ * opened on, so a caller can tell where hidden text was, by the same reading as everything else.
  */
-export function stripComments(text) {
+export const COMMENT_MARK = '\u0002';
+export function stripComments(text, { mark = false, keep = () => false } = {}) {
   const raw = String(text ?? '');
   const eol = /\r\n/.test(raw) ? '\r\n' : '\n';
   const lines = raw.replace(/\r\n?/g, '\n').split('\n');
@@ -282,6 +286,12 @@ export function stripComments(text) {
   let ambiguous = null; // { line, why }
   let commentBlock = false; // the open comment starts its line, so it runs past blank lines
   let blockFrom = null; // the line a column-0 comment block started on
+  let cur = null; // { line, text } of the open comment, for `mark`
+  const marks = new Set();
+  const done = () => {
+    if (mark && !keep(cur.text)) marks.add(cur.line);
+    cur = null;
+  };
   for (let i = 0; i < lines.length; i++) {
     let line = lines[i];
     if (!line.trim()) tick = null; // a code span never crosses a blank line
@@ -306,9 +316,12 @@ export function stripComments(text) {
       if (comment != null) {
         const close = line.indexOf('-->', k);
         if (close === -1) {
+          cur.text += `${line.slice(k)}\n`;
           k = line.length;
           break;
         }
+        cur.text += line.slice(k, close + 3);
+        done();
         comment = null;
         k = close + 3;
         continue;
@@ -343,9 +356,12 @@ export function stripComments(text) {
         commentBlock = k === 0 && !kept;
         if (commentBlock) blockFrom = i;
         comment = i + 1;
+        cur = { line: i, text: '<!--' };
         k += 4;
         if (line.startsWith('>', k) || line.startsWith('->', k)) {
           comment = null; // <!--> and <!---> end at once
+          cur.text += line.startsWith('>', k) ? '>' : '->';
+          done();
           k += line.startsWith('>', k) ? 1 : 2;
         }
         continue;
@@ -365,6 +381,8 @@ export function stripComments(text) {
     }
     out.push(kept);
   }
+  if (cur) done(); // never closed: the check refuses it anyway
+  for (const i of marks) out[i] = out[i] === HTML_BLOCK ? COMMENT_MARK : `${out[i]}${COMMENT_MARK}`;
   return { text: out.join(eol), unclosed: comment, ambiguous };
 }
 
@@ -374,7 +392,7 @@ export function stripComments(text) {
  * answer they can be the answer.
  */
 const PLACEHOLDER = /^[(\[]?\s*(tbd|tba|todo|to ?do|to be (decided|determined|confirmed|agreed|defined)|pending|unknown|undecided|unsure|not (yet|decided|sure|known)|open|later|\?+|-+|…|\.\.\.)(?![a-z])/i;
-function unsettled(v, { noneCounts = false } = {}) {
+export function unsettled(v, { noneCounts = false } = {}) {
   const t = String(v ?? '').trim();
   if (!t || t.includes(TO_FILL) || PLACEHOLDER.test(t)) return true;
   if (/^(none|n\/?a)\s+(yet|for now|so far)\b/i.test(t)) return true;
@@ -386,7 +404,7 @@ function unsettled(v, { noneCounts = false } = {}) {
  * item's first, or on the first line after the question or statement has ended (`?`, `.`,
  * `!`, `)`), so "Should the API answer: 404 or 410?" is a question, not an answer.
  */
-function field(item, label) {
+export function field(item, label) {
   const deco = '(?:\\*\\*|__)?';
   const start = new RegExp(`^${deco}${label}${deco}[ \\t]*:${deco}[ \\t]*(.*)$`, 'i');
   // the item's own lines, then a nested item that is only this field: never a line that
@@ -404,13 +422,13 @@ function field(item, label) {
 }
 
 /** "None" written as the whole section: the person decided there is nothing to list. */
-function saysNone(body) {
+export function saysNone(body) {
   const t = visibleLines(body).join('\n').trim();
   return /^none\b/i.test(t) && !/^none\s+(yet|for now|so far)\b/i.test(t) && !/^none\b[^\n]*\b(still|tbd|later)\b/i.test(t);
 }
 
 /** A short one-line form of an item for messages. */
-function brief(text) {
+export function brief(text) {
   const one = String(text).split('\n')[0].trim();
   return one.length > 80 ? `${one.slice(0, 77)}...` : one;
 }
@@ -423,15 +441,25 @@ function brief(text) {
  * unclosedComment, odd, eol }.
  */
 export function parseConcept(text) {
-  const stripped = stripComments(text ?? '');
-  const sc = scan(stripped.text, CONCEPT_SECTION_NAMES);
-  const fm = parseFrontMatter(sc.lines);
+  return readSections(text, CONCEPT_SECTION_NAMES, { frontMatter: true });
+}
+
+/**
+ * Read a markdown file of fixed `## ` sections the way a reader sees it: comments gone, code
+ * left alone. With frontMatter, the file starts with a `---` block. Returns { front,
+ * frontProblems, frontEnd, sections: {name: body|null}, duplicates, unknown, setext,
+ * ambiguousComment, unclosedFence, unclosedComment, odd, eol }.
+ */
+export function readSections(text, names, { frontMatter = false } = {}) {
+  const stripped = stripComments(String(text ?? '').replace(/^\ufeff/, ''));
+  const sc = scan(stripped.text, names);
+  const fm = frontMatter ? parseFrontMatter(sc.lines) : { data: null, problems: [], end: null };
   const bodies = {};
   const duplicates = [];
   const unknown = [];
   sc.heads.forEach((h, k) => {
     if (fm.end != null && h <= fm.end) return;
-    const name = CONCEPT_SECTION_NAMES.find((n) => n.toLowerCase() === sc.names[k].toLowerCase());
+    const name = names.find((n) => n.toLowerCase() === sc.names[k].toLowerCase());
     if (!name) {
       unknown.push({ line: h + 1, name: sc.names[k] });
       return;
@@ -456,17 +484,22 @@ export function parseConcept(text) {
     }
     if (!run.length) continue;
     // under a list item or a quote, --- is a rule and === plain text; indented 4 or more
-    // after a blank line, the run is code
+    // after a blank line, the run is code. A table's header row over its --- row is a table.
     if (run.some((l) => ITEM_RE.test(l) || /^ {0,3}>/.test(l)) || /^( {4,}|\t)/.test(run[0])) continue;
     setext.push({ line: i - run.length + 1, text: run.map((l) => l.trim()).join(' ') });
   }
+  // what comes before the first section, as raw lines (a spec allows only its title there)
+  const start = fm.end != null ? fm.end + 1 : 0;
+  const firstHead = sc.heads.find((h) => fm.end == null || h > fm.end) ?? sc.lines.length;
+  const prelude = sc.lines.slice(start, firstHead).map((text, i) => ({ text, line: start + i + 1, code: Boolean(sc.inFence[start + i]) }));
   return {
     front: fm.data,
     frontProblems: fm.problems,
+    prelude,
     setext,
     ambiguousComment: stripped.ambiguous,
     frontEnd: fm.end,
-    sections: Object.fromEntries(CONCEPT_SECTION_NAMES.map((n) => [n, n in bodies ? bodies[n] : null])),
+    sections: Object.fromEntries(names.map((n) => [n, n in bodies ? bodies[n] : null])),
     duplicates,
     unknown,
     unclosedFence: sc.unclosedFence,
@@ -474,6 +507,40 @@ export function parseConcept(text) {
     odd: sc.odd,
     eol: sc.eol,
   };
+}
+
+/**
+ * Problems with the shape of a file read by readSections: a repeated or unknown section, a
+ * heading the check can't see, a code block or comment a reader sees differently. `kind`
+ * names the file in messages ("concept", "spec").
+ */
+export function structureProblems(parsed, names, kind) {
+  const problems = [];
+  for (const name of parsed.duplicates) problems.push(`${name}: the section appears more than once; keep one`);
+  for (const u of parsed.unknown) {
+    problems.push(`line ${u.line}: "## ${brief(u.name)}" is not one of the ${kind} sections, so the check doesn't read it: move its text under one of them (### headings are fine inside a section)`);
+  }
+  if (parsed.unclosedFence) problems.push(`the code block that opens on line ${parsed.unclosedFence} is never closed, so everything after it reads as code; close it`);
+  if (parsed.unclosedComment) problems.push(`the HTML comment that opens on line ${parsed.unclosedComment} is never closed, so a reader sees nothing after it; close it with -->`);
+  if (parsed.ambiguousComment) {
+    const { line, why } = parsed.ambiguousComment;
+    const what = {
+      span: 'starts where a `code span` may still be open from an earlier line',
+      trailing: 'starts its line and has text after its -->, which a reader sees as raw text outside any list',
+      multiline: 'runs over several lines without starting its line at column 0, so a reader may end it sooner',
+    }[why];
+    problems.push(`line ${line}: an HTML comment ${what}, so it's unclear what a reader sees: close the comment on the line it opens, or start it at column 0, and keep code spans on one line`);
+  }
+  const oddLines = new Set(parsed.odd.map((o) => o.line));
+  for (const h of parsed.setext) {
+    if (oddLines.has(h.line)) continue;
+    problems.push(`line ${h.line} ("${brief(h.text)}") reads as a heading because of the --- or === line under it, and the check reads only \`## \` sections: use \`### \` for a subheading, or leave a blank line before the line`);
+  }
+  for (const o of parsed.odd) {
+    const name = names.find((n) => o.text.toLowerCase().includes(n.toLowerCase())) ?? 'Name';
+    problems.push(`line ${o.line} ("${o.text.slice(0, 60)}") looks like a ${kind} heading but isn't one: write it as \`## ${name}\` or reword it`);
+  }
+  return problems;
 }
 
 /** Each invariant: { id, text, gate }. An id is `I1`, `I2`... at the start of the item. */
@@ -508,30 +575,7 @@ export function checkConceptReady(text, { file = CONCEPT_FILE } = {}) {
   if (parsed.front) {
     for (const e of validateFront(parsed.front)) problems.push(e);
   }
-  for (const name of parsed.duplicates) problems.push(`${name}: the section appears more than once; keep one`);
-  for (const u of parsed.unknown) {
-    problems.push(`line ${u.line}: "## ${brief(u.name)}" is not one of the nine concept sections, so the check doesn't read it: move its text under one of them (### headings are fine inside a section)`);
-  }
-  if (parsed.unclosedFence) problems.push(`the code block that opens on line ${parsed.unclosedFence} is never closed, so everything after it reads as code; close it`);
-  if (parsed.unclosedComment) problems.push(`the HTML comment that opens on line ${parsed.unclosedComment} is never closed, so a reader sees nothing after it; close it with -->`);
-  if (parsed.ambiguousComment) {
-    const { line, why } = parsed.ambiguousComment;
-    const what = {
-      span: 'starts where a `code span` may still be open from an earlier line',
-      trailing: 'starts its line and has text after its -->, which a reader sees as raw text outside any list',
-      multiline: 'runs over several lines without starting its line at column 0, so a reader may end it sooner',
-    }[why];
-    problems.push(`line ${line}: an HTML comment ${what}, so it's unclear what a reader sees: close the comment on the line it opens, or start it at column 0, and keep code spans on one line`);
-  }
-  const oddLines = new Set(parsed.odd.map((o) => o.line));
-  for (const h of parsed.setext) {
-    if (oddLines.has(h.line)) continue;
-    problems.push(`line ${h.line} ("${brief(h.text)}") reads as a heading because of the --- or === line under it, and the check reads only \`## \` sections: use \`### \` for a subheading, or leave a blank line before the line`);
-  }
-  for (const o of parsed.odd) {
-    const name = CONCEPT_SECTION_NAMES.find((n) => o.text.toLowerCase().includes(n.toLowerCase())) ?? 'Name';
-    problems.push(`line ${o.line} ("${o.text.slice(0, 60)}") looks like a concept heading but isn't one: write it as \`## ${name}\` or reword it`);
-  }
+  problems.push(...structureProblems(parsed, CONCEPT_SECTION_NAMES, 'concept'));
   for (const { name, holds } of CONCEPT_SECTIONS) {
     const body = parsed.sections[name];
     if (body == null) problems.push(`${name}: the section is missing (## ${name}: ${holds})`);

@@ -100,9 +100,10 @@ merge, qa. The `path` setting switches stages off, never reorders them:
 
 A stage refuses to start until every earlier stage on the path is done and still holds:
 
-- **idea** and **spec** each write a file in the work folder (`concept.md`, `spec.md`). The
-  stage holds while that file is exactly what passed its check. Edit the file and the stage
-  has to be checked again.
+- **idea** and **spec** each write a file in the work folder (`concept.md`, `spec.md` or
+  `program.md`). The stage holds while that file is exactly what passed its check. Edit the
+  file and the stage has to be checked again. A program's digest covers every phase file it
+  lists, so editing one phase undoes the stage too.
 - **build** holds while the work has its pull request.
 - **review** and **merge** hold only for the commit they were done on. A push undoes them.
 - **qa** holds while the release checklist that covers the work is unchanged.
@@ -197,8 +198,55 @@ Editing the concept changes its digest, so it is no longer confirmed and the ide
 holding: run `concept ready` again and have a person confirm it again. Setting
 `status: confirmed` by hand confirms nothing, because there is no signed record that matches.
 
+### The spec
+
+The spec is the build's instructions, written against one commit of the code: its anchor.
+`spec.md` has nine sections: Anchor commit, Objective, Code checks, Non-negotiables, Tasks,
+Verification, Review guidance, Out of scope and Claims. `sureship spec new <name>` writes it
+anchored at the current commit, and only once the concept is confirmed; `--program` writes
+`program.md` instead (Anchor commit, Objective, Phases, Out of scope), with one spec per
+phase in `phases/` for work bigger than one pull request.
+
+`sureship spec check <name>` passes the spec stage only when:
+
+- the concept is confirmed and unchanged since, with a signature that checks out here;
+- the anchor section holds one commit and nothing else, and that commit is in the clone;
+- the four code checks (Exists, Safe to add, Fits the architecture, Still undecided) each
+  have a finding, and Still undecided says "None.";
+- every task has one `Path:` line and one `Gate:` line, each on one line, with nothing running
+  on after them. A reader takes "path:" or "gate:" anywhere in a task for a label (in bold, in
+  code, with a look-alike letter or colon), so the check counts every one and refuses a second,
+  even in prose. The gate names a test or check, not only invariant ids, a range (`I1-I3`) or
+  "TBD". Each path is a plain project path (never a pattern, `..`, `~`, `.git`, `.sureship`,
+  `.`, a backslash, a quote, `&`, an invisible or look-alike character, or letters of two
+  scripts in one name; a submodule itself may be named, a path inside one may not), read **at the anchor commit**: it must exist there or be made by an earlier task,
+  unless it is marked `new`, and then it must not exist yet and its folder must exist or be
+  made first. A link is refused;
+- every concept invariant is named (`I1`) in some task's gate, and no gate names one the
+  concept doesn't have. In a program, across all its phases;
+- Verification is a table and only a table, one row per check with its own id (`V1`) and no
+  empty cell;
+- each claim is a migration, a port (1 to 65535), a flag or a file, and a claimed file exists
+  at the anchor or a task makes it;
+- no section is missing, empty, unknown or still holds a line to fill in.
+
+The check is stricter than a markdown reader rather than guessing: text before the first
+section other than the title, text outside a list where items belong, a list item nested
+where it can't be read for sure, a code block, a `###` heading or a comment (other than the
+template's own hints: a page hides a comment, an agent reading the file doesn't) in a section the check reads line by line, and
+anything but one sha in the anchor are refused with the reason. In a program every phase is
+written against the program's anchor, a claim is unique across phases, and every file in
+`phases/` must be listed (a `phases/` folder beside `spec.md` is refused). Adding a phase file
+after the check passed doesn't undo the stage by itself; the build runs the check again.
+
+The spec stage holds while the spec (and every phase), the concept it was checked against,
+and the absence of the other form (`program.md` beside `spec.md`, or the reverse) are all as
+they were when the check passed. Like the QA checklist, the receipt is not signed: the check
+is cheap and deterministic, so a later stage can run it again. `--json` prints what the spec says in a fixed shape
+(`specSchema` in `src/spec.js`) for later stages.
+
 Only `review-only` runs end to end in this version. The engine already enforces the full
-chain; the idea stage runs now, and the spec and build commands arrive later in 0.3.
+chain; the idea and spec stages run now, and the build commands arrive later in 0.3.
 
 ## Lessons
 

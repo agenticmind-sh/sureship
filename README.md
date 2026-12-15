@@ -101,7 +101,7 @@ The same steps work from a terminal with `npx sureship <command>`; run `npx sure
 
 0.2 is complete in the code: `status`, work items, lessons, `doctor`, the QA checklist and the
 deploy check. 0.3 adds
-`spec`, `build` and `fix`. See the [changelog](CHANGELOG.md).
+`spec` (in the code now), `build` and `fix`. See the [changelog](CHANGELOG.md).
 
 ## Licence
 
