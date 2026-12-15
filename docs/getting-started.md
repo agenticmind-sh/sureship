@@ -28,6 +28,18 @@ writes four files. It never overwrites an existing file unless you pass `--force
 Check the gates in `.sureship/config.json`. These are the commands that must pass on the
 reviewed commit before a merge. Then commit the files and merge them into your main branch.
 
+Make the reviewer's signing key, on the machine or in the environment that runs reviews:
+
+```
+npx sureship keys new
+```
+
+It keeps the private key in `~/.config/sureship/signing-key.pem` and adds the public key to
+`.sureship/config.json`. Only verdicts signed with that key count, so a review can't be faked
+by pasting or editing a comment. Never commit the private key. A cloud agent can read it from
+a `SURESHIP_SIGNING_KEY` secret instead. See
+[Keeping the key safe](how-it-works.md#keeping-the-key-safe).
+
 Want to try it without blocking anyone? Use `init --mode warn`. The check then reports
 problems but stays green.
 
@@ -44,7 +56,8 @@ but doesn't block.
 ```
 
 Sureship checks out the head commit, runs the gates, has a fresh reviewer read the diff and
-your rules, and posts one review comment with a verdict for that exact commit. The check turns
+your rules, and posts one review comment with a verdict for that exact commit, signed with your
+reviewer key. The check turns
 green when the verdict is clean and every required gate passed.
 
 ## 5. Ship it

@@ -58,3 +58,13 @@ test('the validator handles types, enums, ranges and nested arrays', () => {
   assert.match(validate({ n: 1, l: [3] }, schema).join(), /\$\.l\[0\]: expected string/);
   assert.match(validate([], schema).join(), /expected object, got array/);
 });
+
+test('reviewer keys are parsed and checked; the old account-based fields are refused with a way forward', async () => {
+  const { KEY } = await import('./helpers.js');
+  const c = normalizeConfig({ version: 1, reviewers: { keys: [{ name: 'laptop', publicKey: KEY.publicKey }] } });
+  assert.equal(c.reviewers.keys[0].keyId, KEY.keyId);
+  assert.deepEqual(normalizeConfig({ version: 1 }).reviewers.keys, []);
+  assert.throws(() => normalizeConfig({ version: 1, reviewers: { keys: [{ name: 'x', publicKey: 'bm90IGEga2V5' }] } }), /reviewers\.keys\[0\] \("x"\) is not a valid public key/);
+  assert.throws(() => normalizeConfig({ version: 1, reviewers: { keys: [{ name: 'a', publicKey: KEY.publicKey }, { name: 'b', publicKey: KEY.publicKey }] } }), /listed twice/);
+  assert.throws(() => normalizeConfig({ version: 1, reviewers: { trusted: ['bot'], allowWriteAccess: false } }), /reviewers\.trusted, reviewers\.allowWriteAccess no longer exist.*sureship keys new/);
+});

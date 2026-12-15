@@ -27,7 +27,11 @@ Below it is written as `sureship`.
    (add `--mode warn` if they want to try it without blocking merges, or `--base <branch>` if
    their pull requests go somewhere other than the default branch).
 4. Fix the gates in `.sureship/config.json` if step 2 found better commands.
-5. Tell the user the two steps that are theirs:
+5. If `init` did not report a reviewer key, tell the user that verdicts only count when signed,
+   and that `sureship keys new` makes the key on the machine that runs reviews and adds its
+   public half to the settings. Run it only if they say so. Never print, copy or commit the
+   private key.
+6. Tell the user the two steps that are theirs:
    - commit the new files and merge them into the base branch;
    - in GitHub, **Settings > Branches**, require the `sureship/verdict` status check on that
      branch. Without this the check reports but doesn't block.

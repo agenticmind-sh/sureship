@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { runShip, Refused, readChecks } from '../src/commands/ship.js';
-import { FakeGitHub, pr, verdict, comment, SHA, SHA2 } from './helpers.js';
+import { FakeGitHub, pr, verdict, comment, signed, KEYS_SETTING, OTHER_KEY, SHA, SHA2 } from './helpers.js';
 import { renderComment } from '../src/verdict.js';
 
 const quiet = { log: () => {}, pollMs: 1, mergeablePollMs: 1 };
@@ -31,7 +31,14 @@ test('dry run checks everything and merges nothing', async () => {
 test('refuses without a verdict, or with a changes verdict', async () => {
   await refused(new FakeGitHub({ comments: [] }), /no Sureship review/);
   const v = verdict({ decision: 'changes', findings: [{ severity: 'blocker', title: 'Breaks', file: 'a.js', line: 2, repro: 'x' }] });
-  await refused(new FakeGitHub({ comments: [comment(renderComment(v))] }), /asked for changes/);
+  await refused(new FakeGitHub({ comments: [comment(renderComment(signed(v)))] }), /asked for changes/);
+});
+
+test('refuses a verdict that is not signed by a reviewer key, even in warn mode', async () => {
+  await refused(new FakeGitHub({ comments: [comment(renderComment(verdict()))] }), /no signed Sureship review.*not signed/);
+  await refused(new FakeGitHub({ comments: [comment(renderComment(signed(verdict(), OTHER_KEY)))] }), /not in reviewers\.keys/);
+  const warn = JSON.stringify({ version: 1, mode: 'warn', reviewers: { keys: [] } });
+  await refused(new FakeGitHub({ configText: warn }), /no reviewer keys/);
 });
 
 test('refuses when new commits arrived after the review', async () => {
@@ -39,8 +46,9 @@ test('refuses when new commits arrived after the review', async () => {
 });
 
 test('never relaxes for warn mode, off mode or the skip label', async () => {
-  await refused(new FakeGitHub({ comments: [], configText: '{"version":1,"mode":"warn"}' }), /no Sureship review/);
-  await refused(new FakeGitHub({ comments: [], configText: '{"version":1,"mode":"off"}' }), /no Sureship review/);
+  const withKeys = (mode) => JSON.stringify({ version: 1, mode, reviewers: { keys: KEYS_SETTING } });
+  await refused(new FakeGitHub({ comments: [], configText: withKeys('warn') }), /no Sureship review/);
+  await refused(new FakeGitHub({ comments: [], configText: withKeys('off') }), /no Sureship review/);
   await refused(new FakeGitHub({ comments: [], pr: pr({ labels: ['sureship:skip'], body: 'Sureship-Skip-Reason: urgent' }) }), /no Sureship review/);
 });
 

@@ -9,6 +9,7 @@ import { runCheck } from '../src/commands/check.js';
 import { runShip, Refused } from '../src/commands/ship.js';
 import { runGatesCommand } from '../src/commands/gates.js';
 import { prepareReview, submitReview } from '../src/commands/review.js';
+import { runKeysNew, runKeysShow } from '../src/commands/keys.js';
 
 const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 
@@ -22,13 +23,19 @@ Usage:
   sureship gates [--pr <n>] [--only a,b]
       Run the gates this change needs on the current commit and record the evidence.
   sureship review submit <pr> --verdict <file.json>
-      Check the verdict, attach the evidence and post the review on the pull request.
+      Check the verdict, attach the evidence, sign it and post the review on the pull request.
+  sureship keys new [--name <name>] [--out <file>] [--force]
+      Make the reviewer signing key and add its public key to .sureship/config.json.
+  sureship keys show
+      Print the public key of the signing key in use.
   sureship check <pr> [--post]
       Work out the ${'sureship/verdict'} result. --post publishes it as a commit status.
   sureship ship <pr> [--dry-run] [--wait-checks <minutes>]
       Merge only if every rule holds on the reviewed commit. Refuses otherwise.
 
 GitHub access uses GITHUB_TOKEN, GH_TOKEN or \`gh auth token\`, through the REST API.
+Verdicts are signed with SURESHIP_SIGNING_KEY, SURESHIP_SIGNING_KEY_FILE or
+~/.config/sureship/signing-key.pem. Only signed verdicts count.
 `;
 
 function github(root) {
@@ -44,6 +51,24 @@ async function main(argv) {
   const [cmd, ...rest] = args._;
   if (args.version) return console.log(VERSION);
   if (!cmd || args.help || cmd === 'help') return console.log(HELP);
+  if (cmd === 'keys') {
+    const [sub] = rest;
+    if (sub === 'new') {
+      let root = null;
+      try {
+        root = repoRoot();
+      } catch {
+        root = null; // outside a repo: just make the key and print the public half
+      }
+      runKeysNew(root, { out: typeof args.out === 'string' ? args.out : undefined, name: typeof args.name === 'string' ? args.name : undefined, force: Boolean(args.force) });
+      return 0;
+    }
+    if (sub === 'show') {
+      runKeysShow();
+      return 0;
+    }
+    throw new Error('use `sureship keys new` or `sureship keys show`');
+  }
   const root = repoRoot();
 
   switch (cmd) {

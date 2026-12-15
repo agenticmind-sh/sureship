@@ -18,4 +18,11 @@ First release: review and ship on pull requests you already write.
   pinned to the reviewed commit and confirms it.
 - **Claude Code plugin** with `init`, `review` and `ship` skills, the `sureship-reviewer`
   subagent and a generic core review checklist.
+- **Signed verdicts.** A verdict counts only when it is signed with a reviewer key listed in
+  `reviewers.keys` on the base branch (Ed25519). The signature covers the repository, pull
+  request, head commit and the whole verdict, so a pasted, edited, copied or replayed verdict
+  is ignored, and the status says why. `sureship keys new` and `keys show` manage the key.
+  This replaces the account-based `reviewers.trusted`, `allowWriteAccess` and
+  `allowPrAuthor`, which are now refused, because anyone with write access can post or edit a
+  comment.
 - Only the review-only path. Review plus QA and the full flow come later.

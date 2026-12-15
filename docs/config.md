@@ -17,7 +17,7 @@ turn the check off for itself.
   "mergeMethod": "squash",
   "rules": ".sureship/rules.md",
   "skip": { "allowed": true, "label": "sureship:skip" },
-  "reviewers": { "trusted": [], "allowWriteAccess": true, "allowPrAuthor": true },
+  "reviewers": { "keys": [{ "name": "review machine", "publicKey": "MCowBQYDK2VwAyEA…" }] },
   "risk": { "humanSignoff": ["**/migrations/**", "**/{auth,login,session,sessions}/**", "**/{payment,payments,billing,checkout}/**"] },
   "review": { "maxRounds": 3, "requireSecurityPass": true },
   "gates": [
@@ -38,9 +38,7 @@ turn the check off for itself.
 | `rules` | `.sureship/rules.md` | Your project's review rules |
 | `skip.allowed` | `true` | Whether the skip label may be used |
 | `skip.label` | `sureship:skip` | The label that skips the check, with a `Sureship-Skip-Reason:` line |
-| `reviewers.trusted` | `[]` | Accounts whose verdicts always count, such as a bot account |
-| `reviewers.allowWriteAccess` | `true` | Verdicts by anyone with write access count too |
-| `reviewers.allowPrAuthor` | `true` | Whether a verdict posted by the pull request's author counts |
+| `reviewers.keys` | `[]` | Public keys of the reviewers. Only verdicts signed with one of them count. With none, nothing can pass in `enforce` mode |
 | `risk.humanSignoff` | see above | Paths that need an approving review from a person on the head commit |
 | `review.maxRounds` | `3` | After this many rounds of changes, a person should look |
 | `review.requireSecurityPass` | `true` | A verdict with a skipped security pass blocks the merge |
@@ -59,9 +57,24 @@ reviewed commit, and records the result in the verdict.
 | `retries` | `1` | A failure is retried this many times. Fail then pass is recorded as flaky |
 | `timeoutMinutes` | `30` | A gate that runs longer counts as failed |
 
-## Teams
+## Reviewer keys
 
-For a team, have reviews posted by a bot account: put it in `reviewers.trusted`, set
-`allowWriteAccess` and `allowPrAuthor` to `false`, and give the bot's token to whoever runs
-the reviews. Then only the bot's verdicts count, and an author can't approve their own work by
-posting a verdict by hand.
+`sureship keys new` makes a signing key and adds its public half to `reviewers.keys`:
+
+```
+npx sureship keys new --name "review machine"
+```
+
+The private key goes to `~/.config/sureship/signing-key.pem` (or `--out <file>`). `review
+submit` signs with, in order: `SURESHIP_SIGNING_KEY` (the key itself, PEM or base64), the file
+in `SURESHIP_SIGNING_KEY_FILE`, then that default file. `sureship keys show` prints the public
+key of the key in use, to add it to another repo.
+
+Each entry has a `name` for people and the `publicKey`. List more than one key when reviews
+run in more than one place, and remove a key to stop it counting. Changes count once they are
+merged into the base branch.
+
+Earlier builds of 0.1 trusted accounts instead (`reviewers.trusted`, `allowWriteAccess`,
+`allowPrAuthor`). Those fields are refused now with a message saying what to do, because the
+account that posted or last edited a comment can't be relied on. See
+[Why verdicts are signed](how-it-works.md#why-verdicts-are-signed).

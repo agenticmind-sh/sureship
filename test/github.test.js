@@ -1,7 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { GitHub, GitHubError, parseRepoUrl, normalizePR, trustPolicy } from '../src/github.js';
-import { config } from './helpers.js';
+import { GitHub, GitHubError, parseRepoUrl, normalizePR } from '../src/github.js';
 
 function fakeFetch(routes) {
   const calls = [];
@@ -109,20 +108,4 @@ test('normalizePR keeps what the engine needs', () => {
   assert.equal(p.headRepo, 'fork/r');
   assert.deepEqual(p.labels, ['sureship:skip']);
   assert.equal(p.body, '');
-});
-
-test('trust: listed reviewers, then write access; authors can be excluded', async () => {
-  const perms = { writer: 'write', reader: 'read', admin: 'admin', dev: 'write' };
-  const gh = { permission: async (l) => perms[l] || 'none' };
-  const pr = { author: 'dev' };
-  let t = trustPolicy(gh, config({ reviewers: { trusted: ['Sureship-Bot'] } }), pr);
-  assert.equal(await t('sureship-bot'), true);
-  assert.equal(await t('writer'), true);
-  assert.equal(await t('admin'), true);
-  assert.equal(await t('reader'), false);
-  assert.equal(await t(undefined), false);
-  t = trustPolicy(gh, config({ reviewers: { trusted: ['bot'], allowWriteAccess: false, allowPrAuthor: false } }), pr);
-  assert.equal(await t('writer'), false);
-  assert.equal(await t('dev'), false);
-  assert.equal(await t('bot'), true);
 });
