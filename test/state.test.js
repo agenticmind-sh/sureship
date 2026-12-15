@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync } from 'node:fs';
+import { mkdtempSync, readdirSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { PATHS, newItem, nextStep, remainingSteps, assertCanStart, markDone, markFailed, moveToCommit, reconcile, saveItem, loadItem } from '../src/state.js';
+import { PATHS, STAGES, syncBuild, newItem, nextStep, remainingSteps, assertCanStart, markDone, markFailed, moveToCommit, reconcile, saveItem, loadItem } from '../src/state.js';
 import { SHA, SHA2 } from './helpers.js';
 
 test('each path is a fixed order of steps', () => {
@@ -42,13 +42,143 @@ test('steps not on the path are refused', () => {
   assert.throws(() => newItem('x', 'nope', SHA), /unknown path/);
 });
 
-test('on the full path, build waits for idea and spec', () => {
+// Files for the file stages, with digests that tests can change to mimic an edit.
+function files(over = {}) {
+  const map = { 'w/concept.md': 'sha256:' + '1'.repeat(64), 'w/spec.md': 'sha256:' + '2'.repeat(64), 'r/qa.md': 'sha256:' + '3'.repeat(64), ...over };
+  return { map, ctx: { digestOf: (rel) => map[rel] ?? null } };
+}
+const FILE_OF = { idea: 'w/concept.md', spec: 'w/spec.md', qa: 'r/qa.md' };
+
+/** Complete `step` on `item` the way its stage proves it. */
+function complete(item, step, ctx) {
+  if (FILE_OF[step]) return markDone(item, step, { file: FILE_OF[step] }, ctx);
+  if (step === 'build' && !item.pr) item.pr = 12;
+  return markDone(item, step, {}, ctx);
+}
+
+test('the chain is fixed, and every path keeps its order', () => {
+  assert.deepEqual(STAGES, ['idea', 'spec', 'build', 'review', 'merge', 'qa']);
+  for (const [name, steps] of Object.entries(PATHS)) {
+    const idx = steps.map((s) => STAGES.indexOf(s));
+    assert.ok(idx.every((i) => i >= 0), `${name} uses only known stages`);
+    assert.deepEqual(idx, [...idx].sort((a, b) => a - b), `${name} keeps the chain order`);
+  }
+});
+
+test('on every path, every stage refuses to start while any earlier stage is missing', () => {
+  for (const [path, steps] of Object.entries(PATHS)) {
+    steps.forEach((step, i) => {
+      for (let missing = 0; missing < i; missing++) {
+        const { ctx } = files();
+        const item = newItem('w', path, SHA);
+        for (const s of steps.slice(0, i)) complete(item, s, ctx);
+        delete item.steps[steps[missing]]; // every earlier stage done except this one
+        assert.throws(
+          () => assertCanStart(item, step, ctx),
+          new RegExp(`cannot start ${step}: ${steps[missing]} is not done`),
+          `${path}: ${step} without ${steps[missing]}`,
+        );
+      }
+      // and with every earlier stage done, it may start
+      const { ctx } = files();
+      const item = newItem('w', path, SHA);
+      for (const s of steps.slice(0, i)) complete(item, s, ctx);
+      assert.doesNotThrow(() => assertCanStart(item, step, ctx), `${path}: ${step} after the earlier stages`);
+    });
+  }
+});
+
+test('on the full path, build waits for idea and spec, and stages outside the path are refused', () => {
+  const { ctx } = files();
+  const item = newItem('w', 'full', SHA, { pr: 12 });
+  assert.throws(() => assertCanStart(item, 'build', ctx), /idea is not done/);
+  markDone(item, 'idea', { file: 'w/concept.md' }, ctx);
+  assert.throws(() => assertCanStart(item, 'build', ctx), /spec is not done/);
+  markDone(item, 'spec', { file: 'w/spec.md' }, ctx);
+  assert.doesNotThrow(() => assertCanStart(item, 'build', ctx));
+  assert.throws(() => assertCanStart(newItem('x', 'review-qa', SHA), 'idea'), /not on the review-qa path/);
+});
+
+test('a file stage is done only with its file, and undone when the file changes', () => {
+  const { map, ctx } = files();
   const item = newItem('w', 'full', SHA);
-  assert.throws(() => assertCanStart(item, 'build'), /idea is not done/);
-  markDone(item, 'idea');
-  assert.throws(() => assertCanStart(item, 'build'), /spec is not done/);
-  markDone(item, 'spec');
-  assert.doesNotThrow(() => assertCanStart(item, 'build'));
+  assert.throws(() => markDone(item, 'idea', {}, ctx), /concept\.md passes its check/);
+  assert.throws(() => markDone(item, 'idea', { file: 'w/missing.md' }, ctx), /missing/);
+  markDone(item, 'idea', { file: 'w/concept.md' }, ctx);
+  assert.equal(item.steps.idea.digest, map['w/concept.md']);
+  assert.equal(nextStep(item, ctx), 'spec');
+
+  map['w/concept.md'] = 'sha256:' + '9'.repeat(64); // someone edits the concept after it passed
+  assert.equal(nextStep(item, ctx), 'idea');
+  assert.throws(() => assertCanStart(item, 'spec', ctx), /cannot start spec: idea is not done: w\/concept\.md changed after its check passed/);
+
+  delete map['w/concept.md'];
+  assert.throws(() => assertCanStart(item, 'spec', ctx), /concept\.md is missing/);
+});
+
+test('a file stage can not be trusted without a way to read the file', () => {
+  const { ctx } = files();
+  const item = newItem('w', 'full', SHA);
+  markDone(item, 'idea', { file: 'w/concept.md' }, ctx);
+  assert.throws(() => assertCanStart(item, 'spec'), /needs the project folder/);
+});
+
+test('a new commit undoes review and merge, but not idea, spec or build', () => {
+  const { ctx } = files();
+  const item = newItem('w', 'full', SHA, { pr: 12 });
+  for (const s of ['idea', 'spec', 'build', 'review']) complete(item, s, ctx);
+  assert.equal(nextStep(item, ctx), 'merge');
+  moveToCommit(item, SHA2);
+  assert.deepEqual(remainingSteps(item, ctx), ['review', 'merge', 'qa']);
+});
+
+test('build needs a pull request, and the pull request is the build once spec holds', () => {
+  const { ctx } = files();
+  const item = newItem('w', 'full', null);
+  markDone(item, 'idea', { file: 'w/concept.md' }, ctx);
+  syncBuild(item, ctx);
+  assert.equal(item.steps.build, undefined, 'no build before spec');
+  markDone(item, 'spec', { file: 'w/spec.md' }, ctx);
+  assert.throws(() => markDone(item, 'build', {}, ctx), /only once the work has a pull request/);
+  syncBuild(item, ctx);
+  assert.equal(item.steps.build, undefined, 'no pull request yet');
+  item.pr = 12;
+  syncBuild(item, ctx);
+  assert.equal(item.steps.build.status, 'done');
+  assert.equal(nextStep(item, ctx), 'review');
+  assert.throws(() => markDone(item, 'review', {}, ctx), /needs a commit/);
+});
+
+test('reconcile marks build from the pull request on the full path, only in order', () => {
+  const { ctx } = files();
+  const item = newItem('w', 'full', null);
+  reconcile(item, { pr: 12, headSha: SHA, verdict: null, merged: false }, ctx);
+  assert.equal(item.steps.build, undefined);
+  assert.equal(nextStep(item, ctx), 'idea');
+});
+
+test('reconcile reads a merge as done on the merged commit', () => {
+  const item = newItem('pr-3', 'review-only', SHA);
+  reconcile(item, { headSha: SHA, verdict: { headSha: SHA, decision: 'ship' }, merged: true });
+  assert.equal(nextStep(item), null);
+});
+
+test('a cache that is not valid is refused with a way out', () => {
+  const root = mkdtempSync(join(tmpdir(), 'sureship-state-bad-'));
+  mkdirSync(join(root, '.sureship/state'), { recursive: true });
+  writeFileSync(join(root, '.sureship/state/pr-1.json'), '{nope');
+  assert.throws(() => loadItem(root, 'pr-1'), /only a cache: delete it/);
+  writeFileSync(join(root, '.sureship/state/pr-2.json'), JSON.stringify({ schema: 'sureship/state@1', id: 'pr-2', path: 'sideways', steps: {}, history: [] }));
+  assert.throws(() => loadItem(root, 'pr-2'), /path: must be one of/);
+});
+
+test('a cache from 0.1 loads, with its pull request read from the id', () => {
+  const root = mkdtempSync(join(tmpdir(), 'sureship-state-old-'));
+  mkdirSync(join(root, '.sureship/state'), { recursive: true });
+  writeFileSync(join(root, '.sureship/state/pr-4.json'), JSON.stringify({ schema: 'sureship/state@1', id: 'pr-4', path: 'review-only', sha: SHA, steps: { review: { status: 'done', sha: SHA, at: 'x' } }, history: [] }));
+  const item = loadItem(root, 'pr-4');
+  assert.equal(item.pr, 4);
+  assert.equal(nextStep(item), 'merge');
 });
 
 test('reconcile rebuilds the cache from what GitHub says', () => {

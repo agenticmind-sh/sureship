@@ -1,17 +1,43 @@
-// The stage state machine. Each path is a fixed order of steps. A step may start only when
-// every earlier step on the path is done for the same commit. A new commit invalidates
-// everything recorded for the old one, so a verdict never outlives the code it reviewed.
+// The stage state machine. Every piece of work moves through one fixed chain of stages:
+// idea, spec, build, review, merge, qa. A path (chosen in the settings) switches stages on or
+// off, but never changes their order. A stage may start only when every earlier stage on the
+// item's path is done and still holds.
+//
+// What "still holds" means depends on the stage:
+//   - idea, spec and qa each write a file. The stage holds while that file is exactly what
+//     passed its check (same digest). Editing the file undoes the stage.
+//   - build holds while the work has its pull request.
+//   - review and merge hold only for the commit they were done on. A new commit undoes them,
+//     so a verdict never outlives the code it reviewed.
 //
 // Local state in `.sureship/state/` is only a cache. The pull request on GitHub and the
 // committed files are the record, and `reconcile` rebuilds the cache from them.
 
 import { mkdirSync, readFileSync, writeFileSync, existsSync, renameSync } from 'node:fs';
-import { join, dirname } from 'node:path';
+import { createHash } from 'node:crypto';
+import { join, dirname, isAbsolute, normalize, sep } from 'node:path';
+import { assertValid } from './schema.js';
+
+/** The whole chain, in order. Every path is this chain with some stages switched off. */
+export const STAGES = Object.freeze(['idea', 'spec', 'build', 'review', 'merge', 'qa']);
+
+/**
+ * How each stage proves it is done. `binds` is what the stage is tied to; `file` is the file
+ * the stage writes (inside the work folder, unless the step records another path).
+ */
+export const STAGE_INFO = Object.freeze({
+  idea: Object.freeze({ binds: 'file', file: 'concept.md', check: 'sureship concept ready', arrives: '0.3' }),
+  spec: Object.freeze({ binds: 'file', file: 'spec.md', check: 'sureship spec check', arrives: '0.3' }),
+  build: Object.freeze({ binds: 'pr', check: 'a pull request for the work' }),
+  review: Object.freeze({ binds: 'commit', check: 'a signed verdict' }),
+  merge: Object.freeze({ binds: 'commit', check: 'sureship merge' }),
+  qa: Object.freeze({ binds: 'file', file: 'qa.md', check: 'sureship qa', arrives: '0.2' }),
+});
 
 export const PATHS = Object.freeze({
-  'review-only': ['review', 'merge'],
-  'review-qa': ['review', 'merge', 'qa'],
-  full: ['idea', 'spec', 'build', 'review', 'merge', 'qa'],
+  'review-only': Object.freeze(['review', 'merge']),
+  'review-qa': Object.freeze(['review', 'merge', 'qa']),
+  full: Object.freeze(['idea', 'spec', 'build', 'review', 'merge', 'qa']),
 });
 
 /** Paths this version can run end to end. The others arrive in later releases. */
@@ -19,65 +45,198 @@ export const SUPPORTED_PATHS = Object.freeze(['review-only']);
 
 export const STEP_STATUS = Object.freeze(['pending', 'done', 'failed', 'skipped']);
 
-export function newItem(id, path, sha) {
+const DIGEST_PATTERN = '^sha256:[0-9a-f]{64}$';
+
+export const stepSchema = {
+  type: 'object',
+  required: ['status', 'at'],
+  properties: {
+    status: { type: 'string', enum: STEP_STATUS },
+    sha: { type: ['string', 'null'] },
+    pr: { type: ['integer', 'null'] },
+    at: { type: 'string', minLength: 1 },
+    file: { type: 'string', minLength: 1 },
+    digest: { type: 'string', pattern: DIGEST_PATTERN },
+    source: { type: 'string' },
+  },
+};
+
+export const stateSchema = {
+  type: 'object',
+  required: ['schema', 'id', 'path', 'steps', 'history'],
+  properties: {
+    schema: { type: 'string', enum: ['sureship/state@1'] },
+    id: { type: 'string', minLength: 1 },
+    path: { type: 'string', enum: Object.keys(PATHS) },
+    sha: { type: ['string', 'null'] },
+    pr: { type: ['integer', 'null'] },
+    steps: { type: 'object', additionalProperties: stepSchema },
+    history: { type: 'array', items: { type: 'object', required: ['step', 'status'] } },
+  },
+};
+
+function prFromId(id) {
+  const m = /^pr-(\d+)$/.exec(String(id));
+  return m ? Number(m[1]) : null;
+}
+
+export function newItem(id, path, sha = null, { pr } = {}) {
   if (!PATHS[path]) throw new Error(`unknown path "${path}"`);
-  return { schema: 'sureship/state@1', id: String(id), path, sha, steps: {}, history: [] };
+  return { schema: 'sureship/state@1', id: String(id), path, sha: sha || null, pr: pr ?? prFromId(id), steps: {}, history: [] };
 }
 
-/** Steps on the item's path that are not done for its current commit, in order. */
-export function remainingSteps(item) {
-  return PATHS[item.path].filter((s) => item.steps[s]?.status !== 'done' || item.steps[s]?.sha !== item.sha);
+/** The item's pull request number: the field, or the number in a `pr-<n>` id from 0.1. */
+export function itemPr(item) {
+  return item.pr ?? prFromId(item.id);
 }
 
-export function nextStep(item) {
-  return remainingSteps(item)[0] || null;
+// ---- file digests --------------------------------------------------------------
+
+/** sha256 digest of a file under `root`, or null when it doesn't exist. */
+export function fileDigest(root, rel) {
+  const file = resolveInside(root, rel);
+  if (!existsSync(file)) return null;
+  return 'sha256:' + createHash('sha256').update(readFileSync(file)).digest('hex');
+}
+
+function resolveInside(root, rel) {
+  if (isAbsolute(rel) || normalize(rel).split(sep).includes('..')) {
+    throw new Error(`stage file "${rel}" must be a path inside the project`);
+  }
+  return join(root, rel);
+}
+
+function digester(ctx = {}) {
+  if (ctx.digestOf) return ctx.digestOf;
+  if (ctx.root) return (rel) => fileDigest(ctx.root, rel);
+  return null;
+}
+
+// ---- the machine ---------------------------------------------------------------
+
+/**
+ * Whether `step` is done and still holds for the item as it is now.
+ * Returns { ok: true } or { ok: false, reason } where reason starts with the step's name.
+ * `ctx` is { root } or { digestOf(rel) }; file stages can't be checked without it.
+ */
+export function stepHolds(item, step, ctx = {}) {
+  const info = STAGE_INFO[step];
+  if (!info) return { ok: false, reason: `${step} is not a Sureship stage` };
+  const s = item.steps[step];
+  if (!s) return { ok: false, reason: `${step} is not done${info.binds === 'commit' ? ` for commit ${short(item.sha)}` : ''}` };
+  if (s.status !== 'done') {
+    if (info.binds === 'commit') {
+      return { ok: false, reason: `${step} is not done for commit ${short(item.sha)}${s.sha === item.sha ? ` (it ${s.status})` : ''}` };
+    }
+    return { ok: false, reason: `${step} is not done (it ${s.status})` };
+  }
+  if (info.binds === 'commit') {
+    if (!item.sha || s.sha !== item.sha) return { ok: false, reason: `${step} is not done for commit ${short(item.sha)}` };
+    return { ok: true };
+  }
+  if (info.binds === 'pr') {
+    const pr = itemPr(item);
+    if (!pr) return { ok: false, reason: `${step} is not done: the work has no pull request` };
+    if (s.pr !== pr) return { ok: false, reason: `${step} is not done for pull request #${pr}` };
+    return { ok: true };
+  }
+  // file-bound
+  if (!s.file || !s.digest) return { ok: false, reason: `${step} is not done: no checked file is recorded` };
+  const digestOf = digester(ctx);
+  if (!digestOf) return { ok: false, reason: `${step} can't be checked: Sureship needs the project folder to read ${s.file}` };
+  const now = digestOf(s.file);
+  if (!now) return { ok: false, reason: `${step} is not done: ${s.file} is missing` };
+  if (now !== s.digest) return { ok: false, reason: `${step} is not done: ${s.file} changed after its check passed` };
+  return { ok: true };
+}
+
+/** Steps on the item's path that are not done and holding, in order. */
+export function remainingSteps(item, ctx) {
+  return PATHS[item.path].filter((s) => !stepHolds(item, s, ctx).ok);
+}
+
+export function nextStep(item, ctx) {
+  return remainingSteps(item, ctx)[0] || null;
 }
 
 /** Throws unless `step` may start now. */
-export function assertCanStart(item, step) {
+export function assertCanStart(item, step, ctx) {
   const order = PATHS[item.path];
   const idx = order.indexOf(step);
   if (idx === -1) throw new Error(`step "${step}" is not on the ${item.path} path (${order.join(' → ')})`);
   for (const before of order.slice(0, idx)) {
-    const s = item.steps[before];
-    if (!s || s.status !== 'done' || s.sha !== item.sha) {
-      throw new Error(`cannot start ${step}: ${before} is not done for commit ${short(item.sha)}`);
-    }
+    const held = stepHolds(item, before, ctx);
+    if (!held.ok) throw new Error(`cannot start ${step}: ${held.reason}`);
+  }
+}
+
+export function canStart(item, step, ctx) {
+  try {
+    assertCanStart(item, step, ctx);
+    return true;
+  } catch {
+    return false;
   }
 }
 
 function record(item, step, status, extra = {}) {
   const at = extra.at || new Date().toISOString();
-  item.steps[step] = { status, sha: item.sha, at, ...extra };
+  item.steps[step] = { status, sha: item.sha, pr: itemPr(item), at, ...extra };
   item.history.push({ step, status, sha: item.sha, at });
   return item;
 }
 
-export function markDone(item, step, extra) {
-  assertCanStart(item, step);
-  return record(item, step, 'done', extra);
+function bindingFor(item, step, extra, ctx) {
+  const info = STAGE_INFO[step];
+  if (info.binds === 'file') {
+    if (!extra.file) throw new Error(`${step} is done only once ${info.file} passes its check: record the file`);
+    const digest = extra.digest || digester(ctx)?.(extra.file);
+    if (!digest) throw new Error(`${step} is done only once its file exists: ${extra.file} is missing`);
+    return { ...extra, digest };
+  }
+  if (info.binds === 'pr' && !itemPr(item)) throw new Error(`${step} is done only once the work has a pull request`);
+  if (info.binds === 'commit' && !item.sha) throw new Error(`${step} needs a commit: the work has none yet`);
+  return extra;
 }
 
-export function markFailed(item, step, extra) {
-  assertCanStart(item, step);
+/**
+ * Record `step` as done. For a file stage pass { file } (a path inside the project) and a
+ * `ctx` to read it, or the digest the check computed.
+ */
+export function markDone(item, step, extra = {}, ctx) {
+  assertCanStart(item, step, ctx);
+  return record(item, step, 'done', bindingFor(item, step, extra, ctx));
+}
+
+export function markFailed(item, step, extra = {}, ctx) {
+  assertCanStart(item, step, ctx);
   return record(item, step, 'failed', extra);
 }
 
-/** Move the item to a new commit. Steps recorded for the old commit stop counting. */
+/** Move the item to a new commit. Review and merge recorded for the old commit stop counting. */
 export function moveToCommit(item, sha) {
   if (sha && sha !== item.sha) {
-    item.history.push({ step: '*', status: 'invalidated', sha: item.sha, at: new Date().toISOString(), newSha: sha });
+    if (item.sha) item.history.push({ step: '*', status: 'invalidated', sha: item.sha, at: new Date().toISOString(), newSha: sha });
     item.sha = sha;
   }
   return item;
 }
 
+/** When the work has a pull request and build may start, the pull request is the build. */
+export function syncBuild(item, ctx, source = 'pull-request') {
+  if (!PATHS[item.path].includes('build') || !itemPr(item)) return item;
+  if (stepHolds(item, 'build', ctx).ok || !canStart(item, 'build', ctx)) return item;
+  return record(item, 'build', 'done', { source });
+}
+
 /**
  * Rebuild the cache from the git host. `facts` is what GitHub says now:
- * { headSha, merged, verdict } where verdict is the signed verdict for headSha, or null.
+ * { headSha, merged, verdict, pr } where verdict is the signed verdict for headSha, or null.
  */
-export function reconcile(item, facts) {
+export function reconcile(item, facts, ctx) {
+  if (facts.pr && !item.pr) item.pr = facts.pr;
   moveToCommit(item, facts.headSha);
+  syncBuild(item, ctx, 'github');
   if (facts.verdict && facts.verdict.headSha === item.sha) {
     const ok = facts.verdict.decision === 'ship';
     const cur = item.steps.review;
@@ -85,7 +244,7 @@ export function reconcile(item, facts) {
       record(item, 'review', ok ? 'done' : 'failed', { source: 'github' });
     }
   }
-  if (facts.merged && item.steps.merge?.status !== 'done') {
+  if (facts.merged && !(item.steps.merge?.status === 'done' && item.steps.merge.sha === item.sha)) {
     record(item, 'merge', 'done', { source: 'github' });
   }
   return item;
@@ -104,7 +263,20 @@ export function statePath(root, id) {
 export function loadItem(root, id) {
   const file = statePath(root, id);
   if (!existsSync(file)) return null;
-  return JSON.parse(readFileSync(file, 'utf8'));
+  let item;
+  try {
+    item = JSON.parse(readFileSync(file, 'utf8'));
+  } catch (e) {
+    throw new Error(`${file} is not valid JSON (${e.message}). It is only a cache: delete it and run \`sureship status\` to rebuild it.`);
+  }
+  try {
+    assertValid(item, stateSchema, file);
+  } catch (e) {
+    throw new Error(`${e.message}\nIt is only a cache: delete it and run \`sureship status\` to rebuild it.`);
+  }
+  if (item.sha === undefined) item.sha = null;
+  if (item.pr === undefined) item.pr = prFromId(item.id);
+  return item;
 }
 
 export function saveItem(root, item) {

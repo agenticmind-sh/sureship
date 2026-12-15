@@ -87,6 +87,35 @@ The private key is the whole trust. Anyone who has it can sign a passing review.
 - Lost or leaked key: run `sureship keys new --force`, replace the key in `reviewers.keys`, and
   merge that pull request with the skip label and a reason, since no review can be signed yet.
 
+## Work items and stages
+
+Every piece of work moves through one fixed chain of stages: idea, spec, build, review,
+merge, qa. The `path` setting switches stages off, never reorders them:
+
+| Path | Stages |
+|---|---|
+| `review-only` | review, merge |
+| `review-qa` | review, merge, qa |
+| `full` | idea, spec, build, review, merge, qa |
+
+A stage refuses to start until every earlier stage on the path is done and still holds:
+
+- **idea** and **spec** each write a file in the work folder (`concept.md`, `spec.md`). The
+  stage holds while that file is exactly what passed its check. Edit the file and the stage
+  has to be checked again.
+- **build** holds while the work has its pull request.
+- **review** and **merge** hold only for the commit they were done on. A push undoes them.
+- **qa** holds while the release checklist that covers the work is unchanged.
+
+Each work item has a folder, `.sureship/work/<name>/`, committed with the code so the team
+shares it. Its `work.json` records the title, path, owner and pull request. Progress is cached
+in `.sureship/state/<name>.json`, which stays out of git so two people's progress never
+conflicts. The cache is never the record: `status` rebuilds it from GitHub and the committed
+files. A pull request reviewed without a work folder is tracked as `pr-<n>`.
+
+Only `review-only` runs end to end in this version. The engine already enforces the full
+chain, and the idea, spec and build commands arrive in 0.3.
+
 ## Known limits in 0.1
 
 - Reviews of pull requests from forks: approvals on a fork's pull request don't re-run the check

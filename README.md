@@ -78,7 +78,10 @@ machine and adds the public key to the settings. Commit the files, merge them, t
 ```
 /sureship:review 42
 /sureship:merge 42
+/sureship:status
 ```
+
+`status` shows every piece of work, its stage and what it waits on.
 
 The same steps work from a terminal with `npx sureship <command>`; run `npx sureship --help`.
 
@@ -90,7 +93,7 @@ The same steps work from a terminal with `npx sureship <command>`; run `npx sure
 
 ## What's next
 
-0.2 adds lessons by area, `status`, `doctor` and a QA checklist. 0.3 adds `spec`, `build` and
+0.2 adds lessons by area, `doctor` and a QA checklist (`status` and work items are in). 0.3 adds `spec`, `build` and
 `fix`. See the [changelog](CHANGELOG.md).
 
 ## Licence
