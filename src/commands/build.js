@@ -12,7 +12,7 @@
 // signed, so the check itself, run now, is what counts.
 
 import { existsSync } from 'node:fs';
-import { relative, isAbsolute } from 'node:path';
+import { relative, isAbsolute, dirname } from 'node:path';
 import { git, tryGit, defaultBranch } from '../git.js';
 import { PATHS, assertCanStart, saveItem, syncBuild } from '../state.js';
 import { loadWork, saveWork, createWork, linkWork, itemForWork, withSigners, workFile, assertSlug, WORK_FILE } from '../work.js';
@@ -21,7 +21,10 @@ import { insideProject } from '../tree.js';
 import { signers } from './concept.js';
 import { runSpecCheck } from './spec.js';
 import { runClaimsCheck } from './claims.js';
-import { branchFor, worktreeFor, excludeLocally, loadContradictions, saveContradictions, openContradictions, renderContradiction, pullBody, contradictionsFile, FIX_LIMITS } from '../build.js';
+import { branchFor, worktreeFor, excludeLocally, loadContradictions, saveContradictions, reportedContradictions, openContradictions, renderContradiction, pullBody, contradictionsFile, FIX_LIMITS, VERIFICATION_MARK } from '../build.js';
+
+/** A path with a build stage builds from a spec; any other path is a fix. work.json can't say otherwise. */
+const kindOf = (work) => (PATHS[work.path].includes('build') ? 'build' : 'fix');
 
 const who = (root, by) => (by || tryGit(['config', 'user.name'], root) || '').trim() || null;
 
@@ -33,7 +36,7 @@ function baseOf(root, config, base) {
 async function checkReady(root, work, { gh, offline, config, env, branch }) {
   const problems = [];
   const notes = [];
-  const ctx = withSigners({ root, rulesFile: rulesFileOf(root) }, signers(root, { config, env }));
+  const ctx = ctxFor(root, config, env);
   const item = itemForWork(root, work, ctx);
   try {
     assertCanStart(item, 'build', ctx);
@@ -56,18 +59,41 @@ function uncommitted(root, rel) {
   return tryGit(['status', '--porcelain', '--untracked-files=all', '--', rel], root) || '';
 }
 
-/** Make the branch and worktree from this checkout's HEAD. Returns { dir, problem }. */
+/** The build starts from the base branch, so its pull request carries only what it builds. */
+function onBase(root, base) {
+  const here = tryGit(['symbolic-ref', '--quiet', '--short', 'HEAD'], root);
+  return here === base ? null : `this checkout is on ${here ?? 'no branch'}, not ${base}: switch to ${base} first, so the build's pull request carries only what it builds (or pass --base)`;
+}
+
+/**
+ * Make the branch and worktree from this checkout's HEAD. Returns { dir, problem }.
+ * A folder for worktrees inside the project is kept out of git in this clone, so it must be
+ * one git has nothing in: never the project itself, .sureship or a folder of the code.
+ */
 function makeWorktree(root, slug, branch, config) {
   if (tryGit(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], root)) {
     return { problem: `the branch ${branch} already exists: the build may have started already (\`git worktree list\`), or delete the branch first` };
   }
   const dir = worktreeFor(root, slug, config);
+  const folder = relative(root, dirname(dir)).split('\\').join('/');
+  const inside = !folder.startsWith('..') && !isAbsolute(folder);
+  if (inside) {
+    const work = workFile('x', '').replace(/\/x\/$/, '');
+    const tracked = folder && (tryGit(['ls-files', '--', folder], root) || '').trim();
+    if (!folder || tracked || folder === work || folder.startsWith(`${work}/`)) {
+      return { problem: `"worktrees" in .sureship/config.json is ${folder || 'the project itself'}, a folder git keeps files in: pick a folder of its own, such as .sureship/worktrees` };
+    }
+  }
   if (existsSync(dir)) return { problem: `${dir} already exists: remove it, or set "worktrees" in .sureship/config.json` };
-  const rel = relative(root, dir);
-  const inside = rel && !rel.startsWith('..') && !isAbsolute(rel);
   git(['worktree', 'add', '--quiet', '-b', branch, dir, 'HEAD'], root);
-  if (inside) excludeLocally(root, rel.split('\\').join('/').replace(new RegExp(`/${slug}$`), ''));
+  if (inside) excludeLocally(root, folder);
   return { dir };
+}
+
+/** Undo a worktree whose start failed half way, so the start can run again. */
+function dropWorktree(root, dir, branch) {
+  tryGit(['worktree', 'remove', '--force', dir], root);
+  tryGit(['branch', '-D', branch], root);
 }
 
 function commitIn(dir, files, message) {
@@ -100,16 +126,22 @@ export async function runBuildStart(root, { slug, gh, offline = null, config = {
   if (!out.problems.length && uncommitted(root, folder)) out.problems.push(`${folder} has changes that aren't committed: commit them, so the build starts from the spec that passed`);
   if (out.problems.length) return out;
   out.base = baseOf(root, config, base);
-  const made = makeWorktree(root, slug, branch, config);
+  const off = onBase(root, out.base);
+  const made = off ? { problem: off } : makeWorktree(root, slug, branch, config);
   if (made.problem) {
     out.problems.push(made.problem);
     return out;
   }
-  const built = loadWork(made.dir, slug);
-  built.build = { kind: 'build', branch, base: out.base, startedAt: now.toISOString(), by: who(root, by), spec: r.spec.digest };
-  saveWork(made.dir, built);
-  commitIn(made.dir, [workFile(slug, WORK_FILE)], `Start building ${slug}`);
-  recordStarted(made.dir, built, r.ctx, now);
+  try {
+    const built = loadWork(made.dir, slug);
+    built.build = { kind: 'build', branch, base: out.base, startedAt: now.toISOString(), by: who(root, by), spec: r.spec.digest };
+    saveWork(made.dir, built);
+    commitIn(made.dir, [workFile(slug, WORK_FILE)], `Start building ${slug}`);
+    recordStarted(made.dir, built, r.ctx, now);
+  } catch (e) {
+    dropWorktree(root, made.dir, branch);
+    throw e;
+  }
   return { ...out, ok: true, branch, worktree: made.dir, rows: r.spec.rows.length };
 }
 
@@ -132,15 +164,21 @@ export async function runFixStart(root, { slug, title, config = {}, base, by, no
   }
   out.base = baseOf(root, config, base);
   const branch = branchFor(slug);
-  const made = makeWorktree(root, slug, branch, config);
+  const off = onBase(root, out.base);
+  const made = off ? { problem: off } : makeWorktree(root, slug, branch, config);
   if (made.problem) {
     out.problems.push(made.problem);
     return out;
   }
-  const { work } = createWork(made.dir, { slug, title, path: 'review-only', owner: who(root, by), now });
-  work.build = { kind: 'fix', branch, base: out.base, startedAt: now.toISOString(), by: who(root, by) };
-  saveWork(made.dir, work);
-  commitIn(made.dir, [workFile(slug, WORK_FILE)], `Start fix ${slug}`);
+  try {
+    const { work } = createWork(made.dir, { slug, title, path: 'review-only', owner: who(root, by), now });
+    work.build = { kind: 'fix', branch, base: out.base, startedAt: now.toISOString(), by: who(root, by) };
+    saveWork(made.dir, work);
+    commitIn(made.dir, [workFile(slug, WORK_FILE)], `Start fix ${slug}`);
+  } catch (e) {
+    dropWorktree(root, made.dir, branch);
+    throw e;
+  }
   return { ...out, ok: true, branch, worktree: made.dir };
 }
 
@@ -148,7 +186,7 @@ export async function runFixStart(root, { slug, title, config = {}, base, by, no
 export function runBuildStop(root, { slug, file, symbol, expected, actual, task = null, by, now = new Date() } = {}) {
   const work = loadWork(root, slug);
   if (!work) throw new Error(`no work item "${slug}"`);
-  if (work.build?.kind !== 'build' || !work.passed?.spec) throw new Error(`work item "${slug}" has no build from a spec: a contradiction is reported against the spec the build follows`);
+  if (kindOf(work) !== 'build' || work.build?.kind !== 'build' || !work.passed?.spec) throw new Error(`work item "${slug}" has no build from a spec: a contradiction is reported against the spec the build follows`);
   const fields = { file, symbol, expected, actual };
   const missing = Object.entries(fields).filter(([, v]) => typeof v !== 'string' || !v.trim()).map(([k]) => `--${k}`);
   if (missing.length) throw new Error(`a contradiction names the file, symbol, expected and actual: give ${missing.join(', ')}`);
@@ -166,6 +204,8 @@ export function runBuildStop(root, { slug, file, symbol, expected, actual, task 
   if (item.task != null && !(Number.isInteger(item.task) && item.task >= 1)) throw new Error(`--task must be a task number from the spec (got "${task}")`);
   data.items.push(item);
   const rel = saveContradictions(root, slug, data);
+  // committed, so the report stays on the branch's history whatever happens to the file
+  commitIn(root, [rel], `Report a contradiction in ${slug}: ${item.symbol}`);
   return { file: rel, contradiction: item, open: openContradictions(data, work.passed.spec.digest).length };
 }
 
@@ -181,33 +221,67 @@ function changes(root, base, slug) {
     .map((l) => l.split('\t'))
     .filter(([, , f]) => !f.startsWith(folder));
   const lines = rows.reduce((n, [a, d]) => n + (Number(a) || 0) + (Number(d) || 0), 0);
-  return { ref, files: rows.map((r) => r[2]), lines };
+  const binary = rows.filter(([a]) => a === '-').length;
+  return { ref, files: rows.map((r) => r[2]), lines, binary };
 }
 
 function pushBranch(root, branch) {
   git(['push', '--quiet', '-u', 'origin', branch], root);
 }
 
+/** Commits on the branch that its remote copy doesn't have yet (or no remote copy at all). */
+function unpushed(root, branch) {
+  const remote = `refs/remotes/origin/${branch}`;
+  if (!tryGit(['rev-parse', '--verify', '--quiet', remote], root)) return true;
+  return Number(tryGit(['rev-list', '--count', `${remote}..HEAD`], root) || 0) > 0;
+}
+
+function pushFailed(pr, branch, e) {
+  return `pull request #${pr} is open and linked, but pushing ${branch} failed (${String(e.message || e).split('\n')[0]}): run \`sureship build open\` again to push it`;
+}
+
+function ctxFor(root, config, env) {
+  return withSigners({ root, rulesFile: rulesFileOf(root) }, signers(root, { config, env }));
+}
+
 /** Push the branch and open its pull request (or find the one already open), then link the work item. */
 export async function runBuildOpen(root, { slug, gh, offline = null, config = {}, env = process.env, title, summary = '', draft = false, push = pushBranch } = {}) {
   const work = loadWork(root, slug);
   if (!work) throw new Error(`no work item "${slug}"`);
-  const kind = work.build?.kind ?? (PATHS[work.path].includes('build') ? 'build' : 'fix');
+  const kind = kindOf(work);
   const out = result(slug, kind);
   if (!work.build) {
     out.problems.push(`the build of "${slug}" hasn't started: run \`sureship ${kind} start ${slug}\` and work in its worktree`);
     return out;
   }
-  out.branch = work.build.branch;
-  out.base = work.build.base;
-  if (work.pr) {
-    out.problems.push(`work item "${slug}" already has pull request #${work.pr}`);
+  if (work.build.kind !== kind) {
+    out.problems.push(`${workFile(slug, WORK_FILE)} says this is a ${work.build.kind}, but on the ${work.path} path it is a ${kind}: ${kind === 'build' ? 'a build follows its spec' : 'a fix has no spec'}`);
     return out;
   }
+  out.branch = work.build.branch;
+  out.base = work.build.base;
   const here = tryGit(['symbolic-ref', '--quiet', '--short', 'HEAD'], root);
   if (here !== out.branch) {
     out.problems.push(`this checkout is on ${here ?? 'no branch'}, not ${out.branch}: run it in the build's worktree`);
     return out;
+  }
+  if (work.pr) {
+    // opened before: only a push the last run couldn't make is left to do
+    if (!unpushed(root, out.branch)) {
+      out.problems.push(`work item "${slug}" already has pull request #${work.pr}`);
+      return out;
+    }
+    try {
+      push(root, out.branch);
+    } catch (e) {
+      out.pr = work.pr;
+      out.problems.push(pushFailed(work.pr, out.branch, e));
+      return out;
+    }
+    const ctx = ctxFor(root, config, env);
+    saveItem(root, syncBuild(itemForWork(root, work, ctx), ctx, 'build open'));
+    out.notes.push(`pull request #${work.pr} was already open: pushed ${out.branch}`);
+    return { ...out, ok: true, pr: work.pr };
   }
   if (!gh) {
     out.problems.push(`can't open a pull request without GitHub${offline ? ` (${offline})` : ''}`);
@@ -222,21 +296,35 @@ export async function runBuildOpen(root, { slug, gh, offline = null, config = {}
     r = await checkReady(root, work, { gh, offline, config, env, branch: out.branch });
     out.problems.push(...r.problems);
     out.notes.push(...r.notes);
-    const open = openContradictions(loadContradictions(root, slug), work.passed?.spec?.digest);
+    const open = openContradictions(reportedContradictions(root, slug), work.passed?.spec?.digest);
     for (const c of open) out.problems.push(`the code contradicts the spec: ${renderContradiction(c)}. Fix the spec, pass \`sureship spec check ${slug}\` again, then go on`);
   } else if (diff.files?.length && (diff.files.length > FIX_LIMITS.files || diff.lines > FIX_LIMITS.lines)) {
     out.problems.push(`this is bigger than a fix (${diff.files.length} files, ${diff.lines} lines changed; a fix is at most ${FIX_LIMITS.files} files and ${FIX_LIMITS.lines} lines): give it a spec on the full path instead`);
+  } else if (diff.binary) {
+    out.notes.push(`${diff.binary} binary file${diff.binary === 1 ? '' : 's'} changed: their size isn't counted in the fix's lines`);
   }
   if (out.problems.length) return out;
 
   push(root, out.branch);
   const body = pullBody({ work, kind, specFile: r?.spec.file, specDigest: r?.spec.digest, anchor: r?.spec.anchor, tasks: r?.spec.tasks ?? [], rows: r?.spec.rows ?? [], summary });
   let pr = await gh.findOpenPull(out.branch);
-  if (pr) out.notes.push(`#${pr.number} was already open for ${out.branch}: linked it, and left its body as it is`);
-  else pr = await gh.createPull({ title: String(title || work.title), head: out.branch, base: out.base, body, draft: Boolean(draft) });
+  if (pr) {
+    if (pr.baseRef && pr.baseRef !== out.base) {
+      out.problems.push(`#${pr.number} is already open for ${out.branch}, but into ${pr.baseRef}, not ${out.base}: change its base on GitHub, or close it, then run this again`);
+      return out;
+    }
+    out.notes.push(`#${pr.number} was already open for ${out.branch}: linked it, and left its body as it is${kind === 'build' && !String(pr.body ?? '').includes(VERIFICATION_MARK) ? '. Its body has no verification table: the review needs one, so add it from the spec' : ''}`);
+  } else pr = await gh.createPull({ title: String(title || work.title), head: out.branch, base: out.base, body, draft: Boolean(draft) });
   linkWork(root, slug, pr.number);
   commitIn(root, [workFile(slug, WORK_FILE)], `Link ${slug} to #${pr.number}`);
-  push(root, out.branch);
+  try {
+    push(root, out.branch);
+  } catch (e) {
+    out.pr = pr.number;
+    out.url = pr.url ?? null;
+    out.problems.push(pushFailed(pr.number, out.branch, e));
+    return out;
+  }
   const linked = loadWork(root, slug);
   const ctx = r?.ctx ?? { root };
   saveItem(root, syncBuild(itemForWork(root, linked, ctx), ctx, 'build open'));

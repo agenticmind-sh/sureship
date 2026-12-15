@@ -24,7 +24,7 @@ import { runQa } from './commands/qa.js';
 import { runClaimsCheck, renderClaimsCheck } from './commands/claims.js';
 import { claimsSchema } from './claims.js';
 import { runBuildStart, runFixStart, runBuildStop, runBuildOpen, renderBuild, renderStop } from './commands/build.js';
-import { buildResultSchema } from './build.js';
+import { buildResultSchema, buildStopSchema } from './build.js';
 import { verifyDeploy, renderVerify } from './commands/verify-deploy.js';
 import { runLessonsMatch, renderMatch, runLessonsIndex, runLessonsCheck, runRetro, renderRetro, runRetroDecide } from './commands/lessons.js';
 
@@ -69,7 +69,7 @@ Usage:
       Checks the spec and the clash check again, then makes branch sureship/<name> in its own
       worktree (.sureship/worktrees/<name>, or the settings' "worktrees") and records that the
       build started. Refuses without a passed spec check and clash check.
-  sureship build stop <name> --file <f> --symbol <s> --expected <e> --actual <a> [--task <n>]
+  sureship build stop <name> --file <f> --symbol <s> --expected <e> --actual <a> [--task <n>] [--json]
       The code contradicts the spec: record it. The build can't open its pull request until
       the spec is fixed and passes again.
   sureship build open <name> [--title <t>] [--summary <text>] [--draft] [--json]
@@ -301,7 +301,8 @@ async function main(argv) {
       }
       if (sub === 'stop' && cmd === 'build') {
         const r = runBuildStop(root, { slug, file: str(args.file), symbol: str(args.symbol), expected: str(args.expected), actual: str(args.actual), task: args.task ?? null });
-        console.error(renderStop(r, slug));
+        if (args.json) console.log(JSON.stringify(assertValid(r, buildStopSchema, 'build stop'), null, 2));
+        else console.error(renderStop(r, slug));
         return 1;
       }
       throw new Error(cmd === 'build' ? 'use `sureship build start|stop|open <name>`' : 'use `sureship fix start|open <name>`');

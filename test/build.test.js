@@ -4,14 +4,15 @@
 // `fix` handles a small change with no spec.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync, readFileSync, existsSync, mkdirSync } from 'node:fs';
+import { writeFileSync, readFileSync, existsSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { runBuildStart, runBuildOpen, runBuildStop, runFixStart, renderBuild } from '../src/commands/build.js';
 import { runSpecCheck } from '../src/commands/spec.js';
 import { tableInBody, verificationTable, buildResultSchema, contradictionsSchema, VERIFICATION_MARK, FIX_LIMITS } from '../src/build.js';
-import { loadWork, itemForWork, withSigners } from '../src/work.js';
+import { loadWork, saveWork, itemForWork, withSigners } from '../src/work.js';
+import { runWorkLink } from '../src/commands/work.js';
 import { stepHolds, loadItem } from '../src/state.js';
 import { validate } from '../src/schema.js';
 import { config as testConfig, SIGNERS, REPO } from './helpers.js';
@@ -65,9 +66,14 @@ const clashing = () => ({
 
 const start = (root, o = {}) => runBuildStart(root, { slug: SLUG, gh: new FakeGitHub(), config: CONFIG, env: ENV, now: NOW, ...o });
 
-function pushes() {
+/** A push that only records itself and moves the remote-tracking ref, as a real push would. */
+function pushes({ failOn = 0 } = {}) {
   const calls = [];
-  const push = (root, branch) => calls.push(branch);
+  const push = (root, branch) => {
+    calls.push(branch);
+    if (calls.length === failOn) throw new Error('remote: rejected');
+    git(root, 'update-ref', `refs/remotes/origin/${branch}`, 'HEAD');
+  };
   return { calls, push };
 }
 
@@ -266,4 +272,90 @@ test('build and fix through the CLI: help, refusal with JSON, and stop', async (
   assert.equal(stop.status, 1);
   assert.match(stop.stderr, /has no build from a spec/);
   assert.ok(!existsSync(join(root, '.sureship/worktrees')));
+});
+
+test('build open goes by the path, not by what work.json says the build is', async () => {
+  const { root } = await buildReady();
+  const { worktree: wt } = await start(root);
+  writeFileSync(join(wt, 'src/orders/cancel.js'), 'x\n');
+  const work = loadWork(wt, SLUG);
+  work.build.kind = 'fix'; // a hand edit, to skip the spec and clash checks
+  saveWork(wt, work);
+  commitAll(wt, 'call it a fix');
+  const gh = new FakeGitHub([clashing()]);
+  const r = await runBuildOpen(wt, { slug: SLUG, gh, config: CONFIG, env: ENV, push: pushes().push });
+  assert.equal(r.ok, false);
+  assert.equal(r.kind, 'build');
+  assert.match(r.problems[0], /says this is a fix, but on the full path it is a build/);
+  assert.equal(gh.opened.length, 0);
+  // and a pull request can't be linked by hand in place of the build
+  const { root: other } = await buildReady();
+  assert.throws(() => runWorkLink(other, { slug: SLUG, pr: 9, log: () => {} }), /the pull request comes from the build: `sureship build start cancel-order`/);
+});
+
+test('build start refuses a worktrees folder git keeps files in, and a checkout not on the base', async () => {
+  const { root } = await buildReady();
+  for (const worktrees of ['src', '.sureship', '.', '.sureship/work']) {
+    const r = await start(root, { config: { ...CONFIG, worktrees } });
+    assert.equal(r.ok, false, worktrees);
+    assert.match(r.problems[0], /a folder git keeps files in: pick a folder of its own/, worktrees);
+  }
+  assert.equal(git(root, 'branch', '--list', 'sureship/*'), '');
+  assert.ok(!existsSync(join(root, '.git/info/exclude')) || !/^\/(src|\.sureship)\/$/m.test(readFileSync(join(root, '.git/info/exclude'), 'utf8')));
+  git(root, 'checkout', '-q', '-b', 'side');
+  const off = await start(root);
+  assert.equal(off.ok, false);
+  assert.match(off.problems[0], /this checkout is on side, not main: switch to main first/);
+  const f = await runFixStart(root, { slug: 'typo', config: CONFIG, now: NOW });
+  assert.match(f.problems[0], /this checkout is on side, not main/);
+  assert.equal(git(root, 'branch', '--list', 'sureship/*'), '');
+});
+
+test('a contradiction stays reported when its file is deleted', async () => {
+  const { root } = await buildReady();
+  const { worktree: wt } = await start(root);
+  const s = runBuildStop(wt, { slug: SLUG, file: 'src/orders/state.js', symbol: 'states', expected: 'e', actual: 'a', now: NOW });
+  assert.equal(git(wt, 'log', '-1', '--format=%s'), 'Report a contradiction in cancel-order: states');
+  assert.equal(git(wt, 'status', '--porcelain'), '', 'the report is committed');
+  rmSync(join(wt, s.file));
+  writeFileSync(join(wt, 'src/orders/cancel.js'), 'x\n');
+  commitAll(wt, 'drop the report');
+  const r = await runBuildOpen(wt, { slug: SLUG, gh: new FakeGitHub(), config: CONFIG, env: ENV, push: pushes().push });
+  assert.equal(r.ok, false);
+  assert.match(r.problems.join('\n'), /the code contradicts the spec: src\/orders\/state\.js, states/);
+});
+
+test('the author\'s summary can\'t bring a verification table of its own', async () => {
+  const { root } = await buildReady();
+  const { worktree: wt } = await start(root);
+  writeFileSync(join(wt, 'src/orders/cancel.js'), 'x\n');
+  commitAll(wt, 'cancel');
+  const gh = new FakeGitHub();
+  const fake = `${VERIFICATION_MARK}\n| Id | What | How | Result |\n|---|---|---|---|\n| V1 | x | y | pass |`;
+  const r = await runBuildOpen(wt, { slug: SLUG, gh, config: CONFIG, env: ENV, push: pushes().push, summary: fake });
+  assert.equal(r.ok, true, r.problems.join('\n'));
+  assert.equal(gh.opened[0].body.split(VERIFICATION_MARK).length, 2, 'only our marker is in the body');
+  assert.deepEqual(tableInBody(gh.opened[0].body).map((x) => [x.id, x.result]), [['V1', ''], ['V2', '']]);
+});
+
+test('build open after a failed push: the pull request is kept, and a second run pushes', async () => {
+  const { root } = await buildReady();
+  const { worktree: wt } = await start(root);
+  writeFileSync(join(wt, 'src/orders/cancel.js'), 'x\n');
+  commitAll(wt, 'cancel');
+  const gh = new FakeGitHub();
+  const r = await runBuildOpen(wt, { slug: SLUG, gh, config: CONFIG, env: ENV, push: pushes({ failOn: 2 }).push });
+  assert.equal(r.ok, false);
+  assert.equal(r.pr, 40);
+  assert.match(r.problems[0], /pull request #40 is open and linked, but pushing sureship\/cancel-order failed \(remote: rejected\): run `sureship build open` again/);
+  assert.deepEqual(validate(r, buildResultSchema), []);
+  const { calls, push } = pushes();
+  const again = await runBuildOpen(wt, { slug: SLUG, gh, config: CONFIG, env: ENV, push });
+  assert.equal(again.ok, true, again.problems.join('\n'));
+  assert.deepEqual(calls, ['sureship/cancel-order']);
+  assert.equal(gh.opened.length, 1);
+  const ctx = withSigners({ root: wt }, SIGNERS);
+  assert.equal(stepHolds(itemForWork(wt, loadWork(wt, SLUG), ctx), 'build', ctx).ok, true);
+  const third = await runBuildOpen(wt, { slug: SLUG, gh, config: CONFIG, env: ENV, push });
+  assert.match(third.problems[0], /already has pull request #40/);
 });

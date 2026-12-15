@@ -2,7 +2,7 @@
 // `sureship work link <name> <pr>` ties it to its pull request.
 
 import { PATHS, STAGE_INFO, SUPPORTED_PATHS } from '../state.js';
-import { createWork, linkWork, workFile, WORK_DIR } from '../work.js';
+import { createWork, linkWork, loadWork, workFile, WORK_DIR } from '../work.js';
 import { readPlainText, writePlainText } from '../tree.js';
 import { blankConcept, CONCEPT_FILE } from '../concept.js';
 import { tryGit } from '../git.js';
@@ -35,6 +35,11 @@ export function runWorkNew(root, config, { slug, title, path, owner, pr, log = c
 }
 
 export function runWorkLink(root, { slug, pr, log = console.log }) {
+  const before = loadWork(root, slug);
+  if (before && PATHS[before.path].includes('build') && !before.build && before.pr !== pr) {
+    // on these paths the pull request is the build: it opens after the spec and clash checks
+    throw new Error(`work item "${slug}" is on the ${before.path} path, where the pull request comes from the build: \`sureship build start ${slug}\`, then \`sureship build open ${slug}\``);
+  }
   const { work, changed } = linkWork(root, slug, pr);
   log(changed ? `sureship work: "${slug}" is now pull request #${pr}. Commit ${WORK_DIR}/${slug}/work.json.` : `sureship work: "${slug}" was already pull request #${pr}.`);
   return work;

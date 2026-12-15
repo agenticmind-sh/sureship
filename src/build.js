@@ -112,6 +112,36 @@ export function saveContradictions(root, slug, data) {
   return rel;
 }
 
+/**
+ * Every report made on this branch: the file as it is now plus every committed version of it.
+ * `build stop` commits each report, so deleting or editing the file doesn't take one back.
+ */
+export function reportedContradictions(root, slug) {
+  const rel = contradictionsFile(slug);
+  const items = [...loadContradictions(root, slug).items];
+  const shas = (tryGit(['log', '--format=%H', '--', rel], root) || '').split('\n').filter(Boolean);
+  for (const sha of shas) {
+    const text = tryGit(['show', `${sha}:${rel}`], root);
+    if (text == null) continue; // the commit that deleted it
+    try {
+      const data = JSON.parse(text);
+      if (Array.isArray(data?.items)) items.push(...data.items.filter((c) => c && typeof c.spec === 'string'));
+    } catch {
+      // a broken version: the versions around it still count
+    }
+  }
+  const seen = new Set();
+  return {
+    schema: 'sureship/contradictions@1',
+    items: items.filter((c) => {
+      const key = JSON.stringify([c.file, c.symbol, c.expected, c.actual, c.task ?? null, c.spec, c.at]);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    }),
+  };
+}
+
 /** Reports still open: those made against the spec as it is now. */
 export function openContradictions(data, specDigest) {
   return data.items.filter((c) => c.spec === specDigest);
@@ -125,7 +155,9 @@ export function renderContradiction(c) {
 
 // ---- the pull request body -----------------------------------------------------
 
-const cell = (s) => String(s ?? '').replace(/\r?\n/g, ' ').replace(/\|/g, '\\|').trim();
+/** Text from the author or the spec can't carry a marker of ours: an HTML comment is shown as text. */
+const noMarks = (s) => String(s ?? '').replace(/<!--/g, '&lt;!--');
+const cell = (s) => noMarks(s).replace(/\r?\n/g, ' ').replace(/\|/g, '\\|').trim();
 
 /**
  * The verification table for the pull request body, one row per spec row, with an empty
@@ -150,7 +182,7 @@ export function verificationTable(rows) {
  */
 export function pullBody({ work, kind, specFile = null, specDigest = null, anchor = null, tasks = [], rows = [], summary = '' }) {
   const out = [BODY_MARK];
-  if (summary.trim()) out.push(summary.trim(), '');
+  if (summary.trim()) out.push(noMarks(summary.trim()), '');
   if (kind === 'build') {
     out.push(`**Work item:** \`${work.slug}\`, built from \`${specFile}\` (${specDigest.slice(7, 19)}${anchor ? `, anchored at ${anchor.slice(0, 7)}` : ''}).`, '');
     if (tasks.length) {
@@ -168,7 +200,7 @@ export function pullBody({ work, kind, specFile = null, specDigest = null, ancho
 /** The rows of the verification table in a pull request body, or null when it has none. */
 export function tableInBody(body) {
   const text = String(body ?? '');
-  const at = text.indexOf(VERIFICATION_MARK);
+  const at = text.lastIndexOf(VERIFICATION_MARK); // ours comes after the author's words
   if (at === -1) return null;
   const lines = text.slice(at + VERIFICATION_MARK.length).split(/\r?\n/).map((l) => l.trim());
   const start = lines.findIndex((l) => l.startsWith('|'));
@@ -200,5 +232,17 @@ export const buildResultSchema = {
     body: { type: 'string' },
     problems: { type: 'array', items: { type: 'string' } },
     notes: { type: 'array', items: { type: 'string' } },
+  },
+};
+
+/** What `build stop` prints with --json. */
+export const buildStopSchema = {
+  type: 'object',
+  required: ['file', 'contradiction', 'open'],
+  additionalProperties: false,
+  properties: {
+    file: { type: 'string', minLength: 1 },
+    contradiction: contradictionSchema,
+    open: { type: 'integer', min: 1 },
   },
 };
