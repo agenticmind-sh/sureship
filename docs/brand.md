@@ -14,6 +14,7 @@ The hull-check mark: a check rising out of a ship's hull. Files are in [`assets/
 
 - `sureship-lockup-light.svg` and `sureship-lockup-dark.svg`: mark and wordmark for light and dark backgrounds
 - `sureship-mark.svg`, `sureship-wordmark.svg`, `sureship-lockup.svg`: single colour, drawn with `currentColor`
+- [`.claude-plugin/icon.png`](https://github.com/agenticmind-sh/sureship/blob/main/.claude-plugin/icon.png): the plugin icon, the white mark on seal green (#0B7650), 1024 px square
 
 Keep clear space of half the mark's height on every side. Do not rotate, stretch or add effects.
 

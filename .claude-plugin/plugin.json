@@ -2,9 +2,24 @@
   "name": "sureship",
   "version": "0.1.0",
   "description": "Ship only what's proven: an independent review and a merge gate for pull requests, enforced by the sureship/verdict GitHub check.",
-  "author": { "name": "agenticmind-sh" },
+  "author": {
+    "name": "agenticmind-sh"
+  },
   "homepage": "https://agenticmind-sh.github.io/sureship",
   "repository": "https://github.com/agenticmind-sh/sureship",
   "license": "Apache-2.0",
-  "keywords": ["review", "merge", "github", "quality-gate"]
+  "keywords": [
+    "review",
+    "merge",
+    "github",
+    "quality-gate"
+  ],
+  "icon": ".claude-plugin/icon.png",
+  "network": {
+    "hosts": [
+      "api.github.com",
+      "github.com",
+      "registry.npmjs.org"
+    ]
+  }
 }

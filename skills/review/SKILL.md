@@ -9,7 +9,7 @@ The review ends in a **verdict**: a JSON file the engine checks and posts on the
 The `sureship/verdict` GitHub check reads it. A verdict counts only for the commit it names,
 so any new push needs a new review.
 
-Run the CLI as the init skill describes (`node "$CLAUDE_PLUGIN_ROOT/bin/sureship.js"`, or
+Run the CLI as the init skill describes (`node "$CLAUDE_PLUGIN_ROOT/src/cli.js"`, or
 `npx -y sureship@0.1`). Below it is written as `sureship`.
 
 ## Ground rules

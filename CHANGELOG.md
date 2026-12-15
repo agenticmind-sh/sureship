@@ -18,6 +18,10 @@ First release: review and ship on pull requests you already write.
   pinned to the reviewed commit and confirms it.
 - **Claude Code plugin** with `init`, `review` and `ship` skills, the `sureship-reviewer`
   subagent and a generic core review checklist.
+- **Ready for the Claude plugin directory**: a square plugin icon (`.claude-plugin/icon.png`,
+  drawn from the hull-check mark), a marketplace description, and the hosts the plugin reaches.
+  The command-line tool moved from `bin/sureship.js` to `src/cli.js`, because claude.ai refuses
+  plugins with files in `bin/`; `npx sureship` and the plugin skills work as before.
 - **Signed verdicts.** A verdict counts only when it is signed with a reviewer key listed in
   `reviewers.keys` on the base branch (Ed25519). The signature covers the repository, pull
   request, head commit and the whole verdict, so a pasted, edited, copied or replayed verdict

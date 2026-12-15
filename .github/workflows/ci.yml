@@ -20,4 +20,4 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
       - run: npm test
-      - run: node bin/sureship.js --help
+      - run: node src/cli.js --help

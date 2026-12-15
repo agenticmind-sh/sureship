@@ -1,6 +1,9 @@
 {
   "name": "sureship",
-  "owner": { "name": "agenticmind-sh" },
+  "owner": {
+    "name": "agenticmind-sh"
+  },
+  "description": "Sureship, from agenticmind-sh: an independent review and a merge gate for pull requests written by coding agents. A fresh reviewer checks each change, the gates run on the reviewed commit, and the sureship/verdict check only goes green for what's proven.",
   "plugins": [
     {
       "name": "sureship",

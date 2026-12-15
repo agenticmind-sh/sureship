@@ -5,13 +5,12 @@
   "license": "Apache-2.0",
   "type": "module",
   "bin": {
-    "sureship": "bin/sureship.js"
+    "sureship": "src/cli.js"
   },
   "exports": {
     ".": "./src/index.js"
   },
   "files": [
-    "bin/",
     "src/",
     "action.yml",
     "README.md",
