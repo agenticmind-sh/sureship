@@ -3,8 +3,8 @@
 // required on each guarded branch. Each problem comes with one plain reason and the fix.
 // It changes nothing.
 
-import { existsSync, readFileSync, statSync } from 'node:fs';
-import { join, isAbsolute } from 'node:path';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { CONFIG_FILE, CHECK_CONTEXT, parseConfigText } from '../config.js';
 import { loadSigningKey } from '../signing.js';
@@ -19,32 +19,39 @@ const SKIP = 'skip';
 
 const result = (area, status, reason, fix = null) => ({ area, status, reason, fix });
 
-/** The settings, read and checked. Returns { config, raw, results }. config is null when unusable. */
+/** Check settings text. `where` names the copy ("here" or a branch). Returns { config, raw, results }. */
+export function settingsFromText(text, { area = 'settings', where = CONFIG_FILE } = {}) {
+  let config;
+  try {
+    config = parseConfigText(text, where);
+  } catch (e) {
+    return { config: null, raw: null, results: [result(area, FAIL, e.message, `fix ${CONFIG_FILE}; the settings reference is in docs/config.md`)] };
+  }
+  const raw = JSON.parse(text);
+  const out = [result(area, OK, `${where} is valid: mode ${config.mode}, guarding ${config.baseBranches.join(', ')}`)];
+  if (config.mode === 'off') out.push(result(area, FAIL, `mode is "off" in ${where}, so the check passes every pull request`, 'set "mode" to "enforce" (or "warn" to try it first)'));
+  if (config.mode === 'warn') out.push(result(area, WARN, `mode is "warn" in ${where}, so the check reports problems but never blocks a merge`, 'set "mode" to "enforce" when you are ready'));
+  if (!config.gates.length) out.push(result(area === 'settings' ? 'gates' : area, WARN, `no gates are set in ${where}, so reviews have no build or test evidence`, `add your build and test commands to "gates" in ${CONFIG_FILE}`));
+  return { config, raw, results: out };
+}
+
+/** The settings in this checkout, read and checked. Returns { config, raw, results }. config is null when unusable. */
 export function checkSettings(root) {
   const file = join(root, CONFIG_FILE);
   if (!existsSync(file)) {
     return { config: null, raw: null, results: [result('settings', FAIL, `${CONFIG_FILE} is missing, so Sureship has no settings here`, 'run `sureship init`')] };
   }
-  const text = readFileSync(file, 'utf8');
-  let config;
-  try {
-    config = parseConfigText(text, CONFIG_FILE);
-  } catch (e) {
-    return { config: null, raw: null, results: [result('settings', FAIL, e.message, `fix ${CONFIG_FILE}; the settings reference is in docs/config.md`)] };
-  }
-  const raw = JSON.parse(text);
-  const out = [result('settings', OK, `${CONFIG_FILE} is valid: mode ${config.mode}, guarding ${config.baseBranches.join(', ')}`)];
-  if (config.mode === 'off') out.push(result('settings', WARN, 'mode is "off", so the check passes every pull request', 'set "mode" to "enforce" (or "warn" to try it first)'));
-  if (config.mode === 'warn') out.push(result('settings', WARN, 'mode is "warn", so the check reports problems but never blocks a merge', 'set "mode" to "enforce" when you are ready'));
-  if (!config.gates.length) out.push(result('gates', WARN, 'no gates are set, so reviews have no build or test evidence', `add your build and test commands to "gates" in ${CONFIG_FILE}`));
-  return { config, raw, results: out };
+  return settingsFromText(readFileSync(file, 'utf8'));
 }
+
+const noKeys = (area, where) =>
+  result(area, FAIL, `reviewers.keys is empty in ${where}, so no review can count and every pull request is blocked`, 'run `sureship keys new` on the machine that runs reviews, then commit and merge the settings');
 
 /** The reviewer keys in the settings and the signing key on this machine. */
 export function checkKeys(config, env = process.env) {
   const out = [];
   if (!config.reviewers.keys.length) {
-    out.push(result('reviewer keys', FAIL, 'reviewers.keys is empty, so no review can count and every pull request is blocked', 'run `sureship keys new` on the machine that runs reviews, then commit and merge the settings'));
+    out.push(noKeys('reviewer keys', CONFIG_FILE));
   } else {
     out.push(result('reviewer keys', OK, `${config.reviewers.keys.length} reviewer key${config.reviewers.keys.length === 1 ? '' : 's'} listed: ${config.reviewers.keys.map((k) => `${k.name} (${k.keyId})`).join(', ')}`));
   }
@@ -59,14 +66,16 @@ export function checkKeys(config, env = process.env) {
     out.push(result('signing key', WARN, 'there is no reviewer signing key on this machine, so reviews can be prepared here but not submitted', 'if reviews run on this machine, run `sureship keys new`; otherwise nothing to do'));
     return out;
   }
+  if (!config.reviewers.keys.length) return out; // the empty list is the one problem
   if (!config.reviewers.keys.some((k) => k.keyId === key.keyId)) {
     out.push(result('signing key', FAIL, `the signing key here (${key.keyId}, from ${key.source}) is not in reviewers.keys, so the check would ignore its reviews`, `add it to reviewers.keys (its public key is shown by \`sureship keys show\`), then commit and merge the settings`));
     return out;
   }
-  if (isAbsolute(key.source) && existsSync(key.source) && process.platform !== 'win32') {
-    const mode = statSync(key.source).mode & 0o777;
+  const keyPath = key.source === 'SURESHIP_SIGNING_KEY' ? null : resolve(key.source);
+  if (keyPath && existsSync(keyPath) && process.platform !== 'win32') {
+    const mode = statSync(keyPath).mode & 0o777;
     if (mode & 0o077) {
-      out.push(result('signing key', FAIL, `${key.source} can be read by other users on this machine (mode ${mode.toString(8)}), and anyone with it can sign a passing review`, `run \`chmod 600 ${key.source}\``));
+      out.push(result('signing key', FAIL, `${keyPath} can be read by other users on this machine (mode ${mode.toString(8)}), and anyone with it can sign a passing review`, `run \`chmod 600 ${keyPath}\``));
       return out;
     }
   }
@@ -76,34 +85,52 @@ export function checkKeys(config, env = process.env) {
 
 /** True when the workflow runs on this event, written as a key under `on:` or in an `on: [a, b]` list. */
 function trigger(body, event) {
-  return new RegExp(`^\\s*${event}\\s*:`, 'm').test(body) || new RegExp(`^\\s*['"]?on['"]?\\s*:.*\\b${event}\\b`, 'm').test(body);
+  return (
+    new RegExp(`^\\s*['"]?${event}['"]?\\s*:`, 'm').test(body) || // a key under on:
+    new RegExp(`^\\s*-\\s*['"]?${event}['"]?\\s*$`, 'm').test(body) || // an item in a block list
+    new RegExp(`^\\s*['"]?on['"]?\\s*:.*\\b${event}\\b`, 'm').test(body) // on: [a, b] or on: event
+  );
 }
 
+const USES_ACTION = /^\s*-?\s*['"]?uses['"]?\s*:\s*['"]?agenticmind-sh\/sureship@/im;
+
 /** The workflow that publishes the check. Text is the workflow file, or null when missing. */
-export function checkWorkflow(text) {
+export function checkWorkflow(text, file = WORKFLOW_FILE, area = 'workflow') {
   if (text === null) {
-    return [result('workflow', FAIL, `${WORKFLOW_FILE} is missing, so nothing publishes the ${CHECK_CONTEXT} check`, 'run `sureship init`; it adds the workflow and keeps your other files')];
+    return [result(area, FAIL, `${file} is missing, so nothing publishes the ${CHECK_CONTEXT} check`, 'run `sureship init`; it adds the workflow and keeps your other files')];
   }
   const out = [];
-  const lines = text.split('\n').filter((l) => !/^\s*#/.test(l));
+  const lines = text.split(/\r?\n/).filter((l) => !/^\s*#/.test(l));
   const body = lines.join('\n');
-  if (!/^\s*-?\s*uses:\s*['"]?agenticmind-sh\/sureship@/m.test(body)) {
-    out.push(result('workflow', FAIL, `${WORKFLOW_FILE} doesn't run the Sureship action, so nothing publishes the ${CHECK_CONTEXT} check`, 'restore the step `uses: agenticmind-sh/sureship@v0.1`, or run `sureship init --force` to rewrite the file'));
+  if (!USES_ACTION.test(body)) {
+    out.push(result(area, FAIL, `${file} doesn't run the Sureship action, so nothing publishes the ${CHECK_CONTEXT} check`, 'restore the step `uses: agenticmind-sh/sureship@v0.1`, or run `sureship init --force` to rewrite the file'));
   }
   if (!trigger(body, 'pull_request_target')) {
-    out.push(result('workflow', FAIL, `${WORKFLOW_FILE} doesn't run on pull_request_target, so it can't post the check on pull requests from forks and reads settings from the pull request`, 'trigger it on `pull_request_target`, as `sureship init` writes it'));
+    out.push(result(area, FAIL, `${file} doesn't run on pull_request_target, so it can't post the check on pull requests from forks and reads settings from the pull request`, 'trigger it on `pull_request_target`, as `sureship init` writes it'));
   }
-  if (!/^\s*statuses\s*:\s*write\b/m.test(body) && !/^\s*permissions\s*:\s*write-all\b/m.test(body)) {
-    out.push(result('workflow', FAIL, `${WORKFLOW_FILE} doesn't grant "statuses: write", so the check can't be posted`, 'add `statuses: write` under `permissions:`'));
+  if (!/\bstatuses['"]?\s*:\s*['"]?write\b/.test(body) && !/^\s*permissions\s*:\s*['"]?write-all\b/m.test(body)) {
+    out.push(result(area, FAIL, `${file} doesn't grant "statuses: write", so the check can't be posted`, 'add `statuses: write` under `permissions:`'));
   }
-  if (/uses:\s*['"]?actions\/checkout@/m.test(body)) {
-    out.push(result('workflow', FAIL, `${WORKFLOW_FILE} checks out code in a pull_request_target workflow, which can run a pull request's code with write access`, 'remove the checkout step: the Sureship action needs no checkout'));
+  if (/uses['"]?\s*:\s*['"]?actions\/checkout@/i.test(body) || /\bgh\s+pr\s+checkout\b/i.test(body) || /\bgit\s+fetch\b[^\n]*\bpull\//i.test(body)) {
+    out.push(result(area, FAIL, `${file} checks out code in a pull_request_target workflow, which can run a pull request's code with write access`, 'remove the checkout step: the Sureship action needs no checkout'));
   }
   if (!trigger(body, 'issue_comment')) {
-    out.push(result('workflow', WARN, `${WORKFLOW_FILE} doesn't run on issue_comment, so a new review doesn't update the check until the next push`, 'add the `issue_comment` trigger, as `sureship init` writes it'));
+    out.push(result(area, WARN, `${file} doesn't run on issue_comment, so a new review doesn't update the check until the next push`, 'add the `issue_comment` trigger, as `sureship init` writes it'));
   }
-  if (!out.some((r) => r.status === FAIL)) out.unshift(result('workflow', OK, `${WORKFLOW_FILE} publishes the ${CHECK_CONTEXT} check`));
+  if (!out.some((r) => r.status === FAIL)) out.unshift(result(area, OK, `${file} publishes the ${CHECK_CONTEXT} check`));
   return out;
+}
+
+/** The workflow file that runs the Sureship action: sureship.yml, or another in the folder. */
+export function findWorkflow(root) {
+  const dir = join(root, '.github/workflows');
+  if (existsSync(join(root, WORKFLOW_FILE))) return { file: WORKFLOW_FILE, text: readFileSync(join(root, WORKFLOW_FILE), 'utf8') };
+  if (!existsSync(dir)) return { file: WORKFLOW_FILE, text: null };
+  for (const name of readdirSync(dir).filter((n) => /\.ya?ml$/.test(n)).sort()) {
+    const text = readFileSync(join(dir, name), 'utf8');
+    if (USES_ACTION.test(text)) return { file: `.github/workflows/${name}`, text };
+  }
+  return { file: WORKFLOW_FILE, text: null };
 }
 
 /** Whether the progress cache stays out of git. */
@@ -121,40 +148,66 @@ export function checkLessons(root) {
   return [result('lessons', WARN, `${n} problem${n === 1 ? '' : 's'} in .sureship/lessons/, starting with: ${r.problems[0]}`, 'run `sureship lessons check` and fix what it lists')];
 }
 
+const unverified = (r) => ({ ...r, unverified: true });
+
 /** The settings and workflow on each guarded branch, and whether the check is required there. */
-export async function checkGitHub(gh, config, raw) {
+export async function checkGitHub(gh, config, raw, workflowFile = WORKFLOW_FILE, localWorkflow = null) {
   const out = [];
+  let repo;
+  try {
+    repo = await gh.repoInfo();
+  } catch (e) {
+    return [unverified(result('github', WARN, `${gh.repo} could not be read on GitHub, so the required check was not verified: ${e.message}`, 'run doctor again with a token that can read the repository'))];
+  }
+  if (!repo) {
+    return [unverified(result('github', WARN, `${gh.repo} isn't visible with this token (it may be private, or origin may point somewhere else), so the required check was not verified`, 'run doctor again with a token that can read the repository, or set GITHUB_REPOSITORY=owner/name'))];
+  }
   for (const branch of config.baseBranches) {
+    const area = `branch ${branch}`;
     let req;
     try {
       req = await gh.requiredChecks(branch);
     } catch (e) {
-      out.push(result(`branch ${branch}`, WARN, `GitHub's branch rules for ${branch} could not be read: ${e.message}`, `check Settings > Branches and Settings > Rules on GitHub for the ${CHECK_CONTEXT} check`));
+      out.push(unverified(result(area, WARN, `GitHub's branch rules for ${branch} could not be read, so the required check was not verified: ${e.message}`, `check Settings > Branches and Settings > Rules on GitHub for the ${CHECK_CONTEXT} check`)));
       continue;
     }
     if (!req.exists) {
-      out.push(result(`branch ${branch}`, FAIL, `${branch} is in baseBranches but doesn't exist on GitHub (${gh.repo})`, `fix "baseBranches" in ${CONFIG_FILE}`));
+      out.push(result(area, FAIL, `${branch} is in baseBranches but doesn't exist in ${gh.repo} on GitHub`, `fix "baseBranches" in ${CONFIG_FILE}`));
       continue;
     }
-    if (req.contexts.includes(CHECK_CONTEXT)) out.push(result(`branch ${branch}`, OK, `${CHECK_CONTEXT} is a required check on ${branch}`));
-    else {
-      out.push(result(`branch ${branch}`, FAIL, `${CHECK_CONTEXT} is not a required check on ${branch}, so a pull request can merge without a clean review`, `in GitHub, Settings > Branches (or Settings > Rules), require the "${CHECK_CONTEXT}" status check on ${branch}. A repository admin has to do this`));
+    if (req.contexts.includes(CHECK_CONTEXT)) {
+      out.push(result(area, OK, `${CHECK_CONTEXT} is a required check on ${branch}`));
+      if (req.adminsExempt?.includes(CHECK_CONTEXT)) out.push(result(area, WARN, `branch protection on ${branch} doesn't apply the check to admins, so an admin can merge without a clean review`, `in Settings > Branches, turn on "Do not allow bypassing the above settings" for ${branch}`));
+    } else if (req.rulesError) {
+      out.push(unverified(result(area, WARN, `${CHECK_CONTEXT} isn't required by branch protection on ${branch}, and its rulesets could not be read, so it was not verified: ${req.rulesError}`, `check Settings > Rules on GitHub for the ${CHECK_CONTEXT} check on ${branch}`)));
+    } else {
+      out.push(result(area, FAIL, `${CHECK_CONTEXT} is not a required check on ${branch}, so a pull request can merge without a clean review`, `in GitHub, Settings > Branches (or Settings > Rules), require the "${CHECK_CONTEXT}" status check on ${branch}. A repository admin has to do this`));
     }
-    // the check reads both files from the base branch
+    // the check runs with the base branch's settings and workflow, so check those copies too
     try {
       const baseText = await gh.getFile(CONFIG_FILE, branch);
-      let same = false;
-      try {
-        same = baseText !== null && isDeepStrictEqual(JSON.parse(baseText), raw);
-      } catch {
-        same = false;
+      if (baseText === null) {
+        out.push(result(area, FAIL, `${CONFIG_FILE} isn't on ${branch}, and the check reads the settings from there, so it has none`, `commit the settings and merge them into ${branch}`));
+      } else {
+        let same = false;
+        try {
+          same = isDeepStrictEqual(JSON.parse(baseText), raw);
+        } catch {
+          same = false;
+        }
+        // the same settings were checked above; a different copy is checked on its own
+        if (!same) {
+          const base = settingsFromText(baseText, { area, where: `${CONFIG_FILE} on ${branch}` });
+          out.push(...base.results.filter((r) => r.status !== OK));
+          if (base.config && !base.config.reviewers.keys.length) out.push(noKeys(area, `${CONFIG_FILE} on ${branch}`));
+          if (base.config) out.push(result(area, WARN, `${CONFIG_FILE} here differs from the one on ${branch}, and the check goes by ${branch}'s`, `merge your changes to the settings into ${branch}, or pull ${branch} if it is newer`));
+        }
       }
-      if (baseText === null) out.push(result(`branch ${branch}`, WARN, `${CONFIG_FILE} isn't on ${branch} yet, and the check reads the settings from there`, `commit the settings and merge them into ${branch}`));
-      else if (!same) out.push(result(`branch ${branch}`, WARN, `${CONFIG_FILE} here differs from the one on ${branch}, and the check goes by ${branch}'s`, `merge your changes to the settings into ${branch}, or pull ${branch} if it is newer`));
-      const wf = await gh.getFile(WORKFLOW_FILE, branch);
-      if (wf === null) out.push(result(`branch ${branch}`, WARN, `${WORKFLOW_FILE} isn't on ${branch} yet, and GitHub runs pull_request_target workflows from there`, `commit the workflow and merge it into ${branch}`));
+      const wf = await gh.getFile(workflowFile, branch);
+      if (wf === null) out.push(result(area, FAIL, `${workflowFile} isn't on ${branch}, and GitHub runs pull_request_target workflows from there, so nothing posts the check`, `commit the workflow and merge it into ${branch}`));
+      else if (wf !== localWorkflow) out.push(...checkWorkflow(wf, `${workflowFile} on ${branch}`, area).filter((r) => r.status !== OK));
     } catch (e) {
-      out.push(result(`branch ${branch}`, WARN, `the files on ${branch} could not be read: ${e.message}`, 'run doctor again with a token that can read the repository'));
+      out.push(unverified(result(area, WARN, `the files on ${branch} could not be read: ${e.message}`, 'run doctor again with a token that can read the repository')));
     }
   }
   return out;
@@ -163,14 +216,14 @@ export async function checkGitHub(gh, config, raw) {
 export async function runDoctor({ root, gh = null, ghError = null, env = process.env }) {
   const s = checkSettings(root);
   const results = [...s.results];
-  const wfFile = join(root, WORKFLOW_FILE);
-  results.push(...checkWorkflow(existsSync(wfFile) ? readFileSync(wfFile, 'utf8') : null));
+  const wf = findWorkflow(root);
+  results.push(...checkWorkflow(wf.text, wf.file));
   if (s.config) results.push(...checkKeys(s.config, env));
   results.push(...checkIgnore(root));
   results.push(...checkLessons(root));
-  if (!s.config) results.push(result('github', SKIP, 'GitHub was not checked, because the settings could not be read'));
-  else if (!gh) results.push(result('github', SKIP, `GitHub was not checked: ${ghError || 'no access'}`, `run doctor again with GitHub access to check that ${CHECK_CONTEXT} is required`));
-  else results.push(...(await checkGitHub(gh, s.config, s.raw)));
+  if (!s.config) results.push(unverified(result('github', SKIP, 'GitHub was not checked, because the settings could not be read')));
+  else if (!gh) results.push(unverified(result('github', SKIP, `GitHub was not checked: ${ghError || 'no access'}`, `run doctor again with GitHub access to check that ${CHECK_CONTEXT} is required`)));
+  else results.push(...(await checkGitHub(gh, s.config, s.raw, wf.file, wf.text)));
   return results;
 }
 
@@ -179,10 +232,12 @@ const LABEL = { ok: 'ok  ', warn: 'warn', fail: 'FAIL', skip: 'skip' };
 export function renderDoctor(results) {
   const fails = results.filter((r) => r.status === FAIL).length;
   const warns = results.filter((r) => r.status === WARN).length;
-  const head =
-    fails || warns
-      ? `sureship doctor: ${fails} problem${fails === 1 ? '' : 's'}, ${warns} warning${warns === 1 ? '' : 's'}`
-      : 'sureship doctor: everything checked is set up';
+  const open = results.some((r) => r.unverified);
+  const counts = `${fails} problem${fails === 1 ? '' : 's'}, ${warns} warning${warns === 1 ? '' : 's'}`;
+  let head;
+  if (open) head = `sureship doctor: ${counts}. Whether ${CHECK_CONTEXT} is required on GitHub was not verified`;
+  else if (fails || warns) head = `sureship doctor: ${counts}`;
+  else head = 'sureship doctor: everything is set up';
   const lines = [head];
   for (const r of results) {
     lines.push(`  ${LABEL[r.status]}  ${r.area}: ${r.reason}`);

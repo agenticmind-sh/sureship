@@ -33,7 +33,8 @@
   workflow (runs the action on `pull_request_target`, can post statuses, checks out no code);
   that `sureship/verdict` is a required check, from branch protection or rulesets; that the
   progress cache is ignored; and that the lessons can be read. Each problem has one plain
-  reason and the fix. It exits 1 when there is a problem.
+  reason and the fix. It exits 1 when there is a problem, and 2 when it found none but could
+  not verify on GitHub that the check is required.
 - Review findings can carry a topic in `tags`. The review skill asks for one, reusing a
   lesson's topic for the same mistake.
 

@@ -188,7 +188,9 @@ async function main(argv) {
       const results = await runDoctor({ root, gh, ghError });
       if (args.json) console.log(JSON.stringify({ results }, null, 2));
       else console.log(renderDoctor(results));
-      return results.some((r) => r.status === 'fail') ? 1 : 0;
+      if (results.some((r) => r.status === 'fail')) return 1;
+      // nothing wrong was found, but the required check was not verified: say so in the exit code too
+      return !args.offline && results.some((r) => r.unverified) ? 2 : 0;
     }
     case 'lessons': {
       const [sub, ...files] = rest;

@@ -178,24 +178,47 @@ export class GitHub {
     return this.request('GET', '/user');
   }
 
+  /** The repository, or null when this token can't see it. */
+  repoInfo() {
+    return this.request('GET', this.r(''), undefined, { allow404: true });
+  }
+
   /**
    * The status checks a branch requires, from classic branch protection and from rulesets.
-   * Both are readable with read access. Returns { exists, protected, contexts }.
+   * Both are readable with read access. Classic checks count only when enforced; with
+   * enforcement "non_admins", admins can merge around them. Returns
+   * { exists, contexts, adminsExempt: [contexts], rulesError }.
    */
   async requiredChecks(branch) {
     const b = encodeURIComponent(branch);
     const info = await this.request('GET', this.r(`/branches/${b}`), undefined, { allow404: true });
-    if (!info) return { exists: false, protected: false, contexts: [] };
+    if (!info) return { exists: false, contexts: [], adminsExempt: [], rulesError: null };
     const contexts = new Set();
+    const adminsExempt = new Set();
     const rsc = info.protection?.required_status_checks;
-    for (const c of rsc?.contexts || []) contexts.add(c);
-    for (const c of rsc?.checks || []) if (c?.context) contexts.add(c.context);
-    const rules = await this.request('GET', this.r(`/rules/branches/${b}`), undefined, { allow404: true });
-    for (const r of rules || []) {
-      if (r.type !== 'required_status_checks') continue;
-      for (const c of r.parameters?.required_status_checks || []) if (c?.context) contexts.add(c.context);
+    const level = rsc?.enforcement_level || (info.protected ? 'everyone' : 'off');
+    if (info.protected && level !== 'off') {
+      const classic = [...(rsc?.contexts || []), ...(rsc?.checks || []).map((c) => c?.context).filter(Boolean)];
+      for (const c of classic) {
+        contexts.add(c);
+        if (level === 'non_admins') adminsExempt.add(c);
+      }
     }
-    return { exists: true, protected: Boolean(info.protected), contexts: [...contexts] };
+    let rulesError = null;
+    try {
+      const rules = await this.paginate(this.r(`/rules/branches/${b}`));
+      for (const r of rules) {
+        if (r.type !== 'required_status_checks') continue;
+        for (const c of r.parameters?.required_status_checks || []) {
+          if (!c?.context) continue;
+          contexts.add(c.context);
+          adminsExempt.delete(c.context); // a ruleset requires it whatever classic protection says
+        }
+      }
+    } catch (e) {
+      rulesError = e.message; // keep what classic protection showed
+    }
+    return { exists: true, contexts: [...contexts], adminsExempt: [...adminsExempt], rulesError };
   }
 }
 

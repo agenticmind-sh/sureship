@@ -8,6 +8,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { runInit, workflowYaml } from '../src/commands/init.js';
 import { runDoctor, renderDoctor, checkWorkflow } from '../src/commands/doctor.js';
+import { GitHub } from '../src/github.js';
 import { generateSigningKey } from '../src/signing.js';
 
 const BIN = fileURLToPath(new URL('../src/cli.js', import.meta.url));
@@ -35,12 +36,17 @@ function healthy() {
 const settings = (root) => readFileSync(join(root, '.sureship/config.json'), 'utf8');
 
 /** A fake GitHub that has the settings and workflow on main, and the given required checks. */
-function gh(root, { contexts = ['sureship/verdict'], exists = true, files = null } = {}) {
+function gh(root, { contexts = ['sureship/verdict'], exists = true, files = null, adminsExempt = [], rulesError = null, repo = {} } = {}) {
   const onBase = files ?? { '.sureship/config.json': settings(root), '.github/workflows/sureship.yml': workflowYaml() };
   return {
     repo: 'o/r',
+    async repoInfo() {
+      if (repo instanceof Error) throw repo;
+      return repo;
+    },
     async requiredChecks() {
-      return { exists, protected: contexts.length > 0, contexts };
+      if (contexts instanceof Error) throw contexts;
+      return { exists, contexts, adminsExempt, rulesError };
     },
     async getFile(path) {
       return onBase[path] ?? null;
@@ -63,7 +69,7 @@ test('a repo set up by init, with the check required, has nothing to fix', async
   const { root, env } = healthy();
   const results = await runDoctor({ root, gh: gh(root), env });
   assert.deepEqual(results.filter((r) => r.status !== 'ok'), [], renderDoctor(results));
-  assert.match(renderDoctor(results), /^sureship doctor: everything checked is set up/);
+  assert.match(renderDoctor(results), /^sureship doctor: everything is set up/);
   assert.match(renderDoctor(results), /ok    branch main: sureship\/verdict is a required check on main/);
 });
 
@@ -85,8 +91,10 @@ test('no reviewer keys in the settings', async () => {
   raw.reviewers.keys = [];
   writeFileSync(join(root, '.sureship/config.json'), JSON.stringify(raw));
   const results = await runDoctor({ root, gh: gh(root), env: { HOME: root } });
-  oneProblem(results, 'reviewer keys', /reviewers\.keys is empty, so no review can count/, /sureship keys new/);
+  oneProblem(results, 'reviewer keys', /reviewers\.keys is empty in \.sureship\/config\.json, so no review can count/, /sureship keys new/);
   assert.ok(results.some((r) => r.area === 'signing key' && r.status === 'warn'), 'no key here is a warning, not a problem');
+  // a key on this machine is not also reported as "not listed" when the list is empty
+  oneProblem(await runDoctor({ root, gh: gh(root), env }), 'reviewer keys', /is empty/, /keys new/);
 });
 
 test('a signing key that is not in the settings, unreadable, or readable by others', async () => {
@@ -129,18 +137,84 @@ test('the check is not required on a guarded branch, or the branch does not exis
   const { root, env } = healthy();
   oneProblem(await runDoctor({ root, gh: gh(root, { contexts: ['ci / test'] }), env }), 'branch main', /is not a required check on main, so a pull request can merge without a clean review/, /Settings > Branches.*A repository admin has to do this/);
   oneProblem(await runDoctor({ root, gh: gh(root, { contexts: [] }), env }), 'branch main', /not a required check/, /require the "sureship\/verdict" status check on main/);
-  oneProblem(await runDoctor({ root, gh: gh(root, { exists: false }), env }), 'branch main', /main is in baseBranches but doesn't exist on GitHub/, /baseBranches/);
+  oneProblem(await runDoctor({ root, gh: gh(root, { exists: false }), env }), 'branch main', /main is in baseBranches but doesn't exist in o\/r on GitHub/, /baseBranches/);
 });
 
-test('settings or workflow not yet on the base branch are warnings, with the fix', async () => {
+test('the check goes by the base branch, so its settings and workflow are checked too', async () => {
   const { root, env } = healthy();
-  const r = await runDoctor({ root, gh: gh(root, { files: { '.sureship/config.json': '{"version":1}' } }), env });
-  assert.deepEqual(fails(r), []);
-  const warns = r.filter((x) => x.status === 'warn').map((x) => x.reason);
-  assert.ok(warns.some((w) => /differs from the one on main, and the check goes by main's/.test(w)), warns.join('\n'));
-  assert.ok(warns.some((w) => /sureship\.yml isn't on main yet/.test(w)));
+  const base = (edit) => {
+    const raw = JSON.parse(settings(root));
+    edit(raw);
+    return JSON.stringify(raw, null, 2);
+  };
+  const wf = workflowYaml();
+  // newer settings here than on main: a warning
+  const r = await runDoctor({ root, gh: gh(root, { files: { '.sureship/config.json': base((c) => { c.gates = []; }), '.github/workflows/sureship.yml': wf } }), env });
+  assert.deepEqual(fails(r), [], renderDoctor(r));
+  assert.ok(r.some((x) => x.status === 'warn' && /differs from the one on main, and the check goes by main's/.test(x.reason)), renderDoctor(r));
+  // nothing on main: problems, since nothing posts or configures the check there
   const r2 = await runDoctor({ root, gh: gh(root, { files: {} }), env });
-  assert.ok(r2.some((x) => /config\.json isn't on main yet/.test(x.reason)));
+  assert.deepEqual(fails(r2).map((x) => x.reason.split(',')[0]), ["\.sureship/config.json isn't on main".replace('\\', ''), ".github/workflows/sureship.yml isn't on main"]);
+  // main's copies are weak in ways that this checkout isn't
+  const cases = [
+    [{ '.sureship/config.json': base((c) => { c.mode = 'off'; }), '.github/workflows/sureship.yml': wf }, /mode is "off" in \.sureship\/config\.json on main/, /"enforce"/],
+    [{ '.sureship/config.json': base((c) => { c.reviewers.keys = []; }), '.github/workflows/sureship.yml': wf }, /reviewers\.keys is empty in \.sureship\/config\.json on main/, /keys new/],
+    [{ '.sureship/config.json': '{ "version": ', '.github/workflows/sureship.yml': wf }, /not valid JSON/, /docs\/config\.md/],
+    [{ '.sureship/config.json': settings(root), '.github/workflows/sureship.yml': wf.replace('statuses: write', 'statuses: read') }, /sureship\.yml on main doesn't grant "statuses: write"/, /statuses: write/],
+  ];
+  for (const [files, reason, fix] of cases) oneProblem(await runDoctor({ root, gh: gh(root, { files }), env }), 'branch main', reason, fix);
+});
+
+test('when GitHub could not confirm the check, doctor says it was not verified', async () => {
+  const { root, env } = healthy();
+  const unverified = async (opts, reason) => {
+    const r = await runDoctor({ root, gh: gh(root, opts), env });
+    assert.deepEqual(fails(r), [], renderDoctor(r));
+    assert.ok(r.some((x) => x.unverified && reason.test(x.reason)), renderDoctor(r));
+    assert.match(renderDoctor(r), /^sureship doctor: 0 problems, \d+ warnings?\. Whether sureship\/verdict is required on GitHub was not verified/);
+  };
+  await unverified({ repo: null }, /isn't visible with this token/);
+  await unverified({ repo: new Error('Bad credentials') }, /could not be read on GitHub.*Bad credentials/);
+  await unverified({ contexts: new Error('rate limited') }, /branch rules for main could not be read.*rate limited/);
+  await unverified({ contexts: [], rulesError: 'GitHub GET /rules failed (403)' }, /its rulesets could not be read/);
+  // classic protection already requires it: the rulesets error doesn't matter
+  const ok = await runDoctor({ root, gh: gh(root, { rulesError: 'x' }), env });
+  assert.deepEqual(ok.filter((x) => x.status !== 'ok'), [], renderDoctor(ok));
+  // admins exempt from classic protection: a warning
+  const admins = await runDoctor({ root, gh: gh(root, { adminsExempt: ['sureship/verdict'] }), env });
+  assert.ok(admins.some((x) => x.status === 'warn' && /doesn't apply the check to admins/.test(x.reason)), renderDoctor(admins));
+});
+
+test('GitHub.requiredChecks reads branch protection and rulesets', async () => {
+  const fake = (routes) => async (url) => {
+    const path = new URL(url).pathname;
+    const hit = routes[path];
+    const status = hit === undefined ? 404 : hit instanceof Error ? 403 : 200;
+    const body = status === 200 ? hit : { message: status === 404 ? 'Not Found' : 'Resource not accessible' };
+    return { ok: status === 200, status, json: async () => body, text: async () => JSON.stringify(body), headers: new Map() };
+  };
+  const run = (routes) => new GitHub({ token: 't', repo: 'o/r', fetch: fake(routes) }).requiredChecks('main');
+  const branch = (protectedOn, rsc) => ({ protected: protectedOn, protection: { enabled: protectedOn, required_status_checks: rsc } });
+  const B = '/repos/o/r/branches/main';
+  const R = '/repos/o/r/rules/branches/main';
+  assert.deepEqual(await run({}), { exists: false, contexts: [], adminsExempt: [], rulesError: null });
+  // the shape GitHub returns for an unprotected branch
+  assert.deepEqual(await run({ [B]: branch(false, { checks: [], contexts: [], enforcement_level: 'off' }), [R]: [] }), { exists: true, contexts: [], adminsExempt: [], rulesError: null });
+  // enforcement "off" doesn't count, even with contexts listed
+  assert.deepEqual((await run({ [B]: branch(true, { contexts: ['sureship/verdict'], enforcement_level: 'off' }), [R]: [] })).contexts, []);
+  const everyone = await run({ [B]: branch(true, { contexts: ['sureship/verdict'], checks: [{ context: 'ci' }], enforcement_level: 'everyone' }), [R]: [] });
+  assert.deepEqual(everyone.contexts.sort(), ['ci', 'sureship/verdict']);
+  assert.deepEqual(everyone.adminsExempt, []);
+  const admins = await run({ [B]: branch(true, { contexts: ['sureship/verdict'], enforcement_level: 'non_admins' }), [R]: [] });
+  assert.deepEqual(admins.adminsExempt, ['sureship/verdict']);
+  const ruleset = [{ type: 'pull_request' }, { type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'sureship/verdict' }] } }];
+  const both = await run({ [B]: branch(true, { contexts: ['sureship/verdict'], enforcement_level: 'non_admins' }), [R]: ruleset });
+  assert.deepEqual(both, { exists: true, contexts: ['sureship/verdict'], adminsExempt: [], rulesError: null }, 'a ruleset applies to admins too');
+  const rulesOnly = await run({ [B]: branch(false, { contexts: [], enforcement_level: 'off' }), [R]: ruleset });
+  assert.deepEqual(rulesOnly.contexts, ['sureship/verdict']);
+  const denied = await run({ [B]: branch(true, { contexts: ['ci'], enforcement_level: 'everyone' }), [R]: new Error() });
+  assert.deepEqual(denied.contexts, ['ci'], 'what classic protection showed is kept');
+  assert.match(denied.rulesError, /403/);
 });
 
 test('weak settings, an unignored cache and broken lessons are warnings', async () => {
@@ -161,13 +235,59 @@ test('weak settings, an unignored cache and broken lessons are warnings', async 
   assert.ok(warns.some((w) => /^lessons: 1 problem in \.sureship\/lessons\//.test(w)));
 });
 
-test('without GitHub access doctor says what it skipped, and the CLI exits 1 on a problem', () => {
+test('mode "off" is a problem, and a relative key path is checked for its permissions', async () => {
+  const { root, env } = healthy();
+  const raw = JSON.parse(settings(root));
+  raw.mode = 'off';
+  writeFileSync(join(root, '.sureship/config.json'), JSON.stringify(raw));
+  oneProblem(await runDoctor({ root, gh: gh(root, { files: { '.sureship/config.json': settings(root), '.github/workflows/sureship.yml': workflowYaml() } }), env }), 'settings', /mode is "off".*passes every pull request/, /"enforce"/);
+  if (process.platform !== 'win32') {
+    const { root: r2 } = healthy();
+    const loose = keyFile(made.privatePem, 0o644);
+    const rel = loose.slice(1); // relative to /
+    const cwd = process.cwd();
+    process.chdir('/');
+    try {
+      oneProblem(await runDoctor({ root: r2, gh: gh(r2), env: { SURESHIP_SIGNING_KEY_FILE: rel, HOME: r2 } }), 'signing key', /can be read by other users/, /chmod 600 \//);
+    } finally {
+      process.chdir(cwd);
+    }
+  }
+});
+
+test('other valid ways to write the workflow are accepted, and other checkouts are caught', async () => {
+  const good = workflowYaml();
+  const okAs = (text, why) => assert.deepEqual(checkWorkflow(text).map((r) => r.status), ['ok'], `${why}: ${renderDoctor(checkWorkflow(text))}`);
+  okAs(good.replace(/on:\n[\s\S]*?\n\npermissions:/, 'on:\n  - pull_request_target\n  - pull_request_review\n  - issue_comment\n\npermissions:'), 'a block list of triggers');
+  okAs(good.replace('pull_request_target:', "'pull_request_target':").replace('issue_comment:', '"issue_comment":'), 'quoted keys');
+  okAs(good.replace(/permissions:\n(  .*\n)+/, 'permissions: { statuses: write, pull-requests: read }\n'), 'flow-style permissions');
+  const bad = (text, reason) => {
+    const r = checkWorkflow(text);
+    assert.ok(r.some((x) => x.status === 'fail' && reason.test(x.reason)), renderDoctor(r));
+  };
+  bad(good.replace('    steps:\n', '    steps:\n      - uses: Actions/Checkout@v4\n'), /checks out code/);
+  bad(good.replace('    steps:\n', '    steps:\n      - run: gh pr checkout ${{ github.event.number }}\n'), /checks out code/);
+  bad(good.replace('    steps:\n', '    steps:\n      - run: git fetch origin pull/1/head\n'), /checks out code/);
+  // the workflow under another name is found
+  const { root, env } = healthy();
+  rmSync(join(root, '.github/workflows/sureship.yml'));
+  writeFileSync(join(root, '.github/workflows/gate.yaml'), good);
+  writeFileSync(join(root, '.github/workflows/ci.yml'), 'on: push\njobs: {}\n');
+  const r = await runDoctor({ root, gh: gh(root, { files: { '.sureship/config.json': settings(root), '.github/workflows/gate.yaml': good } }), env });
+  assert.deepEqual(r.filter((x) => x.status !== 'ok'), [], renderDoctor(r));
+  assert.ok(r.some((x) => /gate\.yaml publishes/.test(x.reason)));
+});
+
+test('without GitHub access doctor says what it skipped; the CLI exits 1 on a problem, 2 when unverified', () => {
   const { root, env } = healthy();
   const run = (...a) => spawnSync(process.execPath, [BIN, ...a], { cwd: root, encoding: 'utf8', env: { ...process.env, ...env, GITHUB_TOKEN: '', GH_TOKEN: '', GITHUB_REPOSITORY: '' } });
   const ok = run('doctor', '--offline');
   assert.equal(ok.status, 0, ok.stderr);
   assert.match(ok.stdout, /skip  github: GitHub was not checked: asked for --offline/);
   assert.match(ok.stdout, /fix: run doctor again with GitHub access/);
+  const unchecked = run('doctor');
+  assert.equal(unchecked.status, 2, 'nothing wrong was found, but the required check was not verified');
+  assert.match(unchecked.stdout, /was not verified/);
   rmSync(join(root, '.github/workflows/sureship.yml'));
   const bad = run('doctor', '--offline', '--json');
   assert.equal(bad.status, 1);

@@ -56,8 +56,14 @@ Then check the whole setup:
 ```
 
 `doctor` checks the settings, the reviewer key, the workflow, and that `sureship/verdict` is
-required on each guarded branch. Each problem comes with its reason and the fix. It changes
-nothing.
+required on each guarded branch, including the copies of the settings and workflow on that
+branch, since the check goes by those. Each problem comes with its reason and the fix. It
+changes nothing. It exits 1 when there is a problem, and 2 when it found none but could not
+confirm on GitHub that the check is required (no token, or no access to the branch rules).
+
+Doctor sees which checks branch protection and rulesets require, and warns when branch
+protection leaves admins out. It can't see a ruleset's bypass list, so check in
+Settings > Rules that nobody who merges is on it.
 
 ## 4. Review a pull request
 

@@ -20,7 +20,10 @@ Run the CLI as the init skill describes. Below it is written as `sureship`.
 
 1. Run `sureship doctor`. Without GitHub access it says what it skipped; tell the user.
 2. Report the problems (`FAIL`) first, each with its reason and fix, in the words doctor
-   gives. Then the warnings. If there are none, say so in one line.
+   gives. Then the warnings. If there are none and the first line says everything is set up,
+   say so in one line. If it says the required check was not verified (exit code 2), say
+   that plainly: the setup is not confirmed until doctor runs with GitHub access.
+   Doctor can't see a ruleset's bypass list, so mention that the user should check it.
 3. Fix what is the user's to ask you for, once they say so: a broken settings file, a missing
    workflow (`sureship init` adds only what is missing), a gitignore line, a lesson's format.
 4. Leave these to the user, and say so:
