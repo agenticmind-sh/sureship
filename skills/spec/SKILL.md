@@ -73,7 +73,7 @@ Run the CLI as the init skill describes (`node "$CLAUDE_PLUGIN_ROOT/src/cli.js"`
    other pull request (`--post`) only if the user asks.
 9. **Hand over.** When both pass, the spec stage passes, tied to the exact file (and every
    phase file). Tell the user in a few lines: the tasks, the gates and the claims. Commit
-   the spec with `work.json`.
+   the spec with `work.json`. The build (`/sureship:build`) comes next.
 
 ## After it passes
 

@@ -109,9 +109,10 @@ ${anchor || TO_FILL}
 
 /**
  * Check the work item's spec and, when it passes, pass the spec stage.
- * Returns { file, ok, problems, notes, anchor, tasks, rows, claims, phases, recorded }.
+ * Returns { file, ok, problems, notes, anchor, tasks, rows, claims, phases, recorded }. With
+ * `record: false` it only checks, and returns the digest it checked as `digest`.
  */
-export function runSpecCheck(root, { slug, config, env = process.env, by, now = new Date() } = {}) {
+export function runSpecCheck(root, { slug, config, env = process.env, by, now = new Date(), record = true } = {}) {
   workForSpec(root, slug);
   const folder = workFile(slug, '').replace(/\/$/, '');
   const empty = { file: workFile(slug, SPEC_FILE), ok: false, notes: [], anchor: null, tasks: [], rows: [], claims: [], phases: [], recorded: false };
@@ -147,6 +148,8 @@ export function runSpecCheck(root, { slug, config, env = process.env, by, now = 
   }
   const out = { ...r, problems, notes, ok: !problems.length, recorded: false };
   if (!out.ok) return out;
+  // the build checks again before it starts, without writing anything
+  if (!record) return { ...out, digest: stageDigest(once, r.file) };
   const { keys, repo } = signers(root, { config, env });
   try {
     const checked = stageDigest(once, r.file);

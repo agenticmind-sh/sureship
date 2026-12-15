@@ -285,10 +285,47 @@ repository (a fork's branch name, like `main`, says nothing). Another pull reque
   bot. It posts nothing while the check itself has a problem, and a comment GitHub refuses is a
   note, not a crash. Nothing is written without it.
 
-The build stage (M11) runs this check again before it starts.
+The build runs this check again when it starts and when it opens its pull request.
+
+### The build
+
+`sureship build start <name>` checks again, now, everything the build stands on: the concept
+is confirmed (its signed record), the spec passes `spec check` as it is (the receipt in
+`work.json` is not signed, so the check itself is run again, without writing anything), it is
+the file that passed, and the clash check passes. A program is refused for now: its phases are
+built one at a time by `sureship program` in 0.4. The work folder must be committed, because
+the build starts from it.
+
+Then it makes branch `sureship/<name>` from the current commit, in its own worktree
+(`.sureship/worktrees/<name>`, kept out of git in this clone through `.git/info/exclude`, or
+the folder the `worktrees` setting names), and commits `work.json` there with a `build` record:
+the branch, the base it merges into, who started it and the spec digest it follows. The main
+checkout is not touched.
+
+When the code contradicts the spec, the coding agent stops and runs `sureship build stop
+<name> --file --symbol --expected --actual [--task <n>]`. The report goes in
+`contradictions.json` beside the spec, tied to the spec's digest. While a report is open,
+`build open` refuses. Fixing the spec and passing `spec check` again changes the digest, which
+closes the report.
+
+`sureship build open <name>`, run in the worktree, refuses uncommitted changes or new files, an
+empty change, an open contradiction, and anything `build start` would refuse. Then it pushes the
+branch, opens the pull request (or finds the one already open for the branch), links the work
+item to it, and commits and pushes that link. The body carries the spec's verification table,
+one row per spec row with an empty Result column for the review, after a
+`<!-- sureship:verification -->` marker. The pull request is the build stage's proof.
+
+### Fixes
+
+`sureship fix start <name>` is for a small change with no spec: a work item on the review-only
+path, made on its own branch and worktree (the main checkout gets nothing until it merges).
+`sureship fix open <name>` opens its pull request like `build open`, without the spec checks,
+and refuses a change past 10 files or 400 changed lines (the work folder not counted): bigger
+work gets a concept and a spec.
 
 Only `review-only` runs end to end in this version. The engine already enforces the full
-chain; the idea and spec stages run now, and the build commands arrive later in 0.3.
+chain; the idea, spec and build stages run now, and review against the spec arrives with the
+drift check.
 
 ## Lessons
 

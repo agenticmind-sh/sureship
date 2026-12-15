@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **The build.** `sureship build start <name>` runs the spec check and the clash check again
+  and refuses unless both pass, then makes branch `sureship/<name>` in its own worktree and
+  records the build. `sureship build stop <name>` records a contradiction between the code and
+  the spec (file, symbol, expected, actual), and the build waits until the spec is fixed.
+  `sureship build open <name>` pushes the branch and opens the pull request, its body carrying
+  the spec's verification table. New skill `/sureship:build`; new setting `worktrees`.
+- **Fixes.** `sureship fix start <name>` and `fix open <name>` handle a small change with no
+  spec on the review-only path, refused past 10 files or 400 changed lines. New skill
+  `/sureship:fix`.
+- A spec's claims refuse a folder (`- File: src/orders/`): claim the files in it.
 - **The clash check.** `sureship claims check <name>` compares the spec's claims with the
   specs on the base branch and on every open pull request: a migration number, port or
   feature flag already claimed is refused, and a file shared with an open pull request is a
