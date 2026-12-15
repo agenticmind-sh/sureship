@@ -15,3 +15,4 @@ export { statusRows, renderStatus } from './commands/status.js';
 export { runRetro, runRetroDecide, runLessonsMatch, runLessonsCheck, topicOf } from './commands/lessons.js';
 export { runDoctor, renderDoctor, checkSettings, checkKeys, checkWorkflow, checkGitHub } from './commands/doctor.js';
 export { runQa, collectRelease, renderChecklist, testSteps, prFromCommit, resolveVersion, releaseSchema, RELEASES_DIR } from './commands/qa.js';
+export { verifyDeploy, renderVerify, labelsAt } from './commands/verify-deploy.js';

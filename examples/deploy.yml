@@ -1,0 +1,46 @@
+# An example deploy workflow with Sureship's deploy check as its first step.
+#
+# `sureship verify-deploy` exits 0 only when the commit is on a branch Sureship guards and a
+# pull request merged it there through a signed, clean review. Anything else, such as a
+# commit pushed straight to the branch or a merge with the skip label, stops the deploy with
+# the reason. It reads everything from GitHub, so it needs no checkout of its own.
+#
+# Copy the "Check that Sureship reviewed this commit" step into your own deploy job, before
+# the step that ships. Pin the Sureship version you use; verify-deploy arrives in 0.2.0.
+# A pull request merged with the workflow's own GITHUB_TOKEN doesn't start an `on: push` run,
+# so merge with a person's or an app's token if you deploy on push.
+
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: read
+  issues: read
+
+concurrency:
+  group: deploy-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Check that Sureship reviewed this commit
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          # optional: trust only these reviewer public keys, whatever the settings say
+          SURESHIP_DEPLOY_KEYS: ${{ secrets.SURESHIP_DEPLOY_KEYS }}
+        run: npx --yes sureship@0.2.0 verify-deploy "$GITHUB_SHA" --branch "$GITHUB_REF_NAME"
+
+      - uses: actions/checkout@v4
+
+      - name: Deploy
+        run: ./deploy.sh # your deploy

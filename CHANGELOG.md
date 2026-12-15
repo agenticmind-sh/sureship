@@ -38,6 +38,12 @@
   progress cache is ignored; and that the lessons can be read. Each problem has one plain
   reason and the fix. It exits 1 when there is a problem, and 2 when it found none but could
   not verify on GitHub that the check is required.
+- **`sureship verify-deploy <sha> --branch <name>`**, the deploy check. A deploy pipeline runs
+  it first: it exits 0 only when the commit is on a guarded branch and a pull request merged it
+  there through a signed, clean review posted before the merge, under the settings from before
+  the merge and now. It exits 1 with the reason otherwise (a direct push, the skip label, a
+  review after the merge). `SURESHIP_DEPLOY_KEYS` pins the reviewer keys the deploy trusts.
+  `examples/deploy.yml` shows the step.
 - **`sureship qa --since <tag>`** (and `/sureship:qa`) writes the release QA checklist,
   `.sureship/releases/<version>/qa.md`: each pull request merged since the tag, grouped by area,
   with the files it changed, its own test steps and a "Check again" box for each lesson whose
