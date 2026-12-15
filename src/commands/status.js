@@ -5,26 +5,29 @@
 
 import { gatherFacts } from '../github.js';
 import { reconcile, saveItem, itemPr, short } from '../state.js';
-import { listItems, describeItem } from '../work.js';
+import { listItems, describeItem, withSigners } from '../work.js';
+import { resolveRepo } from '../github.js';
 import { projectTree, hasCommit } from '../tree.js';
 
 export async function statusRows({ root, config, gh = null }) {
   const rows = [];
-  for (const { work, item, broken } of listItems(root)) {
+  // a confirmed concept counts only with a signature from a reviewer key in the settings
+  const signers = { keys: config?.reviewers?.keys, repo: gh?.repo || resolveRepo(process.env, root) || undefined };
+  for (const { work, item, broken } of listItems(root, signers)) {
     if (broken) {
       rows.push({ id: broken.slug, title: null, path: null, owner: null, pr: null, sha: null, stage: 'unknown', waitsOn: 'its work.json to be fixed', note: broken.error });
       continue;
     }
     const pr = itemPr(item);
     const notes = [];
-    let ctx = { root };
+    let ctx = withSigners({ root }, signers);
     if (gh && pr) {
       try {
         const facts = await gatherFacts(gh, config, pr);
         reconcile(item, { pr, headSha: facts.pr.headSha, merged: facts.pr.merged, verdict: facts.verdict }, ctx);
         if (facts.pr.state === 'closed' && !facts.pr.merged) notes.push('the pull request is closed without a merge');
         // stage files are judged as they are at the pull request's head, when this clone has it
-        if (hasCommit(root, facts.pr.headSha)) ctx = { tree: projectTree(root, facts.pr.headSha) };
+        if (hasCommit(root, facts.pr.headSha)) ctx = withSigners({ tree: projectTree(root, facts.pr.headSha) }, signers);
         else if (work && item.path !== 'review-only') notes.push(`head commit ${short(facts.pr.headSha)} isn't in this clone, so files were read from the working tree`);
       } catch (e) {
         notes.push(`GitHub could not be read for #${pr}: ${e.message}`);

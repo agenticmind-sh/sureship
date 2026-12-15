@@ -6,13 +6,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { createWork, linkWork, loadWork, listWork, listItems, workForPr, itemForWork, itemForPr, describeItem, assertSlug, workFile, recordPass } from '../src/work.js';
+import { createWork, linkWork, loadWork, listWork, listItems, workForPr, itemForWork, itemForPr, describeItem, assertSlug, workFile, recordPass, withSigners } from '../src/work.js';
 import { insideProject } from '../src/tree.js';
 import { newItem, saveItem, loadItem, markDone, markFailed, moveToCommit, assertCanStart } from '../src/state.js';
 import { statusRows, renderStatus } from '../src/commands/status.js';
 import { runWorkNew } from '../src/commands/work.js';
 import { prepareReview, submitReview } from '../src/commands/review.js';
-import { config as testConfig, FakeGitHub, pr, SHA, SHA2, KEY, KEYS_SETTING, confirmedRules } from './helpers.js';
+import { config as testConfig, FakeGitHub, pr, SHA, SHA2, KEY, KEYS_SETTING, confirmedRules, signConcept, SIGNERS } from './helpers.js';
+
+const signed = (root) => withSigners({ root }, SIGNERS);
 
 const BIN = fileURLToPath(new URL('../src/cli.js', import.meta.url));
 const NOW = new Date('2026-12-15T12:00:00Z');
@@ -78,8 +80,13 @@ test('work new uses the project path and the git user, and refuses paths not in 
   assert.equal(work.path, 'review-only');
   assert.equal(work.owner, 'Test Owner');
   assert.equal(work.title, 'dates');
-  assert.throws(() => runWorkNew(root, cfg, { slug: 'big', path: 'full', log: () => {} }), /planned but not in this version yet/);
+  assert.throws(() => runWorkNew(root, cfg, { slug: 'big', path: 'review-qa', log: () => {} }), /planned but not in this version yet/);
   assert.equal(existsSync(join(root, '.sureship/work/big')), false);
+  // the full path starts with the idea stage, and gets an empty concept to fill in
+  const full = runWorkNew(root, cfg, { slug: 'big', path: 'full', title: 'Big change', log: () => {} });
+  assert.equal(full.work.path, 'full');
+  assert.equal(full.concept, '.sureship/work/big/concept.md');
+  assert.match(readFileSync(join(root, full.concept), 'utf8'), /^---\nstatus: exploring\n---\n\n# Big change\n/);
 });
 
 test('status lists work folders and pull requests reviewed without one', () => {
@@ -159,25 +166,30 @@ function commit(root, msg = 'c') {
   return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
 }
 
-test('on the full path, status waits on the concept, then on the spec, and notices an edited file', () => {
+test('on the full path, status waits on the concept, then on the spec, and notices an edited file', async () => {
   const root = project();
   createWork(root, { slug: 'big', path: 'full' }); // the engine knows the path; the CLI waits for 0.3
   const work = loadWork(root, 'big');
   const d = describeItem(itemForWork(root, work), work, { root });
   assert.equal(d.stage, 'idea');
-  assert.equal(d.waitsOn, '.sureship/work/big/concept.md to pass `sureship concept ready` (arrives in 0.3)');
-  assert.match(d.note, /full path needs idea, spec, qa, which this version can't run yet/);
+  assert.equal(d.waitsOn, '.sureship/work/big/concept.md to pass `sureship concept ready big`, then a person to run `sureship concept confirm big`');
+  assert.match(d.note, /full path needs spec, qa, which this version can't run yet/);
   assert.throws(() => recordPass(root, 'big', 'idea'), /concept\.md is missing/);
   writeFileSync(join(root, '.sureship/work/big/concept.md'), '# Concept\n');
   assert.throws(() => recordPass(root, 'big', 'spec'), /cannot start spec: idea is not done/, 'spec refuses before idea');
   recordPass(root, 'big', 'idea', { now: NOW });
-  assert.equal(describeItem(itemForWork(root, loadWork(root, 'big')), work, { root }).stage, 'spec');
+  // the receipt alone is not enough: idea holds only with a person's signed confirmation
+  assert.equal(describeItem(itemForWork(root, loadWork(root, 'big')), work, signed(root)).stage, 'idea');
+  assert.match(describeItem(itemForWork(root, loadWork(root, 'big')), work, signed(root)).waitsOn, /no person has confirmed it yet/);
+  assert.match(describeItem(itemForWork(root, loadWork(root, 'big')), work, { root }).waitsOn, /needs the reviewer keys/);
+  await signConcept(root, 'big');
+  assert.equal(describeItem(itemForWork(root, loadWork(root, 'big')), work, signed(root)).stage, 'spec');
   writeFileSync(join(root, '.sureship/work/big/concept.md'), '# Concept, edited\n');
-  assert.equal(describeItem(itemForWork(root, loadWork(root, 'big')), work, { root }).waitsOn, '.sureship/work/big/concept.md changed after its check passed: check it again');
+  assert.equal(describeItem(itemForWork(root, loadWork(root, 'big')), work, signed(root)).waitsOn, '.sureship/work/big/concept.md changed after its check passed: run `sureship concept ready big` and have a person confirm it again');
   assert.throws(() => recordPass(root, 'big', 'build'), /not a stage that passes on a file/);
 });
 
-test('a passed stage is committed in work.json, so a fresh clone or a deleted cache keeps it', () => {
+test('a passed stage is committed in work.json, so a fresh clone or a deleted cache keeps it', async () => {
   const root = project();
   createWork(root, { slug: 'big', path: 'full' });
   writeFileSync(join(root, '.sureship/work/big/concept.md'), '# Concept\n');
@@ -186,9 +198,10 @@ test('a passed stage is committed in work.json, so a fresh clone or a deleted ca
   assert.equal(receipt.file, '.sureship/work/big/concept.md');
   assert.match(receipt.digest, /^sha256:[0-9a-f]{64}$/);
   assert.equal(receipt.by, 'Ana');
+  await signConcept(root, 'big');
   rmSync(join(root, '.sureship/state'), { recursive: true, force: true }); // as on a teammate's machine
-  const item = itemForWork(root, loadWork(root, 'big'));
-  assert.equal(describeItem(item, loadWork(root, 'big'), { root }).stage, 'spec');
+  const item = itemForWork(root, loadWork(root, 'big'), signed(root));
+  assert.equal(describeItem(item, loadWork(root, 'big'), signed(root)).stage, 'spec');
 });
 
 test('review reads the work item and its files at the pull request head, not the checkout', async () => {
@@ -226,16 +239,17 @@ test('rounds carry over when a work item is linked after status already cached i
   assert.equal(itemForWork(root, loadWork(root, 'foo')).history.length, 1);
 });
 
-test('a concept edited on the pull request branch undoes idea there, whatever the checkout holds', () => {
+test('a concept edited on the pull request branch undoes idea there, whatever the checkout holds', async () => {
   const root = project();
   createWork(root, { slug: 'big', path: 'full', pr: 8 });
   writeFileSync(join(root, '.sureship/work/big/concept.md'), '# Concept\n');
   recordPass(root, 'big', 'idea');
+  await signConcept(root, 'big');
   const good = commit(root, 'concept');
   writeFileSync(join(root, '.sureship/work/big/concept.md'), '# Concept, changed on the branch\n');
   const edited = commit(root, 'edit');
   execFileSync('git', ['checkout', '-q', good], { cwd: root });
-  const at = (sha) => itemForPr(root, 8, 'review-only', sha);
+  const at = (sha) => itemForPr(root, 8, 'review-only', sha, SIGNERS);
   assert.equal(describeItem(at(good).item, at(good).work, at(good).ctx).stage, 'spec');
   const e = at(edited);
   assert.equal(describeItem(e.item, e.work, e.ctx).stage, 'idea');
@@ -301,7 +315,7 @@ test('stage files are read only inside the project, and never through a link', (
   assert.throws(() => markDone(item, 'idea', { file: 'concept.md', digest: 'sha256:' + '1'.repeat(64) }, { rulesText: confirmedRules() }), /must be inside \.sureship\//);
 });
 
-test('idea refuses to start until the house rules are filled in and confirmed', () => {
+test('idea refuses to start until the house rules are filled in and confirmed', async () => {
   const root = project();
   createWork(root, { slug: 'big', path: 'full' });
   writeFileSync(join(root, '.sureship/work/big/concept.md'), '# Concept\n');
@@ -322,7 +336,9 @@ test('idea refuses to start until the house rules are filled in and confirmed', 
   assert.equal(loadWork(root, 'big').passed.idea.file, '.sureship/work/big/concept.md');
   // and nothing later on the chain asks for them
   writeFileSync(join(root, '.sureship/work/big/spec.md'), '# Spec\n');
-  assert.doesNotThrow(() => recordPass(root, 'big', 'spec'));
+  await signConcept(root, 'big');
+  assert.throws(() => recordPass(root, 'big', 'spec'), /cannot start spec: idea is not done: the signature on confirmation\.json can't be checked without the reviewer keys/);
+  assert.doesNotThrow(() => recordPass(root, 'big', 'spec', SIGNERS));
 });
 
 test('a review needs no house rules: review-only work runs without a rule file', () => {

@@ -27,7 +27,7 @@ export const STAGES = Object.freeze(['idea', 'spec', 'build', 'review', 'merge',
  * the stage writes (inside the work folder, unless the step records another path).
  */
 export const STAGE_INFO = Object.freeze({
-  idea: Object.freeze({ binds: 'file', file: 'concept.md', check: 'sureship concept ready', arrives: '0.3' }),
+  idea: Object.freeze({ binds: 'file', file: 'concept.md', check: 'sureship concept confirm', confirmation: 'confirmation.json' }),
   spec: Object.freeze({ binds: 'file', file: 'spec.md', check: 'sureship spec check', arrives: '0.3' }),
   build: Object.freeze({ binds: 'pr', check: 'a pull request for the work' }),
   review: Object.freeze({ binds: 'commit', check: 'a signed verdict' }),
@@ -112,12 +112,20 @@ export function assertStageFile(rel) {
  */
 function digester(ctx = {}) {
   if (ctx.digestOf) return ctx.digestOf;
-  const tree = ctx.tree || (ctx.root ? projectTree(ctx.root) : null);
-  if (!tree) return null;
+  const read = reader(ctx);
+  if (!read) return null;
   return (rel) => {
-    const buf = tree.read(assertStageFile(rel));
+    const buf = read(rel);
     return buf ? digestBuf(buf) : null;
   };
+}
+
+/** Reads a stage file's bytes from where ctx says (null when missing), or null without a place. */
+function reader(ctx = {}) {
+  if (ctx.readFile) return ctx.readFile;
+  const tree = ctx.tree || (ctx.root ? projectTree(ctx.root) : null);
+  if (!tree) return null;
+  return (rel) => tree.read(assertStageFile(rel));
 }
 
 // ---- the machine ---------------------------------------------------------------
@@ -155,6 +163,15 @@ export function stepHolds(item, step, ctx = {}) {
   const now = digestOf(s.file);
   if (!now) return { ok: false, reason: `${step} is not done: ${s.file} is missing` };
   if (now !== s.digest) return { ok: false, reason: `${step} is not done: ${s.file} changed after its check passed` };
+  if (info.confirmation) {
+    // a stage a person confirms holds only with their signed record beside the file. The
+    // receipt in work.json is not signed, so on its own it proves nothing.
+    if (!ctx.confirmed) return { ok: false, reason: `${step} can't be checked: Sureship needs the reviewer keys to check who confirmed ${s.file}` };
+    const rec = s.file.replace(/[^/]*$/, info.confirmation);
+    const read = reader(ctx);
+    const c = ctx.confirmed({ step, item: item.id, file: s.file, digest: now, record: read ? read(rec) : null });
+    if (!c.ok) return { ok: false, reason: `${step} is not done: ${c.reason}` };
+  }
   return { ok: true };
 }
 

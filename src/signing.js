@@ -25,10 +25,10 @@ export function canonicalJson(value) {
 }
 
 /** The exact bytes that are signed: a fixed prefix, the repository, and the verdict without its signature. */
-export function signedMessage(verdict, repo) {
+export function signedMessage(verdict, repo, prefix = MESSAGE_PREFIX) {
   if (!repo) throw new Error('the repository (owner/name) is needed to sign or verify a verdict');
   const { signature, ...rest } = verdict;
-  return Buffer.from(`${MESSAGE_PREFIX}\n${String(repo).toLowerCase()}\n${canonicalJson(rest)}`, 'utf8');
+  return Buffer.from(`${prefix}\n${String(repo).toLowerCase()}\n${canonicalJson(rest)}`, 'utf8');
 }
 
 /** A short, stable id for a public key: the first 16 hex digits of its SHA-256. */
@@ -99,17 +99,19 @@ export function loadSigningKey(env = process.env) {
 }
 
 /** Return a copy of the verdict with its signature. */
-export function signVerdict(verdict, repo, signingKey) {
+export function signVerdict(verdict, repo, signingKey, prefix = MESSAGE_PREFIX) {
   const { signature, ...rest } = verdict;
-  const value = sign(null, signedMessage(rest, repo), signingKey.key).toString('base64');
+  const value = sign(null, signedMessage(rest, repo, prefix), signingKey.key).toString('base64');
   return { ...rest, signature: { alg: SIGNATURE_ALG, keyId: signingKey.keyId, value } };
 }
 
 /**
  * Check a verdict's signature against the reviewer keys from the settings.
  * keys: [{ name, keyId, key (KeyObject) }]. Returns { ok: true, key } or { ok: false, reason }.
+ * Other signed records (a concept confirmation) pass their own prefix, so a signature made for
+ * one kind of record never counts for another.
  */
-export function verifyVerdict(verdict, repo, keys) {
+export function verifyVerdict(verdict, repo, keys, prefix = MESSAGE_PREFIX, { changed = 'the comment was changed after signing, or it was signed for another repository' } = {}) {
   const s = verdict.signature;
   if (!s) return { ok: false, reason: 'it is not signed' };
   if (s.alg !== SIGNATURE_ALG) return { ok: false, reason: `its signature uses "${s.alg}", not ${SIGNATURE_ALG}` };
@@ -117,10 +119,10 @@ export function verifyVerdict(verdict, repo, keys) {
   if (!key) return { ok: false, reason: `it is signed with key ${s.keyId}, which is not in reviewers.keys on the base branch` };
   let good = false;
   try {
-    good = verify(null, signedMessage(verdict, repo), key.key, Buffer.from(s.value, 'base64'));
+    good = verify(null, signedMessage(verdict, repo, prefix), key.key, Buffer.from(String(s.value), 'base64'));
   } catch {
     good = false;
   }
-  if (!good) return { ok: false, reason: 'its signature does not match (the comment was changed after signing, or it was signed for another repository)' };
+  if (!good) return { ok: false, reason: `its signature does not match (${changed})` };
   return { ok: true, key };
 }

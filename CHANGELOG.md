@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **The concept and the idea stage.** A work item on the full path starts with
+  `.sureship/work/<name>/concept.md`: front matter with its status and nine sections, from the
+  problem to what is parked. `sureship concept ready <name>` refuses a missing or empty
+  section, an open question in the ledger, and an invariant with no id or no gate, and writes
+  `status: ready` when it passes. `sureship concept confirm <name>` is a person's act at a
+  terminal: it records who confirmed it, the commit and a digest of the file in
+  `confirmation.json`, signed with the reviewer key, and passes the idea stage. Editing a
+  confirmed concept makes it unconfirmed again. The new `/sureship:idea` skill writes the
+  concept with you, one question at a time, after reading the code.
+- `sureship work new <name> --path full` now starts a work item on the full path.
+
 - **Onboarding and the house rules.** The rule file now starts with six house-rule sections
   every stage reads: Stack, Naming, Folders, Migrations, Brand and Off-limits, and a line that
   says which person confirmed them. `sureship init --new` asks up to ten questions for a new
