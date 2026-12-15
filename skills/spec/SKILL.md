@@ -66,7 +66,12 @@ Run the CLI as the init skill describes (`node "$CLAUDE_PLUGIN_ROOT/src/cli.js"`
    doesn't exist at the anchor (or a `new` one that does), a pattern instead of a path, an
    invariant no gate names, a gate naming an invariant the concept doesn't have, and a
    verification row with an empty cell. Fix each reason and run it again.
-8. **Hand over.** When it passes, the spec stage passes, tied to the exact file (and every
+8. **Clash check.** `sureship claims check <name>` compares the claims with the specs on
+   every open pull request. A migration number, port or feature flag someone else already
+   holds is refused: pick another, and run both checks again. A shared file is a warning
+   that names both owners: tell the user who to agree an order with. Post a comment on the
+   other pull request (`--post`) only if the user asks.
+9. **Hand over.** When both pass, the spec stage passes, tied to the exact file (and every
    phase file). Tell the user in a few lines: the tasks, the gates and the claims. Commit
    the spec with `work.json`.
 

@@ -245,6 +245,48 @@ they were when the check passed. Like the QA checklist, the receipt is not signe
 is cheap and deterministic, so a later stage can run it again. `--json` prints what the spec says in a fixed shape
 (`specSchema` in `src/spec.js`) for later stages.
 
+### The clash check
+
+`sureship claims check <name>` compares the claims in a work item's spec (or every phase of
+its program) with two other sets of claims:
+
+- the specs already on the base branch, which hold the claims of merged work and the later
+  phases of a program whose first phase merged;
+- the specs that each open pull request changes, read at its head commit. A pull request that
+  changes a spec holds the newer claims, so that spec is read from the pull request, not the
+  base branch.
+
+The work item's own folder is skipped only in its own pull request: the one `--pr` names, or
+the one the GitHub Actions run is for (a pull request run checks out a merge commit, so the
+run's own pull request number is used). Without a number, it is the pull request whose head
+commit matches the checkout, or whose branch matches it when the pull request comes from this
+repository (a fork's branch name, like `main`, says nothing). Another pull request with a work item of the same name is compared, with a note.
+
+- A migration number, a port or a feature flag can be taken once: a second claim is refused.
+  A migration that starts with a version is that version: `0042`, `0042_add_refunds`,
+  Flyway's `V42__add_refunds` and `42` are one; `V1.1__a` and `V1.2__b` are two; Laravel's
+  `2026_12_15_000000_add_refunds` is the whole timestamp. Flags ignore case, and `-` and `_` match.
+- A claim names a file. A folder (`- File: src/orders/`) is refused: claim the files in it.
+- A file can often be changed by two people at once, so a shared file in another open pull
+  request is a warning, not a refusal, naming both owners: the work item and the pull request
+  with its author. A file named in a spec on the base branch is not counted: that work is in
+  the code.
+- Without GitHub the check refuses rather than pass blind. So does a GitHub error on the base
+  branch or on any pull request, with the reason (the rest are still compared), and a base
+  branch with too many files for GitHub to list, and a spec on another branch over 512 KB,
+  since its claims can't be seen. A claim line on the other side that can't be read is noted.
+  A program is read up to 50 phases, with a note past that.
+- Titles and names from other pull requests are cleaned of control and direction characters
+  before they are printed.
+- `--post` puts one comment on each other pull request involved, and updates its own comment on
+  later runs instead of adding another (only when the text changed), saying when the clash is
+  resolved. It never edits a comment another account wrote; when GitHub won't say which
+  account the token is, it posts nothing, except in Actions, where the token is the Actions
+  bot. It posts nothing while the check itself has a problem, and a comment GitHub refuses is a
+  note, not a crash. Nothing is written without it.
+
+The build stage (M11) runs this check again before it starts.
+
 Only `review-only` runs end to end in this version. The engine already enforces the full
 chain; the idea and spec stages run now, and the build commands arrive later in 0.3.
 

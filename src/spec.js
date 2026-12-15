@@ -445,6 +445,10 @@ export function claimsOf(body) {
         problems.push(`Claims: file ${e.problem ?? `"${value}": name the file without "new"`}`);
         continue;
       }
+      if (e.dir) {
+        problems.push(`Claims: ${e.path}/ is a folder; claim the files in it`);
+        continue;
+      }
       value = e.path;
     } else if (!/^[A-Za-z0-9_][\w.:-]{0,99}$/.test(value) || value.includes('..')) {
       problems.push(`Claims: ${l.label.toLowerCase()} "${brief(value)}" must be one word (letters, digits, . : _ -)`);

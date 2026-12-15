@@ -109,3 +109,9 @@ test('normalizePR keeps what the engine needs', () => {
   assert.deepEqual(p.labels, ['sureship:skip']);
   assert.equal(p.body, '');
 });
+
+test('listOpenPulls reads every open pull request, drafts included', async () => {
+  const f = fakeFetch([[/^\/repos\/o\/r\/pulls\?state=open&sort=created&direction=desc&per_page=100&page=1$/, { json: [{ number: 3, title: 't', draft: true, head: { sha: 'abc', ref: 'x' }, user: { login: 'ana' } }] }]]);
+  const prs = await new GitHub({ repo: 'o/r', fetch: f }).listOpenPulls();
+  assert.deepEqual(prs.map((p) => [p.number, p.draft, p.headSha, p.author]), [[3, true, 'abc', 'ana']]);
+});

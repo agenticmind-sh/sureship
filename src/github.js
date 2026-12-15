@@ -130,6 +130,19 @@ export class GitHub {
     });
   }
 
+  /** Every path in a commit's tree: { paths, truncated }. One call, however many files. */
+  async listTree(ref) {
+    const t = await this.request('GET', this.r(`/git/trees/${encodeURIComponent(ref)}?recursive=1`), undefined, { allow404: true });
+    if (!t) return { paths: [], truncated: false };
+    return { paths: (t.tree || []).filter((e) => e.type === 'blob').map((e) => e.path), truncated: Boolean(t.truncated) };
+  }
+
+  /** Every open pull request, drafts included, newest first. */
+  async listOpenPulls() {
+    const list = await this.paginate(this.r('/pulls?state=open&sort=created&direction=desc'));
+    return list.map(normalizePR);
+  }
+
   /** The pull requests GitHub ties to a commit (for a rebase merge, the one it came from). */
   async commitPulls(sha) {
     const list = await this.request('GET', this.r(`/commits/${sha}/pulls?per_page=100`), undefined, { allow404: true });
