@@ -13,8 +13,8 @@ import { detect } from '../detect.js';
 import { defaultBranch, tryGit } from '../git.js';
 import { CONFIG_FILE, CHECK_CONTEXT, normalizeConfig, loadConfig } from '../config.js';
 import { loadSigningKey } from '../signing.js';
-import { insideProject, readPlainText, writePlainText } from '../tree.js';
-import { DEFAULT_RULES_FILE, renderRulesFile, addHouseSections, checkRules } from '../rules.js';
+import { insideProject, readPlainText, writePlainText, plainFile } from '../tree.js';
+import { DEFAULT_RULES_FILE, renderRulesFile, addHouseSections, checkRules, parseRules } from '../rules.js';
 import { houseRulesFromAnswers, firstConcept, slugFrom } from '../interview.js';
 import { draftFromCode } from '../draft.js';
 import { workSchema, assertSlug, WORK_DIR, WORK_FILE } from '../work.js';
@@ -99,7 +99,11 @@ jobs:
 `;
 }
 
-/** The rule file this project uses: the settings' "rules" when they can be read, else the default. */
+/**
+ * The rule file this project uses: the settings' "rules" when they can be read, else the default.
+ * Unlike rulesFileOf in config.js, broken settings fall back to the default here, because init
+ * is how a project gets working settings; doctor reports the broken file.
+ */
 function rulesPath(root) {
   if (!existsSync(join(root, CONFIG_FILE))) return DEFAULT_RULES_FILE;
   try {
@@ -137,6 +141,10 @@ export function planInit(root, { mode = 'enforce', base, env = process.env, answ
   const rulesEntry = { path: rulesFile, content: renderRulesFile(house, REVIEW_RULES), what: answers ? 'the house rules from your answers, then the review rules' : fromCode ? 'the house rules drafted from the code, then the review rules' : 'the house rules to fill in, then the review rules' };
   const existing = readPlainText(root, rulesFile); // refuses a link: init never writes through one
   if (existing != null) {
+    const p = parseRules(existing);
+    if (p.unclosedFence || p.unclosedComment) {
+      throw new Error(`${rulesFile} has ${p.unclosedFence ? `a code block that opens on line ${p.unclosedFence}` : `an HTML comment that opens on line ${p.unclosedComment}`} and never closes; close it first, so init adds the house rules where a reader sees them`);
+    }
     const merged = addHouseSections(existing, house);
     rulesEntry.merge = true;
     rulesEntry.content = merged.text;
@@ -182,6 +190,7 @@ export function runInit(root, { mode, base, dryRun = false, force = false, env =
   log(`sureship init: ${plan.stacks.length ? plan.stacks.join(', ') : 'no known stack found'}; guarding ${plan.base}`);
   const written = [];
   const kept = [];
+  for (const f of plan.files) plainFile(root, f.path); // refuse a link anywhere before writing anything
   for (const f of plan.files) {
     const target = join(root, f.path);
     if (f.merge) {

@@ -3,7 +3,7 @@
 // they check is what will be merged, not whatever happens to be checked out.
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, lstatSync, readFileSync, readdirSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync, mkdirSync, openSync, writeSync, closeSync, constants } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join, dirname, isAbsolute, normalize, sep, posix } from 'node:path';
 
@@ -51,7 +51,13 @@ export function writePlainText(root, rel, text) {
   const file = plainFile(root, rel) || join(root, insideProject(rel));
   mkdirSync(dirname(file), { recursive: true });
   plainFile(root, rel); // the folders just made are plain; a link that appeared meanwhile is refused
-  writeFileSync(file, text);
+  // O_NOFOLLOW: a link put in place of the file after the check is refused, not followed
+  const fd = openSync(file, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | (constants.O_NOFOLLOW ?? 0), 0o644);
+  try {
+    writeSync(fd, text);
+  } finally {
+    closeSync(fd);
+  }
   return file;
 }
 

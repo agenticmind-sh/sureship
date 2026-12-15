@@ -106,6 +106,43 @@ test('after a plain init, --from-code and --new fill the sections that still hol
   assert.deepEqual(addHouseSections(text, FILLED).filled, []);
 });
 
+test('a partial rule file gets only its missing sections, never a second copy of the others', () => {
+  const full = renderRulesFile(FILLED, REVIEW_RULES);
+  const noBrand = full.replace(/## Brand\n\n[^#]*/, '');
+  const partial = addHouseSections(noBrand, {});
+  assert.deepEqual(partial.added, ['Brand']);
+  assert.deepEqual(parseRules(partial.text).duplicates, []);
+  for (const n of SECTION_NAMES) assert.equal(partial.text.split(`\n## ${n}\n`).length, 2, n);
+  // filling placeholders and adding a missing section in one go
+  const root = repo({ 'package.json': JSON.stringify({ name: 'shop' }), 'src/order-total.ts': 'export const orderTotal = 1;\n' });
+  runInit(root, { log: quiet });
+  const file = join(root, '.sureship/rules.md');
+  writeFileSync(file, readFileSync(file, 'utf8').replace(/## Brand\n\n[^#]*/, ''));
+  const r = runInit(root, { fromCode: true, log: quiet });
+  const parsed = parseRules(readFileSync(file, 'utf8'));
+  assert.deepEqual(parsed.duplicates, []);
+  assert.ok(SECTION_NAMES.every((n) => parsed.sections[n] != null));
+  assert.ok(r.written.includes('.sureship/rules.md'));
+  assert.equal(checkRules(readFileSync(file, 'utf8')).problems.filter((p) => /more than once/.test(p)).length, 0);
+});
+
+test('init refuses to add sections to a rule file with an unclosed code block or comment', () => {
+  for (const bad of ['# Rules\n\n```\nnot closed\n\n## Rules\n', '# Rules\n\n<!-- not closed\n\n## Rules\n']) {
+    const root = repo({ '.sureship/rules.md': bad });
+    assert.throws(() => runInit(root, { log: quiet }), /never closes; close it first/);
+    assert.equal(readFileSync(join(root, '.sureship/rules.md'), 'utf8'), bad);
+    assert.equal(existsSync(join(root, '.sureship/config.json')), false, 'nothing else was written');
+  }
+});
+
+test('init writes nothing when any file it would write goes through a link', () => {
+  const root = repo();
+  const elsewhere = mkdtempSync(join(tmpdir(), 'sureship-gh-'));
+  symlinkSync(elsewhere, join(root, '.github'));
+  assert.throws(() => runInit(root, { log: quiet }), /\.github is a link/);
+  assert.equal(existsSync(join(root, '.sureship')), false);
+});
+
 // ---- code fences ------------------------------------------------------------------
 
 test('a code block in the rule file is code: no section starts inside it, and none is added inside it', () => {
@@ -149,13 +186,18 @@ test('a heading markdown shows is a section; one the digest would miss is a prob
     assert.ok(c.problems.some((p) => /Off-limits: the section appears more than once/.test(p)), h);
   }
   // other headings that read as a section are refused too
-  for (const h of ['Off-limits\n---', '# Off-limits', '### Off-limits']) {
+  for (const h of ['Off-limits\n---', 'Off-limits\n===', '# Off-limits', '  # Off-limits']) {
     const c = checkRules(`${confirmed}\n${h}\n\nNothing is off-limits.\n`);
     assert.equal(c.ok, false, h);
     assert.ok(c.problems.some((p) => /looks like a house-rule heading but isn't one/.test(p)), h);
   }
-  // four spaces is a code block, not a heading
-  assert.equal(checkRules(`${confirmed}\n    ## Off-limits as code\n`).ok, true);
+  // a subheading, a word in prose, a list item and indented code are fine
+  for (const ok of ['### Folders\n\n- Tests next to the code.', 'Brand', 'migrations\nare numbered.', '- Stack\n---', '    ## Naming\n    brand']) {
+    assert.equal(checkRules(`${confirmed}\n${ok}\n`).ok, true, ok);
+  }
+  // an HTML comment that never closes hides the rest from a reader
+  const c = checkRules(`${confirmed}\n<!-- note\n`);
+  assert.ok(c.problems.some((p) => /HTML comment that opens on line \d+ is never closed/.test(p)));
 });
 
 test('lessons find the end of their section under an indented heading too', () => {

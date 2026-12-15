@@ -47,8 +47,9 @@ const HEADING_RE = /^ {0,3}##[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/;
  * CommonMark's rules, and only a `## ` heading outside a fence starts a section.
  * Returns { lines, eol, heads: [index of each section heading], names, unclosedFence, odd }.
  * `odd` lists lines outside fences that look like a house-rule heading but are not one
- * (`# Stack`, `### Stack`, a setext heading, a bare "Stack" line), which a reader could take
- * for a section the digest doesn't see.
+ * (`# Stack`, or a setext `Stack` underlined with --- or ===), which a reader could take for a
+ * section the digest doesn't see. `unclosedComment` is the line of an HTML comment that never
+ * closes, which hides everything after it from a reader.
  */
 function scan(text) {
   const raw = String(text);
@@ -79,10 +80,26 @@ function scan(text) {
       names.push(h[1].trim());
       continue;
     }
-    const bare = line.trim().replace(/^#+[ \t]*/, '').replace(/[ \t]*#*$/, '').trim().toLowerCase();
-    if (bare && SECTION_NAMES.some((n) => n.toLowerCase() === bare)) odd.push({ line: i + 1, text: line.trim() });
+    // headings a reader takes for a house-rule section: `# Stack` or a setext `Stack` over ---/===.
+    // Deeper headings (### Stack) are subheadings inside a section, and indented lines are code.
+    if (/^ {0,3}\S/.test(line)) {
+      const h1 = /^ {0,3}#[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/.exec(line);
+      const setext = !h1 && /^ {0,3}(=+|-+)[ \t]*$/.test(lines[i + 1] ?? '') && !/^ {0,3}([-*+]|\d+[.)])[ \t]/.test(line) ? line.trim() : null;
+      const text = (h1 ? h1[1] : setext ?? '').trim().toLowerCase();
+      if (text && SECTION_NAMES.some((n) => n.toLowerCase() === text)) odd.push({ line: i + 1, text: line.trim() });
+    }
   }
-  return { lines, eol, heads, names, inFence, unclosedFence: fence ? fence.line : null, odd };
+  const prose = lines.map((l, i) => (inFence[i] ? '' : l)).join('\n');
+  let unclosedComment = null;
+  for (let pos = 0, o; (o = prose.indexOf('<!--', pos)) !== -1; ) {
+    const c = prose.indexOf('-->', o + 4);
+    if (c === -1) {
+      unclosedComment = prose.slice(0, o).split('\n').length;
+      break;
+    }
+    pos = c + 3;
+  }
+  return { lines, eol, heads, names, inFence, unclosedFence: fence ? fence.line : null, unclosedComment, odd };
 }
 
 /** Split the file into its title preamble and `## ` sections, keeping every line. */
@@ -132,6 +149,7 @@ export function parseRules(text) {
     confirmation,
     statusLines,
     unclosedFence: sc.unclosedFence,
+    unclosedComment: sc.unclosedComment,
     odd: sc.odd,
     digest: houseDigest(bodies),
   };
@@ -157,6 +175,7 @@ export function checkRules(text, { file = DEFAULT_RULES_FILE } = {}) {
   const notes = [];
   for (const name of parsed.duplicates) problems.push(`${name}: the section appears more than once; keep one`);
   if (parsed.unclosedFence) problems.push(`the code block that opens on line ${parsed.unclosedFence} is never closed, so everything after it reads as code; close it`);
+  if (parsed.unclosedComment) problems.push(`the HTML comment that opens on line ${parsed.unclosedComment} is never closed, so a reader sees nothing after it; close it with -->`);
   for (const o of parsed.odd) problems.push(`line ${o.line} ("${o.text.slice(0, 60)}") looks like a house-rule heading but isn't one: write it as \`## ${SECTION_NAMES.find((n) => o.text.toLowerCase().includes(n.toLowerCase())) ?? 'Name'}\` or reword it`);
   for (const { name, holds } of HOUSE_SECTIONS) {
     const body = parsed.sections[name];
@@ -213,9 +232,9 @@ function setStatusLine(text, line) {
   return kept.join(sc.eol);
 }
 
-/** The six sections as markdown, from a map of name to body text. */
-export function renderHouseSections(bodies) {
-  return SECTION_NAMES.map((n) => `## ${n}\n\n${String(bodies[n] ?? placeholderFor(n)).trim()}\n`).join('\n');
+/** The house-rule sections as markdown (all six unless `names` says which), from a map of name to body text. */
+export function renderHouseSections(bodies, names = SECTION_NAMES) {
+  return names.map((n) => `## ${n}\n\n${String(bodies[n] ?? placeholderFor(n)).trim()}\n`).join('\n');
 }
 
 const INTRO = `Every Sureship stage reads this file. The six house-rule sections below say how this project
@@ -257,7 +276,7 @@ export function addHouseSections(text, bodies) {
   const missing = SECTION_NAMES.filter((n) => parsed.sections[n] == null);
   if (!missing.length && !filled.length) return { text, added: [], filled: [] };
   if (!missing.length) return { text: lines.join(sc.eol), added: [], filled };
-  const block = renderHouseSections(Object.fromEntries(missing.map((n) => [n, bodies[n]])));
+  const block = renderHouseSections(bodies, missing);
   const firstHead = filled.length ? scan(lines.join('\n')).heads[0] : sc.heads[0];
   const at = firstHead === undefined ? lines.length : firstHead;
   const head = lines.slice(0, at);

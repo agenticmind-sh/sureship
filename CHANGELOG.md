@@ -17,6 +17,9 @@
   script, CI or an agent's shell. The confirmation carries a digest of the six sections, so
   editing one makes the rules unconfirmed again. The idea stage refuses to start without them,
   and `doctor` reports them.
+- Reading a stage file from the working tree now refuses a path that goes through a linked
+  folder, as reading it from a commit already did, and so do every write and read of the rule
+  file (init, `rules`, `retro accept`, doctor, the review context).
 - `npm test` now runs `test/*.test.js`, so the fixture repositories under `test/fixtures/`
   aren't run as tests.
 - **New logo, the forged seal.** A wax seal with an anvil struck into it replaces the
