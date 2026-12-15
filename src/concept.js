@@ -94,7 +94,7 @@ export function parseFrontMatter(lines) {
   const problems = [];
   for (let i = 1; i < end; i++) {
     const line = lines[i];
-    if (!line.trim() || /^\s*#/.test(line)) continue;
+    if (!line.trim() || line === HTML_BLOCK || /^\s*#/.test(line)) continue;
     const m = /^([A-Za-z][\w-]*)[ \t]*:[ \t]*(.*?)[ \t]*$/.exec(line);
     if (!m) {
       problems.push(`front matter line ${i + 1} ("${line.trim().slice(0, 60)}") is not \`key: value\``);
@@ -215,16 +215,19 @@ function leading(line) {
 function outsideItems(body) {
   const loose = [];
   let inItem = false;
+  let indent = 0; // the column the current item's text starts at
   let blank = false;
-  for (const line of visibleLines(body, { breaks: true })) {
+  for (const line of visibleLines(body, { breaks: true }).map(expandLead)) {
+    const m = ITEM_RE.exec(line);
     if (line === HTML_BLOCK) {
       inItem = false;
       blank = false;
-    } else if (ITEM_RE.test(line)) {
+    } else if (m) {
       inItem = true;
+      indent = m[1] ? line.length - m[1].length : line.length + 1;
       blank = false;
     } else if (!line.trim()) blank = true;
-    else if (/^ {0,1}>/.test(line) || (!inItem && /^ {0,3}>/.test(line))) {
+    else if (/^ {0,3}>/.test(line) && (!inItem || leading(line) < indent)) {
       inItem = false;
       blank = false;
       loose.push(line.trim());
@@ -265,7 +268,8 @@ const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})(.*)$/;
  * unclosed is the line of a comment that never closes, which hides everything after it, and
  * ambiguous { line, why } a comment whose reach a reader may see differently: one that starts
  * inside a code span running over several lines ('span'), or one that runs over several lines
- * without starting its line at column 0 ('multiline').
+ * without starting its line at column 0 ('multiline'), or one at column 0 with text after its
+ * --> on the line that closes it ('trailing').
  */
 export function stripComments(text) {
   const raw = String(text ?? '');
@@ -352,7 +356,9 @@ export function stripComments(text) {
     if (comment === i + 1 && !commentBlock) ambiguous ??= { line: i + 1, why: 'multiline' };
     if (blockFrom != null) {
       // a reader treats every line of the block, to the end of the line that closes it, as
-      // hidden HTML that ends the list item or paragraph above it
+      // hidden HTML that ends the list item or paragraph above it. Text after the --> on that
+      // line still shows, outside any list: the check can't read it as markdown, so it refuses.
+      if (comment == null && kept.trim()) ambiguous ??= { line: i + 1, why: 'trailing' };
       out.push(HTML_BLOCK);
       if (comment == null) blockFrom = null;
       continue;
@@ -512,6 +518,7 @@ export function checkConceptReady(text, { file = CONCEPT_FILE } = {}) {
     const { line, why } = parsed.ambiguousComment;
     const what = {
       span: 'starts where a `code span` may still be open from an earlier line',
+      trailing: 'starts its line and has text after its -->, which a reader sees as raw text outside any list',
       multiline: 'runs over several lines without starting its line at column 0, so a reader may end it sooner',
     }[why];
     problems.push(`line ${line}: an HTML comment ${what}, so it's unclear what a reader sees: close the comment on the line it opens, or start it at column 0, and keep code spans on one line`);

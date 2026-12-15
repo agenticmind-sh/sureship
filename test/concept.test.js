@@ -571,6 +571,15 @@ test('ready refuses markdown that hides text from the check', () => {
   assert.match(qs('- Why?\n<!-- note\nmore -->\n  Answer: me.'), /an open question: "Why\?"/);
   assert.match(qs('- Why?\n<!-- note -->\n  Answer: me.'), /an open question: "Why\?"/);
   assert.match(inv('- I1: A.\n<!-- note -->\n  Gate: x'), /Invariants: I1 has no gate/);
+  // text after a column-0 comment's --> is refused
+  assert.match(qs('<!-- note --> - Should we refund twice?'), /has text after its -->/);
+  assert.match(qs('- Who?\n  Answer: me.\n<!-- a\nb --> Why not refund?'), /has text after its -->/);
+  assert.match(inv('- I1: A.\n  Gate: t\n<!-- n --> - I2: B.'), /has text after its -->/);
+  // a quote indented less than the item's text is outside the item
+  assert.match(qs('1. Who?\n   Answer: me.\n  > Why not refund?'), /"> Why not refund\?" is not a list item/);
+  assert.match(qs('-   Who?\n    Answer: me.\n  > Why not refund?'), /"> Why not refund\?" is not a list item/);
+  // a comment in the front matter is fine
+  assert.deepEqual(problems(readyConcept({ status: 'ready' }).replace('status: ready\n', 'status: ready\n<!-- note -->\n')), []);
   // a quote inside an item is fine, a quoted list item is not
   assert.deepEqual(qs('- Who?\n  > note\n\n  Answer: x'), '');
   assert.match(qs('- Who?\n  Answer: me.\n    > - Why?'), /"Why\?" is a list item nested/);
