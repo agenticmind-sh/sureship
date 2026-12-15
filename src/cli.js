@@ -10,6 +10,8 @@ import { runMerge, Refused } from './commands/merge.js';
 import { runGatesCommand } from './commands/gates.js';
 import { prepareReview, submitReview } from './commands/review.js';
 import { runKeysNew, runKeysShow } from './commands/keys.js';
+import { statusRows, renderStatus } from './commands/status.js';
+import { runWorkNew, runWorkLink } from './commands/work.js';
 
 const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 
@@ -32,6 +34,12 @@ Usage:
       Work out the ${'sureship/verdict'} result. --post publishes it as a commit status.
   sureship merge <pr> [--dry-run] [--wait-checks <minutes>]
       Merge only if every rule holds on the reviewed commit. Refuses otherwise.
+  sureship work new <name> [--title <text>] [--pr <n>] [--owner <name>] [--path review-only]
+      Start a work item in .sureship/work/<name>/, committed with the code.
+  sureship work link <name> <pr>
+      Tie a work item to its pull request.
+  sureship status [--offline] [--json]
+      Every work item, its stage and what it waits on, checked against GitHub when it can.
 
 GitHub access uses GITHUB_TOKEN, GH_TOKEN or \`gh auth token\`, through the REST API.
 Verdicts are signed with SURESHIP_SIGNING_KEY, SURESHIP_SIGNING_KEY_FILE or
@@ -47,7 +55,7 @@ function github(root) {
 }
 
 async function main(argv) {
-  const args = parseArgs(argv, { boolean: ['dryRun', 'force', 'post', 'help', 'version'] });
+  const args = parseArgs(argv, { boolean: ['dryRun', 'force', 'post', 'help', 'version', 'offline', 'json'] });
   const [cmd, ...rest] = args._;
   if (args.version) return console.log(VERSION);
   if (!cmd || args.help || cmd === 'help') return console.log(HELP);
@@ -124,6 +132,35 @@ async function main(argv) {
         return 0;
       }
       throw new Error('use `sureship review prepare <pr>` or `sureship review submit <pr> --verdict <file>`');
+    }
+    case 'work': {
+      const [sub, slug, n] = rest;
+      const str = (v) => (typeof v === 'string' ? v : undefined);
+      if (sub === 'new') {
+        runWorkNew(root, loadConfig(root), { slug, title: str(args.title), path: str(args.path), owner: str(args.owner), pr: args.pr ? prNumber(args.pr) : null });
+        return 0;
+      }
+      if (sub === 'link') {
+        runWorkLink(root, { slug, pr: prNumber(n ?? args.pr) });
+        return 0;
+      }
+      throw new Error('use `sureship work new <name>` or `sureship work link <name> <pr>`');
+    }
+    case 'status': {
+      const config = loadConfig(root);
+      let gh = null;
+      let reason = args.offline ? 'asked for --offline' : null;
+      if (!args.offline) {
+        try {
+          gh = github(root);
+        } catch (e) {
+          reason = e.message;
+        }
+      }
+      const rows = await statusRows({ root, config, gh });
+      if (args.json) console.log(JSON.stringify({ checkedGitHub: Boolean(gh), items: rows }, null, 2));
+      else console.log(renderStatus(rows, { checkedGitHub: Boolean(gh), reason }));
+      return 0;
     }
     default:
       console.error(`unknown command "${cmd}"\n`);

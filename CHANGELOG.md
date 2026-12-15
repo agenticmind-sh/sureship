@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+- **Work items and stages.** Each piece of work can have a folder, `.sureship/work/<name>/`,
+  committed with the code, with a `work.json` record (title, path, owner, pull request).
+  `sureship work new <name>` makes one and `sureship work link <name> <pr>` ties it to its pull
+  request. Progress stays in the local cache, `.sureship/state/<name>.json`.
+- **The full chain in the engine.** The state machine now knows every stage (idea, spec,
+  build, review, merge, qa) and refuses any stage whose earlier stages aren't done and still
+  holding. idea, spec and qa are tied to the exact file that passed their check, build to the
+  pull request, and review and merge to the commit, as before. The full and review-plus-QA
+  paths still wait for their commands.
+- **`sureship status`** (and `/sureship:status`) lists every work item, its stage and what it
+  waits on. It updates the cache from GitHub first, or says when it couldn't.
+- `review prepare` and `review submit` use the work item that holds the pull request, read at
+  the pull request's head commit, and refuse when its earlier stages aren't done. The head
+  commit now has to be in the local clone (`git fetch origin pull/<n>/head`).
+- A file stage that passes leaves a committed receipt in `work.json`, so the pass survives a
+  fresh clone or a deleted cache.
+
 ## 0.1.0 (unreleased)
 
 First release: review and merge on pull requests you already write.

@@ -10,7 +10,8 @@ import { requiredGatesFor } from '../evidence.js';
 import { assertVerdict, renderComment } from '../verdict.js';
 import { skipReason } from '../gate.js';
 import { evidencePath } from './gates.js';
-import { newItem, loadItem, saveItem, moveToCommit, markDone, markFailed, short } from '../state.js';
+import { saveItem, moveToCommit, markDone, markFailed, assertCanStart, syncBuild, short } from '../state.js';
+import { itemForPr } from '../work.js';
 import { loadSigningKey, signVerdict } from '../signing.js';
 
 /** The reviewer's signing key, checked against the settings so a verdict is never posted that the check would ignore. */
@@ -33,6 +34,11 @@ export function reviewerKey(config, env = process.env) {
 
 export async function prepareReview({ root, config, gh, number, log = console.log }) {
   const pr = await gh.getPR(number);
+  // on the full path, review waits for idea, spec and build, read at the pull request's head
+  const { item, work, ctx } = itemForPr(root, number, config.path, pr.headSha);
+  moveToCommit(item, pr.headSha);
+  syncBuild(item, ctx);
+  assertCanStart(item, 'review', ctx);
   const files = await gh.listFiles(number);
   const rulesFile = join(root, config.rules);
   const context = {
@@ -56,10 +62,8 @@ export async function prepareReview({ root, config, gh, number, log = console.lo
   mkdirSync(dir, { recursive: true });
   const file = join(dir, `pr-${number}.context.json`);
   writeFileSync(file, JSON.stringify(context, null, 2) + '\n');
-  let item = loadItem(root, `pr-${number}`) || newItem(`pr-${number}`, config.path, pr.headSha);
-  moveToCommit(item, pr.headSha);
   saveItem(root, item);
-  log(`sureship review: context for #${number} at ${short(pr.headSha)} written to ${file}`);
+  log(`sureship review: context for #${number}${work ? ` (work item ${work.slug})` : ''} at ${short(pr.headSha)} written to ${file}`);
   return { context, file };
 }
 
@@ -85,16 +89,18 @@ export async function submitReview({ root, config, gh, number, verdictFile, sign
   }
   assertVerdict(verdict);
 
-  let item = loadItem(root, `pr-${number}`) || newItem(`pr-${number}`, config.path, pr.headSha);
+  const { item, ctx } = itemForPr(root, number, config.path, pr.headSha);
   moveToCommit(item, pr.headSha);
-  const round = verdict.round || 1 + item.history.filter((h) => h.step === 'review').length;
+  syncBuild(item, ctx);
+  assertCanStart(item, 'review', ctx);
+  const round = verdict.round || 1 + item.history.filter((h) => h.step === 'review' && (h.status === 'done' || h.status === 'failed')).length;
   verdict.round = round;
   verdict = signVerdict(verdict, gh.repo, key);
 
   const body = renderComment(verdict, { skip: pr.labels.includes(config.skip.label) ? skipReason(pr.body) : null });
   const comment = await gh.createComment(number, body);
-  if (verdict.decision === 'ship') markDone(item, 'review', { comment: comment?.html_url });
-  else markFailed(item, 'review', { comment: comment?.html_url });
+  if (verdict.decision === 'ship') markDone(item, 'review', { comment: comment?.html_url }, ctx);
+  else markFailed(item, 'review', { comment: comment?.html_url }, ctx);
   saveItem(root, item);
   log(`sureship review: posted the ${verdict.decision === 'ship' ? 'clean' : 'changes-needed'} review for ${short(pr.headSha)}, signed with key ${key.keyId}: ${comment?.html_url || ''}`);
   return { verdict, comment };

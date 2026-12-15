@@ -1,5 +1,7 @@
 export * from './config.js';
 export * from './state.js';
+export * from './work.js';
+export * from './tree.js';
 export * from './evidence.js';
 export * from './verdict.js';
 export * from './gate.js';
@@ -8,3 +10,4 @@ export { GitHub, normalizePR, gatherFacts, resolveRepo, resolveToken } from './g
 export { runCheck } from './commands/check.js';
 export { runMerge, Refused, readChecks } from './commands/merge.js';
 export { runInit, planInit, workflowYaml } from './commands/init.js';
+export { statusRows, renderStatus } from './commands/status.js';

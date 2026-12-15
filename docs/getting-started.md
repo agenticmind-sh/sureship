@@ -69,6 +69,19 @@ green when the verdict is clean and every required gate passed.
 `merge` checks everything again from GitHub and merges pinned to the reviewed commit. If
 anything changed since the review, it refuses and says why.
 
+## 6. See where everything stands
+
+```
+/sureship:status
+```
+
+`status` lists every piece of work, the stage it's at and what it waits on, such as "a signed
+review of 1a2b3c4" or "`sureship merge 42`". It checks each pull request on GitHub first, so you
+pick up where you left off after a break. To track a piece of work by name before it has a
+pull request, start it with `npx sureship work new date-format --title "Show dates in local
+time"`, commit `.sureship/work/date-format/`, and link it once the pull request exists with
+`npx sureship work link date-format 42`.
+
 ## Skipping one pull request
 
 Sometimes a person needs to merge without a review, such as a hotfix during an outage. Add the
