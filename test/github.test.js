@@ -115,3 +115,20 @@ test('listOpenPulls reads every open pull request, drafts included', async () =>
   const prs = await new GitHub({ repo: 'o/r', fetch: f }).listOpenPulls();
   assert.deepEqual(prs.map((p) => [p.number, p.draft, p.headSha, p.author]), [[3, true, 'abc', 'ana']]);
 });
+
+test('permission reads the base permission, so a custom role built on write counts; mergeBase reads the compare', async () => {
+  const f = fakeFetch([
+    [/\/collaborators\/ana\/permission$/, { json: { permission: 'write', role_name: 'release-captain' } }],
+    [/\/collaborators\/bob\/permission$/, { json: { permission: 'read', role_name: 'triage' } }],
+    [/\/compare\/main\.\.\.abc$/, { json: { merge_base_commit: { sha: 'f'.repeat(40) } } }],
+  ]);
+  const gh = new GitHub({ repo: 'o/r', fetch: f });
+  assert.equal(await gh.permission('ana'), 'write');
+  assert.equal(await gh.permission('bob'), 'read');
+  assert.equal(await gh.permission('nobody'), 'none');
+  assert.equal(await gh.mergeBase('main', 'abc'), 'f'.repeat(40));
+  assert.equal(await gh.mergeBase('main', 'zzz'), null);
+  const { withWriters } = await import('../src/github.js');
+  const marked = await withWriters(gh, [{ login: 'ana', state: 'APPROVED' }, { login: 'bob', state: 'APPROVED' }, { login: 'cy', state: 'COMMENTED' }]);
+  assert.deepEqual(marked.map((r) => r.writer), [true, false, undefined]);
+});

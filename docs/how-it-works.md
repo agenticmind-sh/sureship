@@ -30,7 +30,7 @@ The workflow that `init` adds runs on pull request events, comments and reviews.
 3. checks that the verdict is for the current head commit, says `ship`, ran the security pass,
    and that every required gate for the changed paths passed on that commit;
 4. checks that a person who can write to the repo (not the author, not a bot) approved the latest
-   commit when sensitive paths, or the plan of a spec'd pull request, changed;
+   commit when sensitive paths changed, or a plan the base branch already has (see below);
 5. publishes `success` or `failure` with a short reason, and a summary on the run page.
 
 A new push changes the head commit, so the old verdict stops counting and the status turns red
@@ -341,24 +341,26 @@ drift check.
 ### Review against the spec, and the drift check
 
 A pull request is **spec'd** when it is a work item's build pull request and the item is on
-a path with a spec stage at the base branch or at the head. It is the item's build pull request
-when the item's `work.json` at the head links it, or when its branch is `sureship/<name>` in
-this repository (a fork's branch name says nothing) and the head has the item's build record.
-A pull request that isn't spec'd is checked as before. For a spec'd pull request:
+a path with a spec stage at the base branch or at the head. It is the build pull request when
+it comes from this repository (never a fork) and either the item's `work.json` at the head
+links it, or its branch is `sureship/<name>` and the head has the item's build record. A pull
+request that isn't spec'd is checked as before. For a spec'd pull request:
 
-- `sureship review prepare` adds `spec` (the file, its tasks' paths and its verification rows)
-  and `drift` to the context, so the reviewer reads the instructions.
+- `sureship review prepare` adds `spec` (the file, its tasks' paths, the test files its gates
+  name and its verification rows) and `drift` to the context, so the reviewer reads the
+  instructions.
 - The verdict has a `verification` section with one result per row of the spec's
   Verification table: `{"id": "V1", "result": "pass" | "fail", "note": "what was found"}`.
   A failed row needs a note, a row may be answered once, and a verdict with a failed row
   can't be `ship`. The comment shows them as a table.
 - `sureship drift <pr>` compares the pull request with the spec. A changed file that no
-  task's `Path:` line names (the file itself, or a folder it is in) is a finding, and so is a
-  named path (a file, a folder or a submodule) that the pull request's head doesn't have and
-  the pull request doesn't change. The work item's own records (its `.md` and `.json` files)
-  are never drift; any other file in its folder is. A named file that the pull request deletes
-  is the change itself, not drift. Until a program builds one phase per pull request (M14),
-  every phase's paths and rows count.
+  task's `Path:` line names (the file itself, or a folder it is in), and that no task's
+  `Gate:` line names as a file (the tests a gate runs), is a finding. So is a named path (a
+  file, a folder or a submodule) that the pull request's head doesn't have and the pull
+  request doesn't change. The work item's own records (its `.md` and `.json` files) are never
+  drift; any other file in its folder is. A named file that the pull request deletes is the
+  change itself, not drift. Until a program builds one phase per pull request (M14), every
+  phase's paths and rows count.
 - `review submit` refuses a verdict that misses a row or answers one the spec doesn't have,
   and a `ship` verdict when the spec can't be read or checked. It adds the drift findings that
   the verdict doesn't already carry, and keeps each at least major, so a verdict with drift
@@ -366,25 +368,34 @@ A pull request that isn't spec'd is checked as before. For a spec'd pull request
 - The `sureship/verdict` check, `sureship merge` and the deploy check fail a spec'd pull
   request with a missing or failed row, any drift finding, or a spec they can't read, whatever
   the verdict says. Moving the item to another path, or deleting its `work.json`, in its own
-  pull request is refused, and so is a pull request that carries two spec'd items. So is a
-  file list from GitHub shorter than the pull request's count of changed files, since drift
-  could hide past it.
+  pull request is refused, and so is a pull request that carries two spec'd items.
 
-**A change to the plan goes through a teammate.** The pull request's head is compared with
-where its branch left the base branch. When it changes the plan (`spec.md`, `program.md`, a
-phase, `concept.md` or `confirmation.json`), the rows and paths are the head's, and the check
-needs an approving review on the head commit from a person who can write to the repo, not the
-author and not a bot, as for a sensitive path. Dropping or rewording a row is such a change.
-So is any change to the folder of a spec'd work item in a pull request that isn't its build's.
-So a drift finding is fixed by taking the change out, or by adding the path to its task,
-passing `sureship spec check` again and having a teammate approve the new plan. When the plan
-changed on the base branch after the branch left it, the check refuses until the base branch
-is brought into the branch, so the review reads the current plan.
+**A change of course goes through a teammate.** The pull request's head is compared with where
+its branch left the base branch. A change to a plan file the base already has (`spec.md`,
+`program.md`, a phase, `concept.md` or `confirmation.json`) needs an approving review on the
+head commit from someone who can write to the repo (admin, maintain or write; a custom role
+counts by the permission it is built on), not the author and not a bot, as for a sensitive
+path. The rows and paths are then the head's: dropping or rewording a row is such a change.
+So is a change to a file the base already has in a spec'd item's folder, from a pull request
+that isn't its build's. A plan file the base doesn't have yet is the plan's first version and
+asks nobody, so a pull request can land a new concept or spec with a review alone. So a drift
+finding is fixed by taking the change out, or by adding the path to its task, passing
+`sureship spec check` again and having a teammate approve the new plan. When the plan changed
+on the base branch after the branch left it, the check refuses until the base branch is
+brought into the branch, so the review reads the current plan. A repo worked by one person
+turns the teammate rule off with `review.planSignoff: false`.
 
-Being spec'd follows the build: a pull request that isn't the build's own (another branch, no
-link) is reviewed as a plain pull request, though any change it makes to a spec'd item's
-folder still needs a teammate. When GitHub lists only part of the head's files, the check says
-so in a note and doesn't look for named paths that are gone.
+Being spec'd follows the build: a pull request that isn't the build's own (another branch, a
+fork, no link) is reviewed as a plain pull request, though a change it makes to a spec'd
+item's existing records still needs a teammate. Any pull request fails when GitHub lists fewer
+changed files than it has (GitHub lists at most 3000), since a sensitive path or a plan change
+could hide past the list. When GitHub lists only part of the head's files, the check says so
+in a note and doesn't look for named paths that are gone.
+
+Known limits: the check doesn't read `contradictions.json`; `build open` refuses an open
+report, and the reviewer sees the file in the diff. The deploy check judges a merge by the
+rules and the write permissions of today, so a build pull request merged before 0.3 has no
+verification rows and doesn't pass it.
 
 ## Lessons
 

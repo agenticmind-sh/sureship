@@ -7,12 +7,12 @@ import { driftOfPull } from '../drift.js';
 export async function runDrift(gh, number) {
   const pr = await gh.getPR(number);
   const files = await gh.listFiles(number);
-  const { spec, findings, problems, signoff, notes } = await driftOfPull(gh, pr, files);
+  const { spec, findings, problems, signoff, notes } = await driftOfPull(gh, pr, files, { findBase: true, tip: pr.baseRef });
   return {
     schema: 'sureship/drift@1',
     pr: number,
     headSha: pr.headSha,
-    spec: spec && { slug: spec.slug, file: spec.file, rows: spec.rows, paths: spec.paths },
+    spec: spec && { slug: spec.slug, file: spec.file, rows: spec.rows, paths: spec.paths, gateFiles: spec.gateFiles || [] },
     findings,
     problems,
     signoff,

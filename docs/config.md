@@ -43,6 +43,7 @@ turn the check off for itself.
 | `risk.humanSignoff` | see above | Paths that need an approving review on the head commit from a person who can write to the repo (not the author, not a bot) |
 | `review.maxRounds` | `3` | After this many rounds of changes, a person should look |
 | `review.requireSecurityPass` | `true` | A verdict with a skipped security pass blocks the merge |
+| `review.planSignoff` | `true` | A change to a plan the base branch already has (a spec, its phases or the concept) needs an approving review from someone who can write to the repo. Turn it off when you work alone |
 
 ## Gates
 

@@ -16,6 +16,8 @@ import { readSections, CONCEPT_FILE, CONFIRMATION_FILE } from './concept.js';
 
 const ITEM_FILE = /^\.sureship\/work\/([a-z0-9][a-z0-9-]{0,62})\//;
 const BRANCH = /^sureship\/([a-z0-9][a-z0-9-]{0,62})$/;
+/** At most this many changed files of another item's folder are looked up on the base. */
+const MAX_TOUCHED = 50;
 /** At most this many phases of a program are read. */
 const MAX_PHASES = 50;
 
@@ -25,6 +27,23 @@ function parseJson(text) {
   } catch {
     return null;
   }
+}
+
+/**
+ * The files a task's `Gate:` line names, such as `test/orders.test.js` in
+ * "node --test test/orders.test.js (I1)": the build may change the tests its gates run.
+ */
+export function gateFiles(gate) {
+  const out = [];
+  for (const raw of String(gate ?? '').split(/[\s`'"(),;]+/)) {
+    const t = raw.replace(/[.:]+$/, '');
+    if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]*(\/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$/.test(t)) continue;
+    if (!t.includes('/') && !/\.[A-Za-z0-9]{1,6}$/.test(t)) continue; // a word, not a file
+    if (t.split('/').some((x) => x === '..' || x === '.git' || x === '.sureship')) continue;
+    if (!/\.[A-Za-z0-9]{1,6}$/.test(t.split('/').pop())) continue; // a file, never a folder
+    out.push(t);
+  }
+  return out;
 }
 
 /** Whether a work item is on a path with a spec stage. */
@@ -41,21 +60,24 @@ async function readSpec(read, slug) {
     const s = readSections(text, SPEC_SECTION_NAMES).sections;
     const tasks = s.Tasks != null ? tasksOf(s.Tasks) : { tasks: [], problems: [`${rel} has no Tasks section`] };
     const table = s.Verification != null ? verificationOf(s.Verification) : { rows: [], problems: [`${rel} has no Verification section`] };
-    for (const t of tasks.tasks) out.paths.push(...t.paths);
+    for (const t of tasks.tasks) {
+      out.paths.push(...t.paths);
+      out.gateFiles.push(...gateFiles(t.gate));
+    }
     out.rows.push(...table.rows.map((r) => ({ id: r.id, cells: r.cells })));
     for (const p of [...tasks.problems, ...table.problems]) out.problems.push(`${rel}: ${p}`);
   };
   const specRel = `${folder}/${SPEC_FILE}`;
   const spec = await read(specRel);
   if (spec != null) {
-    const out = { file: specRel, paths: [], rows: [], problems: [], texts: {} };
+    const out = { file: specRel, paths: [], gateFiles: [], rows: [], problems: [], texts: {} };
     take(specRel, spec, out);
     return out;
   }
   const programRel = `${folder}/${PROGRAM_FILE}`;
   const program = await read(programRel);
   if (program == null) return null;
-  const out = { file: programRel, paths: [], rows: [], problems: [], texts: { [programRel]: program } };
+  const out = { file: programRel, paths: [], gateFiles: [], rows: [], problems: [], texts: { [programRel]: program } };
   const listed = phasesOf(readSections(program, PROGRAM_SECTION_NAMES).sections.Phases ?? '');
   for (const p of listed.problems) out.problems.push(`${programRel}: ${p}`);
   const phases = listed.phases;
@@ -107,7 +129,6 @@ const listOf = (files) => `${files.slice(0, 3).join(', ')}${files.length > 3 ? `
  * that changed there since the branch left it is noticed.
  */
 export async function readPull(gh, pr, files, opts = {}) {
-  const baseRef = opts.base || pr.baseRef;
   const slugs = new Set();
   for (const f of files) {
     const m = ITEM_FILE.exec(f);
@@ -116,6 +137,9 @@ export async function readPull(gh, pr, files, opts = {}) {
   const sameRepo = !pr.headRepo || pr.headRepo === gh.repo;
   const fromBranch = sameRepo ? BRANCH.exec(pr.headRef || '')?.[1] ?? null : null;
   if (fromBranch) slugs.add(fromBranch);
+  if (!slugs.size) return { spec: null, signoff: [] };
+  // where the branch left the base branch, looked up only for a pull request that touches a work item
+  const baseRef = opts.base || (opts.findBase && (await gh.mergeBase?.(pr.baseRef, pr.headSha))) || pr.baseRef;
   const head = (rel) => gh.getFile(rel, pr.headSha);
   const base = (rel) => gh.getFile(rel, baseRef);
   const found = [];
@@ -125,46 +149,49 @@ export async function readPull(gh, pr, files, opts = {}) {
     const rel = `${folder}/${WORK_FILE}`;
     const atHead = parseJson(await head(rel));
     const atBase = parseJson(await base(rel));
-    const linked = Boolean(atHead && atHead.pr === pr.number);
+    // a build's pull request comes from this repository, never a fork
+    const linked = sameRepo && Boolean(atHead && atHead.pr === pr.number);
     // its build branch: the head has the build record, or has dropped the work item the base has
     const building = slug === fromBranch && (atHead?.build?.kind === 'build' || (!atHead && specced(atBase)));
-    const mine = linked || building;
-    if (mine && (specced(atBase) || specced(atHead))) found.push({ slug, atHead, atBase });
-    else if ((specced(atBase) || specced(atHead)) && files.some((f) => f.startsWith(`${folder}/`))) {
-      signoff.push(`the pull request changes ${folder}, the plan of a work item built from a spec, outside its build's pull request`);
+    if ((linked || building) && (specced(atBase) || specced(atHead))) found.push({ slug, atHead, atBase });
+    else if (specced(atBase)) {
+      // outside its build, a change to what the base already has for a spec'd item is a change of course
+      const touched = files.filter((f) => f.startsWith(`${folder}/`)).sort();
+      let existing = touched.length > MAX_TOUCHED;
+      for (const f of touched.slice(0, MAX_TOUCHED)) if (!existing && (await base(f)) != null) existing = true;
+      if (existing) signoff.push(`the pull request changes ${folder}, the record of a work item built from a spec, outside its build's pull request`);
     }
   }
   if (!found.length) return { spec: null, signoff };
   if (found.length > 1) {
-    return { spec: { slug: found.map((f) => f.slug).join(', '), file: null, rows: [], paths: [], problems: [`this pull request carries more than one spec'd work item (${found.map((f) => f.slug).join(', ')}): one pull request builds one spec`] }, signoff };
+    return { spec: { slug: found.map((f) => f.slug).join(', '), file: null, rows: [], paths: [], gateFiles: [], problems: [`this pull request carries more than one spec'd work item (${found.map((f) => f.slug).join(', ')}): one pull request builds one spec`] }, signoff };
   }
   const { slug, atHead, atBase } = found[0];
-  const rel = `${WORK_DIR}/${slug}/${WORK_FILE}`;
+  const folder = `${WORK_DIR}/${slug}`;
+  const rel = `${folder}/${WORK_FILE}`;
   const problems = [];
   if (atBase && !atHead) problems.push(`the pull request deletes ${rel}, so "${slug}" has no work item at its head`);
   if (atBase && atHead && atBase.path !== atHead.path) problems.push(`the pull request moves "${slug}" from the ${atBase.path} path to the ${atHead.path} path: a pull request can't change its own path`);
   const now = await readSpec(head, slug);
   const before = atBase ? await readSpec(base, slug) : null;
-  // a change to the plan goes through a person
-  const changed = differ(await planTexts(head, slug, now), atBase ? await planTexts(base, slug, before) : {});
+  const headPlan = await planTexts(head, slug, now);
+  const basePlan = atBase ? await planTexts(base, slug, before) : {};
+  // a change to a plan the base already has goes through a teammate; a new file is the plan's first version
+  const changed = Object.keys(basePlan).filter((f) => headPlan[f] !== basePlan[f]).sort();
   if (changed.length) signoff.push(`the pull request changes the plan it is built from (${listOf(changed)})`);
   // the plan moved on the base branch after this branch left it: the review would read an old one
   if (opts.tip && opts.tip !== baseRef && atBase) {
     const tip = (r) => gh.getFile(r, opts.tip);
-    const moved = differ(await planTexts(tip, slug, await readSpec(tip, slug)), await planTexts(base, slug, before));
+    const moved = differ(await planTexts(tip, slug, await readSpec(tip, slug)), basePlan);
     if (moved.length) problems.push(`the plan changed on ${opts.tip} after this branch left it (${listOf(moved)}): bring ${opts.tip} into the branch, so the review reads the current plan`);
   }
   if (!now) {
-    return { spec: { slug, file: before?.file ?? null, rows: before?.rows ?? [], paths: before?.paths ?? [], problems: [...problems, `"${slug}" is on a path with a spec, but its pull request has no ${SPEC_FILE} or ${PROGRAM_FILE}`] }, signoff };
+    return { spec: { slug, file: before?.file ?? null, rows: before?.rows ?? [], paths: before?.paths ?? [], gateFiles: before?.gateFiles ?? [], problems: [...problems, `"${slug}" is on a path with a spec, but its pull request has no ${SPEC_FILE} or ${PROGRAM_FILE}`] }, signoff };
   }
-  // the head's spec is the one checked: a change to it, rows included, needs a person (above)
+  // the head's spec is the one checked: a change to it, rows included, needs a teammate (above)
   problems.push(...now.problems);
   if (!now.rows.length) problems.push(`${now.file} has no verification rows at the pull request's head`);
-  const listed = files.listed ?? files.length;
-  if (typeof pr.changedFiles === 'number' && pr.changedFiles > listed) {
-    problems.push(`GitHub listed only ${listed} of the ${pr.changedFiles} files this pull request changes, so the drift check can't see them all`);
-  }
-  return { spec: { slug, file: now.file, rows: now.rows, paths: now.paths, problems }, signoff };
+  return { spec: { slug, file: now.file, rows: now.rows, paths: now.paths, gateFiles: now.gateFiles, problems }, signoff };
 }
 
 /** The spec a pull request is built from: `readPull(...).spec`. */
@@ -191,6 +218,7 @@ export function driftFindings({ pr, spec, files, headPaths }) {
     // the work item's own records (markdown and JSON) are the plan, not the build
     if (file.startsWith(own) && /\.(md|json)$/.test(file)) continue;
     if (spec.paths.some((p) => covers(p, file))) continue;
+    if ((spec.gateFiles || []).includes(file)) continue; // a test a task's gate runs
     add({
       title: `${file} is changed, but the spec doesn't name it`,
       file,
@@ -252,6 +280,7 @@ export const driftSchema = {
         file: { type: ['string', 'null'] },
         rows: { type: 'array', items: { type: 'object', required: ['id', 'cells'], properties: { id: { type: 'string' }, cells: { type: 'array', items: { type: 'string' } } } } },
         paths: { type: 'array', items: { type: 'object', required: ['path'], properties: { path: { type: 'string' }, isNew: { type: 'boolean' }, dir: { type: 'boolean' } } } },
+        gateFiles: { type: 'array', items: { type: 'string' } },
       },
     },
     findings: { type: 'array', items: { type: 'object', required: ['id', 'severity', 'title', 'file', 'line'] } },

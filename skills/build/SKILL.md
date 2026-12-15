@@ -51,8 +51,9 @@ Run the CLI as the init skill describes (`node "$CLAUDE_PLUGIN_ROOT/src/cli.js"`
    and the build goes on. A spec changed in the build's pull request needs an approving review
    from a person on the head commit before it can merge.
 5. **Check before opening.** Every task's gate passes. Every row of the verification table can
-   be shown true; run the checks it names. Nothing outside the spec's paths changed (other
-   than tests the gates need). All changes are committed.
+   be shown true; run the checks it names. Nothing outside the spec's paths changed, other
+   than the test files a task's `Gate:` line names (anything else is a drift finding at
+   review). All changes are committed.
 6. **Open the pull request.** In the worktree: `sureship build open <name> --summary "<two or
    three sentences: what changed, in plain words>"`. It checks again, pushes the branch, opens
    the pull request with the verification table, links the work item and pushes that commit.

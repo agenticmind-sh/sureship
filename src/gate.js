@@ -111,17 +111,26 @@ export function evaluate(config, facts, opts = {}) {
     notes.push(...(drift.notes || []));
   }
 
-  const signedOff = reviews.some(
-    (r) => r.state === 'APPROVED' && r.commitId === head && r.userType !== 'Bot' && r.login !== pr.author && r.writer === true,
-  );
+  // GitHub lists at most 3000 changed files: past that, a sensitive path or a plan change could hide
+  const listed = files.listed ?? files.length;
+  if (typeof pr.changedFiles === 'number' && pr.changedFiles > listed) {
+    problems.push(`GitHub listed only ${listed} of the ${pr.changedFiles} files this pull request changes, so Sureship can't check them all: split it up`);
+  }
+
+  const approvals = reviews.filter((r) => r.state === 'APPROVED' && r.commitId === head && r.userType !== 'Bot' && r.login !== pr.author);
+  const signedOff = approvals.some((r) => r.writer === true);
+  const outsiders = approvals.filter((r) => r.writer !== true).map((r) => r.login);
+  const hint = outsiders.length ? ` (an approval from ${outsiders.slice(0, 3).join(', ')} doesn't count: only someone who can write to the repo signs off${approvals.some((r) => r.writerError) ? ', and their access couldn\'t be checked' : ''})` : '';
   const risky = filterFiles(files, config.risk.humanSignoff);
   if (risky.length && !signedOff) {
     const list = risky.slice(0, 3).join(', ') + (risky.length > 3 ? ` and ${risky.length - 3} more` : '');
-    problems.push(`changes to sensitive paths (${list}) need an approving review from a person on commit ${short(head)}`);
+    problems.push(`changes to sensitive paths (${list}) need an approving review from a person on commit ${short(head)}${hint}`);
   }
-  // a change to an approved plan goes through a person, like a sensitive path
-  for (const reason of drift?.signoff || []) {
-    if (!signedOff) problems.push(`${reason}: it needs an approving review from a person on commit ${short(head)}`);
+  // a change of course goes through a teammate, like a sensitive path (unless the repo turned it off)
+  if (config.review.planSignoff !== false) {
+    for (const reason of drift?.signoff || []) {
+      if (!signedOff) problems.push(`${reason}: it needs an approving review from a person on commit ${short(head)}${hint}`);
+    }
   }
 
   return result({});

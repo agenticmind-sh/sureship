@@ -118,7 +118,9 @@ export class GitHub {
   async permission(login) {
     const p = await this.request('GET', this.r(`/collaborators/${encodeURIComponent(login)}/permission`), undefined, { allow404: true });
     if (!p) return 'none';
-    return p.role_name || p.permission || 'none';
+    // `permission` is admin, write, read or none, also for a custom role (its base); role_name
+    // is the role's own name
+    return p.permission || p.role_name || 'none';
   }
 
   /** A file's text at a ref, or null when it doesn't exist. */
@@ -370,8 +372,9 @@ export async function withWriters(gh, reviews) {
       out.push(r);
       continue;
     }
-    if (!roles.has(r.login)) roles.set(r.login, await gh.permission(r.login).catch(() => 'none'));
-    out.push({ ...r, writer: WRITE_ROLES.has(roles.get(r.login)) });
+    if (!roles.has(r.login)) roles.set(r.login, await gh.permission(r.login).then((p) => ({ p }), (e) => ({ p: 'none', error: e.message })));
+    const { p, error } = roles.get(r.login);
+    out.push({ ...r, writer: WRITE_ROLES.has(p), ...(error ? { writerError: error } : {}) });
   }
   return out;
 }
@@ -386,8 +389,7 @@ export async function gatherFacts(gh, config, number, pr) {
   const { driftOfPull } = await import('./drift.js');
   let drift;
   try {
-    const base = (await gh.mergeBase?.(pr.baseRef, pr.headSha)) || pr.baseRef;
-    drift = await driftOfPull(gh, pr, files, { base, tip: pr.baseRef });
+    drift = await driftOfPull(gh, pr, files, { findBase: true, tip: pr.baseRef });
   } catch (e) {
     drift = { spec: null, findings: [], problems: [`couldn't read the spec this pull request is built from: ${e.message}`], signoff: [], notes: [] };
   }

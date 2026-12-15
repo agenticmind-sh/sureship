@@ -10,10 +10,10 @@ import { tmpdir } from 'node:os';
 import { runCheck } from '../src/commands/check.js';
 import { runDrift, renderDrift } from '../src/commands/drift.js';
 import { withDrift, prepareReview } from '../src/commands/review.js';
-import { driftFindings, specOfPull, driftSchema } from '../src/drift.js';
+import { driftFindings, specOfPull, driftSchema, gateFiles } from '../src/drift.js';
 import { renderComment, checkVerdict } from '../src/verdict.js';
 import { validate } from '../src/schema.js';
-import { FakeGitHub, pr, verdict, comment, signed, SHA, config as testConfig } from './helpers.js';
+import { FakeGitHub, pr, verdict, comment, signed, SHA, KEYS_SETTING, config as testConfig } from './helpers.js';
 import { specText, SLUG } from './work-fixture.js';
 
 const ANCHOR = 'c'.repeat(40);
@@ -228,7 +228,7 @@ test('a spec\'d work item stays spec\'d whatever the pull request says about it'
   delete gone.blobs[SHA][`${ITEM}/work.json`];
   delete gone.blobs[SHA][`${ITEM}/spec.md`];
   ({ result } = await runCheck(gone, 7));
-  assert.ok(result.problems.some((p) => /changes \.sureship\/work\/cancel-order, the plan of a work item built from a spec, outside its build's pull request: it needs an approving review/.test(p)), result.problems.join('\n'));
+  assert.ok(result.problems.some((p) => /changes \.sureship\/work\/cancel-order, the record of a work item built from a spec, outside its build's pull request: it needs an approving review/.test(p)), result.problems.join('\n'));
   gone.reviews = approved;
   gone.perms.ana = 'write';
   assert.equal((await runCheck(gone, 7)).result.state, 'success');
@@ -307,7 +307,7 @@ test('a fork\'s branch name, or a branch with no build, doesn\'t make a pull req
   forked.pr = pr({ headRef: `sureship/${SLUG}`, headRepo: 'someone/r' });
   const r = await runDrift(forked, 7);
   assert.equal(r.spec, null);
-  assert.deepEqual(r.signoff, [`the pull request changes ${ITEM}, the plan of a work item built from a spec, outside its build's pull request`]);
+  assert.deepEqual(r.signoff, [`the pull request changes ${ITEM}, the record of a work item built from a spec, outside its build's pull request`]);
   // a spec pull request on the build's branch name, before any build
   const early = specced({ files: [`${ITEM}/spec.md`] });
   early.blobs[SHA][`${ITEM}/work.json`] = work();
@@ -342,4 +342,72 @@ test('a submodule a task names is there when the head\'s tree has it', async () 
 test('review submit says what "verification" must be', () => {
   const spec = { slug: SLUG, file: `${ITEM}/spec.md`, rows: [{ id: 'V1', cells: [] }], paths: [] };
   assert.throws(() => withDrift(verdict({ verification: { V1: 'pass' } }), { spec, findings: [], problems: [] }), /"verification" is a list/);
+});
+
+test('a fork can\'t link itself to the build, and the first version of a plan needs no teammate', async () => {
+  // a fork links the item to its own pull request and edits the item's records
+  const fork = specced({ files: ['src/orders/cancel.js', `${ITEM}/work.json`], comments: passing() });
+  fork.pr = pr({ headRef: 'whatever', headRepo: 'mallory/r' });
+  fork.blobs[SHA][`${ITEM}/work.json`] = work({ pr: 7, owner: 'mallory' });
+  let { result } = await runCheck(fork, 7);
+  assert.ok(result.problems.some((p) => /changes \.sureship\/work\/cancel-order, the record of a work item built from a spec, outside its build's pull request/.test(p)), result.problems.join('\n'));
+  // a pull request that lands the first spec of an item on the base asks nobody
+  const first = specced({ files: [`${ITEM}/spec.md`], comments: [comment(renderComment(signed()))] });
+  first.pr = pr({ headRef: 'spec-cancel' });
+  delete first.blobs.main[`${ITEM}/spec.md`];
+  first.blobs[SHA][`${ITEM}/work.json`] = work();
+  ({ result } = await runCheck(first, 7));
+  assert.equal(result.state, 'success', result.problems.join('\n'));
+  // but rewriting the spec the base already has does
+  const again = specced({ files: [`${ITEM}/spec.md`], head: { [`${ITEM}/spec.md`]: 'rewritten' }, comments: [comment(renderComment(signed()))] });
+  again.pr = pr({ headRef: 'spec-cancel' });
+  again.blobs[SHA][`${ITEM}/work.json`] = work();
+  assert.equal((await runCheck(again, 7)).result.state, 'failure');
+});
+
+test('a repo can turn the plan sign-off off, and a short file list fails any pull request', async () => {
+  const wider = specText(ANCHOR).replace('Path: test/', 'Path: test/, src/orders/notice.js');
+  const gh = specced({ files: ['src/orders/cancel.js', 'src/orders/notice.js', `${ITEM}/spec.md`], head: { [`${ITEM}/spec.md`]: wider, 'src/orders/notice.js': 'x' }, comments: passing() });
+  gh.configText = JSON.stringify({ version: 1, baseBranches: ['main'], reviewers: { keys: KEYS_SETTING }, gates: [{ name: 'test', run: 'npm test' }], review: { planSignoff: false } });
+  const off = (await runCheck(gh, 7)).result;
+  assert.equal(off.state, 'success', off.problems.join('\n'));
+  // a plain pull request whose list GitHub cut short
+  const plain = new FakeGitHub({ pr: pr({ changedFiles: 3001 }) });
+  plain.files = Object.defineProperty(Array.from({ length: 3000 }, (_, i) => `-pad/${i}.txt`), 'listed', { value: 3000 });
+  const { result } = await runCheck(plain, 7);
+  assert.ok(result.problems.some((p) => /GitHub listed only 3000 of the 3001 files .*split it up/.test(p)), result.problems.join('\n'));
+});
+
+test('the build may change the test files its gates run', async () => {
+  const spec = specText(ANCHOR, { Tasks: '1. The cancel handler.\n   Path: src/orders/state.js, new src/orders/cancel.js\n   Gate: node --test test/orders.test.js (I1)\n2. The refund.\n   Path: src/orders/refund.js\n   Gate: `test/refunds.test.js` and npm run lint (I2)' });
+  const gh = specced({ files: ['src/orders/cancel.js', 'src/orders/state.js', 'src/orders/refund.js', 'test/orders.test.js', 'test/refunds.test.js', 'test/other.test.js'], head: { [`${ITEM}/spec.md`]: spec, 'src/orders/refund.js': 'x' }, base: { [`${ITEM}/spec.md`]: spec, 'src/orders/refund.js': 'x' } });
+  const r = await runDrift(gh, 7);
+  assert.deepEqual(r.spec.gateFiles, ['test/orders.test.js', 'test/refunds.test.js']);
+  assert.deepEqual(r.findings.map((f) => f.file), ['test/other.test.js']);
+  assert.deepEqual(gateFiles('npm test'), []);
+  assert.deepEqual(gateFiles('go test ./... and ../x.js, .git/hooks/a.sh'), []);
+});
+
+test('a plain pull request never looks up the merge base, so a GitHub error there can\'t fail it', async () => {
+  const gh = new FakeGitHub();
+  gh.mergeBase = async () => { throw new Error('GitHub 500'); };
+  assert.equal((await runCheck(gh, 7)).result.state, 'success');
+  assert.throws(() => withDrift(verdict({ verification: [null] }), { spec: { slug: SLUG, file: 'x', rows: [], paths: [] }, findings: [], problems: [] }), /each entry of "verification"/);
+});
+
+test('an approval from someone who can\'t write says why it doesn\'t count', async () => {
+  const gh = specced({ head: { [`${ITEM}/spec.md`]: specText(ANCHOR).replace('Path: test/', 'Path: test/, src/x.js') }, comments: passing() });
+  gh.reviews = approved;
+  gh.permission = async () => { throw new Error('403'); };
+  const { result } = await runCheck(gh, 7);
+  assert.ok(result.problems.some((p) => /an approval from ana doesn't count: only someone who can write to the repo signs off, and their access couldn't be checked/.test(p)), result.problems.join('\n'));
+});
+
+test('sureship merge refuses a spec\'d pull request with drift', async () => {
+  const { runMerge } = await import('../src/commands/merge.js');
+  const gh = specced({ files: ['src/orders/cancel.js', 'src/billing/charge.js'], comments: passing() });
+  gh.checks = [{ name: 'ci / test', kind: 'check', state: 'success' }, { name: 'sureship/verdict', kind: 'status', state: 'success' }];
+  const r = await runMerge(gh, 7, {}).catch((e) => ({ error: e.message }));
+  assert.equal(gh.merges.length, 0);
+  assert.match(JSON.stringify(r), /drift: src\/billing\/charge\.js is changed/);
 });
