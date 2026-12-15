@@ -174,8 +174,18 @@ test('keys through the CLI, and init picks up an existing key', () => {
 });
 
 test('the argument parser and PR numbers', () => {
-  assert.deepEqual(parseArgs(['ship', '12', '--dry-run', '--wait-checks', '5', '--mode=warn'], { boolean: ['dryRun'] }), { _: ['ship', '12'], dryRun: true, waitChecks: '5', mode: 'warn' });
+  assert.deepEqual(parseArgs(['merge', '12', '--dry-run', '--wait-checks', '5', '--mode=warn'], { boolean: ['dryRun'] }), { _: ['merge', '12'], dryRun: true, waitChecks: '5', mode: 'warn' });
   assert.equal(prNumber('#12'), 12);
   assert.equal(prNumber('https://github.com/o/r/pull/34/files'), 34);
   assert.throws(() => prNumber('abc'), /pull request number is required/);
+});
+
+test('the merge gate is the merge command, and ship is no longer a command', () => {
+  const root = mkdtempSync(join(tmpdir(), 'sureship-cmd-'));
+  const help = run(['--help'], root);
+  assert.match(help.stdout, /sureship merge <pr>/);
+  assert.doesNotMatch(help.stdout, /sureship ship/);
+  const old = run(['ship', '1'], root);
+  assert.notEqual(old.status, 0);
+  assert.match(old.stderr, /unknown command "ship"/);
 });

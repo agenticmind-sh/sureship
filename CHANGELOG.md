@@ -2,9 +2,9 @@
 
 ## 0.1.0 (unreleased)
 
-First release: review and ship on pull requests you already write.
+First release: review and merge on pull requests you already write.
 
-- **Engine** with its own tests: the stage state machine (review, then ship, on the same
+- **Engine** with its own tests: the stage state machine (review, then merge, on the same
   commit), schemas for the settings, the verdict and gate evidence, the gate runner (retry
   once, flaky runs recorded, secrets redacted) and the merge gate.
 - **`init`** detects Node (npm, pnpm, yarn, bun), Go, Rust, Python (uv, poetry, pip),
@@ -14,9 +14,9 @@ First release: review and ship on pull requests you already write.
 - **`check`** and the **GitHub Action** publish the `sureship/verdict` status. Settings are read
   from the base branch. Modes: enforce (default), warn, off. Skip one pull request with the
   `sureship:skip` label and a `Sureship-Skip-Reason:` line.
-- **`ship`** re-checks the verdict, gates, sign-off, pull request state and CI, then merges
+- **`merge`** re-checks the verdict, gates, sign-off, pull request state and CI, then merges
   pinned to the reviewed commit and confirms it.
-- **Claude Code plugin** with `init`, `review` and `ship` skills, the `sureship-reviewer`
+- **Claude Code plugin** with `init`, `review` and `merge` skills, the `sureship-reviewer`
   subagent and a generic core review checklist.
 - **Ready for the Claude plugin directory**: a square plugin icon (`.claude-plugin/icon.png`,
   drawn from the hull-check mark), a marketplace description, and the hosts the plugin reaches.

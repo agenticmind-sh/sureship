@@ -28,7 +28,7 @@ evidence says it is ready.
   and a required gate that didn't run blocks the merge.
 - **A review can't be faked.** Every verdict is signed with the reviewer's key, so pasting a
   clean verdict or editing a real one by hand doesn't pass the check.
-- **A merge gate in code, not in a prompt.** `ship` re-checks everything on GitHub and merges
+- **A merge gate in code, not in a prompt.** `merge` re-checks everything on GitHub and merges
   pinned to the reviewed commit, or refuses.
 
 ## How it works
@@ -45,7 +45,7 @@ your pull request
 sureship/verdict status: ✅ or ❌   (required in branch protection)
       │
       ▼
-/sureship:ship 42 ──► re-checks verdict, gates, approvals, CI, head commit ──► merge
+/sureship:merge 42 ──► re-checks verdict, gates, approvals, CI, head commit ──► merge
 ```
 
 A new push makes the old verdict out of date, and the check goes red until the new commits
@@ -77,7 +77,7 @@ machine and adds the public key to the settings. Commit the files, merge them, t
 
 ```
 /sureship:review 42
-/sureship:ship 42
+/sureship:merge 42
 ```
 
 The same steps work from a terminal with `npx sureship <command>`; run `npx sureship --help`.

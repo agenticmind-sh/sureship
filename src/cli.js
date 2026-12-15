@@ -6,7 +6,7 @@ import { GitHub, resolveRepo, resolveToken } from './github.js';
 import { repoRoot } from './git.js';
 import { runInit } from './commands/init.js';
 import { runCheck } from './commands/check.js';
-import { runShip, Refused } from './commands/ship.js';
+import { runMerge, Refused } from './commands/merge.js';
 import { runGatesCommand } from './commands/gates.js';
 import { prepareReview, submitReview } from './commands/review.js';
 import { runKeysNew, runKeysShow } from './commands/keys.js';
@@ -30,7 +30,7 @@ Usage:
       Print the public key of the signing key in use.
   sureship check <pr> [--post]
       Work out the ${'sureship/verdict'} result. --post publishes it as a commit status.
-  sureship ship <pr> [--dry-run] [--wait-checks <minutes>]
+  sureship merge <pr> [--dry-run] [--wait-checks <minutes>]
       Merge only if every rule holds on the reviewed commit. Refuses otherwise.
 
 GitHub access uses GITHUB_TOKEN, GH_TOKEN or \`gh auth token\`, through the REST API.
@@ -84,14 +84,14 @@ async function main(argv) {
       if (posted) console.log(`\nPosted ${result.state} to the pull request's head commit.`);
       return result.state === 'success' ? 0 : 1;
     }
-    case 'ship': {
+    case 'merge': {
       const gh = github(root);
       try {
-        await runShip(gh, prNumber(rest[0]), { dryRun: Boolean(args.dryRun), waitChecks: Number(args.waitChecks || 0) });
+        await runMerge(gh, prNumber(rest[0]), { dryRun: Boolean(args.dryRun), waitChecks: Number(args.waitChecks || 0) });
         return 0;
       } catch (e) {
         if (e instanceof Refused) {
-          console.error(`sureship ship: REFUSED: ${e.message}`);
+          console.error(`sureship merge: REFUSED: ${e.message}`);
           return 2;
         }
         throw e;

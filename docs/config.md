@@ -32,9 +32,9 @@ turn the check off for itself.
 |---|---|---|
 | `version` | required | Always `1` for now |
 | `mode` | `enforce` | `enforce` blocks merges, `warn` reports but stays green, `off` always passes |
-| `path` | `review-only` | Steps in order. 0.1 runs `review-only` (review, then ship) |
+| `path` | `review-only` | Steps in order. 0.1 runs `review-only` (review, then merge) |
 | `baseBranches` | `["main"]` | Pull requests into these branches are guarded. Others pass with a note |
-| `mergeMethod` | `squash` | `merge`, `squash` or `rebase`, used by `ship` |
+| `mergeMethod` | `squash` | `merge`, `squash` or `rebase`, used by `merge` |
 | `rules` | `.sureship/rules.md` | Your project's review rules |
 | `skip.allowed` | `true` | Whether the skip label may be used |
 | `skip.label` | `sureship:skip` | The label that skips the check, with a `Sureship-Skip-Reason:` line |

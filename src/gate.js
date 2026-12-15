@@ -1,5 +1,5 @@
 // The merge gate. One pure function decides whether a pull request may merge, from facts
-// read off GitHub. The GitHub check and the ship command both use it, so they can never
+// read off GitHub. The GitHub check and the merge command both use it, so they can never
 // disagree. Being pure makes every rule easy to test.
 
 import { requiredGatesFor, isPassing } from './evidence.js';
@@ -28,7 +28,7 @@ export function clip(text, max = 140) {
  *   rejected: how many verdict comments did not count,
  *   reviews: [{ login, state, commitId, userType }],
  * }
- * opts.strict: ignore mode and the skip label (used by ship, which never relaxes).
+ * opts.strict: ignore mode and the skip label (used by merge, which never relaxes).
  */
 export function evaluate(config, facts, opts = {}) {
   const { pr, files = [], verdict = null, ignored = [], rejected = ignored.length, reviews = [] } = facts;

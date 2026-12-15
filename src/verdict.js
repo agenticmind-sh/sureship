@@ -1,6 +1,6 @@
 // The verdict is the review's result for one exact commit. It is posted on the pull request
 // as a comment: a readable review on top, and the same verdict as JSON underneath so the
-// GitHub check and the ship command can verify it. Only verdicts signed with a reviewer key
+// GitHub check and the merge command can verify it. Only verdicts signed with a reviewer key
 // listed in the base branch's settings count, whoever posted the comment (see signing.js).
 
 import { validate, SchemaError } from './schema.js';

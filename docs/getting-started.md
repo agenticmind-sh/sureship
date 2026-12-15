@@ -60,13 +60,13 @@ your rules, and posts one review comment with a verdict for that exact commit, s
 reviewer key. The check turns
 green when the verdict is clean and every required gate passed.
 
-## 5. Ship it
+## 5. Merge it
 
 ```
-/sureship:ship 42
+/sureship:merge 42
 ```
 
-`ship` checks everything again from GitHub and merges pinned to the reviewed commit. If
+`merge` checks everything again from GitHub and merges pinned to the reviewed commit. If
 anything changed since the review, it refuses and says why.
 
 ## Skipping one pull request
@@ -78,5 +78,5 @@ Sometimes a person needs to merge without a review, such as a hotfix during an o
 Sureship-Skip-Reason: hotfix for the checkout outage, reviewed on a call with Sam
 ```
 
-The check passes and shows the reason. `ship` still refuses: a skipped pull request is merged
+The check passes and shows the reason. `merge` still refuses: a skipped pull request is merged
 by a person. A repo can turn skipping off with `"skip": { "allowed": false }`.
