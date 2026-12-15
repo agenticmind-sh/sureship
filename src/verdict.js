@@ -164,7 +164,7 @@ function renderAudit(a) {
   if (a.status !== 'ran') return [...out, `${a.status}${a.reason ? `: ${a.reason}` : ''}`];
   const list = a.findings || [];
   out.push(list.length ? `${list.length} finding${list.length === 1 ? '' : 's'}, ${list.filter(isOpen).length} open high or critical` : 'no findings');
-  if (a.complete === false) out.push('', "The audit didn't read every changed line.");
+  if (a.complete === false) out.push('', "The audit didn't read every changed line, or couldn't say it did.");
   if (list.length) {
     out.push('', '| Id | Severity | Second check | Where | Finding |', '|---|---|---|---|---|');
     for (const f of list) {
@@ -172,7 +172,7 @@ function renderAudit(a) {
       out.push(`| ${f.id} | ${f.severity} (${f.confidence} confidence) | ${cell(state)} | \`${cell(f.file)}:${f.line}\` | ${cell(f.title)} |`);
     }
   }
-  if (a.more) out.push('', `${a.more} more finding${a.more === 1 ? '' : 's'} didn't fit in this review.`);
+  if (a.more) out.push('', `${a.more} more finding${a.more === 1 ? '' : 's'} didn't fit in this review${a.moreOpen ? `, ${a.moreOpen} of them open high or critical` : ''}${a.moreMaybeOpen ? ', and some the skill left out may be open' : ''}.`);
   return out;
 }
 

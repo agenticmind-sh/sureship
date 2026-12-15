@@ -90,7 +90,8 @@ Run the CLI as the init skill describes (`node "$CLAUDE_PLUGIN_ROOT/src/cli.js"`
 7. **Report** to the user in a few lines: the decision, the blockers and majors by title, and
    what happens next. For an open security finding, say that the fix is in the code, or a
    teammate who can write to the repo accepts it in a review of this commit with a line
-   `Sureship-Accept <id>: <reason>`, with the finding's full id. Never write that line yourself. If `sensitiveFiles` was not empty, say that a person must approve the
+   `Sureship-Accept <id>: <reason>`, with the finding's full id, and then the review is submitted
+   again with `ship`. Never write that line yourself. If `sensitiveFiles` was not empty, say that a person must approve the
    pull request on this commit before it can merge.
 
 If the review has reached `maxRounds` and still asks for changes, stop and tell the user what

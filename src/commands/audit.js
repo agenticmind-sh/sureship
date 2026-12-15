@@ -23,7 +23,7 @@ export const fullAuditSchema = {
     status: { type: 'string' },
     commit: { type: ['string', 'null'] },
     skill_version: { type: ['string', 'null'] },
-    coverage: { type: 'object', properties: { units_reviewed: { type: 'integer', min: 0 }, units_total: { type: 'integer', min: 0 } } },
+    coverage: { type: 'object', properties: { units_reviewed: { type: 'integer', min: 0 }, units_total: { type: 'integer', min: 0 }, runs: { type: 'array' } } },
     findings: {
       type: 'array',
       items: {
@@ -77,6 +77,17 @@ export const auditRecordSchema = {
   },
 };
 
+/** Units reviewed: one run's coverage, or for a merged report the most any run reviewed. */
+function unitsOf(c) {
+  if (!c || typeof c !== 'object') return null;
+  const n = (v) => (Number.isInteger(v) && v >= 0 ? v : 0);
+  if (Array.isArray(c.runs)) {
+    if (!c.runs.length) return null;
+    return { reviewed: Math.max(...c.runs.map((r) => n(r?.units_reviewed))), total: Math.max(...c.runs.map((r) => n(r?.units_total))) };
+  }
+  return { reviewed: n(c.units_reviewed), total: n(c.units_total) };
+}
+
 /** The audit record for a final.json. Throws when it isn't the skill's final report. */
 export function auditRecord(report, { version, head = null, baseline = null, now = new Date() }) {
   const errors = validate(report, fullAuditSchema);
@@ -102,7 +113,7 @@ export function auditRecord(report, { version, head = null, baseline = null, now
     incremental: baseline != null,
     ...(baseline != null ? { baselineDigest: `sha256:${createHash('sha256').update(baseline).digest('hex')}` } : {}),
     complete: report.status === 'complete' && gaps === 0,
-    ...(report.coverage ? { units: { reviewed: report.coverage.units_reviewed ?? 0, total: report.coverage.units_total ?? 0 } } : {}),
+    ...(unitsOf(report.coverage) ? { units: unitsOf(report.coverage) } : {}),
     counts,
     open,
     refuted: Array.isArray(report.refuted) ? report.refuted.length : 0,

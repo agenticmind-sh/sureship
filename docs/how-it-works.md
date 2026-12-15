@@ -70,21 +70,24 @@ whoever runs the review can edit it, the same as they can edit the verdict befor
   Only a refuted or unclear finding is cleared, as in Cloudflare's own gate. The plan asks for
   confirmed findings to block; an unchecked one blocks too, because the skill's gate does.
 - Open findings come first, and the verdict carries at most 30 findings. An open finding past
-  that, or one the skill's gate dropped past its own limit, blocks the check: split the pull
-  request. Medium, low, refuted and unclear findings are listed and never block.
+  that blocks the check: split the pull request. So do findings the skill's gate left out past
+  its own limit, unless the last one it kept is below high and doesn't block (the gate sorts
+  blocking findings first, then by severity, so the ones it left out are lower still). Medium,
+  low, refuted and unclear findings are listed and never block.
 - An open finding blocks the `sureship/verdict` check, and `review submit` refuses a `ship`
   verdict while one is open.
 - Each finding has an id like `S1-3fa9c2`: its place in the list and a fingerprint of its file,
-  category, title and severity. A teammate accepts one with an approving or commenting review
-  on the head commit that has a line `Sureship-Accept S1-3fa9c2: <reason>`. It counts only from
-  someone who can write to the repo, who isn't the pull request's author and isn't a bot, and
-  not from a dismissed review. Because the id has the fingerprint, an acceptance never moves to
-  another finding when the review runs again. The check reads these lines from GitHub each
-  time; it never trusts what the verdict says about them, and it lists the reason in its
-  notes.
-- The reason goes into the signed verdict when the acceptance is there before `review submit`.
-  When a teammate accepts after the verdict is posted, the check passes, and running
-  `review submit` again with the same files signs a verdict that shows the reason.
+  line, category, title and severity. A teammate accepts one with an approving or commenting
+  review on the head commit that has a line `Sureship-Accept S1-3fa9c2: <reason>`. It counts
+  only from someone who can write to the repo, who isn't the pull request's author and isn't a
+  bot. The acceptance names the fingerprint, so when the review runs again and the finding
+  moves to another place in the list, it stays accepted, and it never covers another finding.
+  A line with no fingerprint (`Sureship-Accept S1: ...`) doesn't count, and the check says why.
+  The check reads these lines from GitHub each time; it never trusts what the verdict says
+  about them.
+- `review submit` refuses `ship` while a finding is open, so the first verdict says changes
+  are needed. After a teammate accepts the finding, run `review submit` again with a `ship`
+  verdict: it reads the acceptance and signs a verdict that shows who accepted it and why.
 - When the skill found nothing to review (its packet builder exits 10), use
   `--security-none "<why>"`. The reason shows in the verdict.
 

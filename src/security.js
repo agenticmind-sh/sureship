@@ -109,8 +109,8 @@ export const securityFindingSchema = {
   required: ['id', 'title', 'severity', 'confidence', 'check', 'file', 'line'],
   additionalProperties: false,
   properties: {
-    // S<n>-<6 hex>: its place in this review and a fingerprint of its file, category, title and
-    // severity, so an acceptance never moves to another finding when a review runs again
+    // S<n>-<6 hex>: its place in this review and a fingerprint of its file, line, category, title
+    // and severity. An acceptance names the fingerprint, so it never moves to another finding
     id: { type: 'string', pattern: '^S\\d{1,3}-[0-9a-f]{6}$' },
     title: { type: 'string', minLength: 1, maxLength: 400 },
     severity: { type: 'string', enum: SEVERITIES },
@@ -144,6 +144,7 @@ export const securityAuditSchema = {
     complete: { type: 'boolean' },
     more: { type: 'integer', min: 0 },
     moreOpen: { type: 'integer', min: 0 },
+    moreMaybeOpen: { type: 'boolean' },
     notReviewed: { type: 'array', items: { type: 'string', maxLength: 400 } },
     findings: { type: 'array', items: securityFindingSchema },
   },
@@ -196,35 +197,43 @@ export function fromDiffAudit(result, { validate }) {
   const ordered = [...all.filter(isOpen), ...all.filter((f) => !isOpen(f))];
   const findings = ordered.slice(0, MAX_FINDINGS).map((f, i) => ({ id: `S${i + 1}-${findingPrint(f)}`, ...f }));
   const cut = ordered.slice(MAX_FINDINGS);
-  // the gate's own cut: it keeps blocking findings first, so any it dropped past its limit block
-  // only when it counted more blocking findings than it kept
-  const keptBlocking = result.findings.filter((f) => f.blocking === true).length;
-  const moreOpen = cut.filter(isOpen).length + Math.max(0, result.summary.blocking - keptBlocking);
+  const moreOpen = cut.filter(isOpen).length;
+  // the gate's own cut: it sorts blocking findings first, then by severity, and drops the rest past
+  // its limit. Those can be open by Sureship's rule unless the last one it kept doesn't block and
+  // is below high: then every dropped one is too, whatever --fail-on the gate ran with.
+  const last = result.findings[result.findings.length - 1];
+  const moreMaybeOpen = (result.dropped || 0) > 0 && !(last && last.blocking === false && rank(SEVERITIES, last.severity) < rank(SEVERITIES, 'high'));
   const more = cut.length + (result.dropped || 0);
   // no coverage in the result means the gate had no --meta, so it can't say it read everything
   const section = { tool: TOOL, status: 'ran', complete: result.summary.coverage ? result.summary.coverage.complete !== false : false, findings };
   if (more) section.more = more;
   if (moreOpen) section.moreOpen = moreOpen;
+  if (moreMaybeOpen) section.moreMaybeOpen = true;
   const notReviewed = (result.not_reviewed || []).slice(0, 20).map((s) => clean(s, 400));
   if (notReviewed.length) section.notReviewed = notReviewed;
   return section;
 }
 
-/** A short fingerprint of a finding: file, category, title and severity. */
+/** A short fingerprint of a finding: file, line, category, title and severity. */
 export function findingPrint(f) {
-  return createHash('sha256').update(`${f.file}\n${f.category || ''}\n${String(f.title).toLowerCase()}\n${f.severity}`).digest('hex').slice(0, 6);
+  return createHash('sha256').update(`${f.file}\n${f.line}\n${f.category || ''}\n${String(f.title).toLowerCase()}\n${f.severity}`).digest('hex').slice(0, 6);
 }
+
+/** The fingerprint part of a finding's id (S1-3fa9c2 -> 3fa9c2): what an acceptance names. */
+export const printOf = (id) => String(id).split('-')[1] || '';
 
 /** The skill had nothing to review (its packet builder exits 10: only docs, tests, lockfiles...). */
 export const nothingToReview = (reason) => ({ tool: TOOL, status: 'nothing-to-review', reason: clean(reason || 'the change holds nothing the skill reviews', 500), findings: [] });
 
-export const ACCEPT_RE = /^[ \t>*-]*sureship-accept[ \t]+(S\d{1,3}-[0-9a-f]{6})[ \t]*:[ \t]*(\S.*)$/gim;
+export const ACCEPT_RE = /^[ \t>*-]*sureship-accept[ \t]+(S\d{1,3}(?:-[0-9a-f]{6})?)[ \t]*:[ \t]*(\S.*)$/gim;
+const COUNTED = new Set(['APPROVED', 'COMMENTED']);
 
 /**
  * The open findings people accepted: `Sureship-Accept S1-3fa9c2: <reason>` in a review on the head
  * commit by someone who can write to the repo, who isn't the pull request's author or a bot. A
  * dismissed review doesn't count.
- * Returns Map id -> { by, reason } (the first acceptance of each id), and the lines that didn't count.
+ * Only approving and commenting reviews count. Returns Map fingerprint -> { by, reason, id } (the
+ * first acceptance of each), and the lines that didn't count.
  */
 export function acceptances(reviews, pr) {
   const accepted = new Map();
@@ -235,14 +244,15 @@ export function acceptances(reviews, pr) {
       const [, raw, reason] = m;
       const id = `S${raw.slice(1).toLowerCase()}`;
       const why =
-        r.state === 'DISMISSED' ? `the review was dismissed` :
+        !/-/.test(id) ? `it gives no fingerprint: name the finding by its whole id, like ${id}-3fa9c2, from the review` :
+        r.state && !COUNTED.has(r.state) ? `the review is ${String(r.state).toLowerCase().replace(/_/g, ' ')}, and only an approving or commenting review counts` :
         r.commitId !== pr.headSha ? `it is on an older commit` :
         r.userType === 'Bot' ? `it is from a bot` :
         r.login === pr.author ? `it is from the pull request's author` :
         r.writer !== true ? `${r.login} can't write to the repo${r.writerError ? ' (their access couldn\'t be checked)' : ''}` :
         null;
       if (why) ignored.push(`${r.login || 'someone'}'s acceptance of ${id} doesn't count: ${why}`);
-      else if (!accepted.has(id)) accepted.set(id, { by: r.login, reason: clean(reason, 500) });
+      else if (!accepted.has(printOf(id))) accepted.set(printOf(id), { by: r.login, reason: clean(reason, 500), id });
     }
   }
   return { accepted, ignored };
@@ -271,15 +281,16 @@ export function auditProblems(mode, section, accepted = new Map()) {
   }
   for (const f of section.findings || []) {
     if (!isOpen(f)) continue;
-    const ok = accepted.get(f.id);
+    const ok = accepted.get(printOf(f.id));
     const what = `security finding ${f.id} (${f.severity}, ${f.check === 'confirmed' ? 'confirmed' : 'not checked a second time'}): ${f.title} at ${f.file}:${f.line}`;
     if (ok) notes.push(`${what} was accepted by ${ok.by}: ${ok.reason}`);
     else problems.push(`${what} is open: fix it, or a teammate accepts it with a line "Sureship-Accept ${f.id}: <reason>" in a review of this commit`);
   }
   const rest = (section.findings || []).filter((f) => !isOpen(f)).length;
   if (rest) notes.push(`security audit: ${rest} other finding${rest === 1 ? '' : 's'} (medium, low, refuted or unclear) listed in the review; they don't block`);
+  if (section.moreMaybeOpen) problems.push(`the skill's gate left out findings past its limit, and some may be open high or critical ones: split the pull request`);
   if (section.moreOpen) problems.push(`the security audit has ${section.moreOpen} more open high or critical finding${section.moreOpen === 1 ? '' : 's'} than the review can carry: split the pull request`);
-  else if (section.more) {
+  else if (section.more && !section.moreMaybeOpen) {
     const msg = `the security audit has ${section.more} more finding${section.more === 1 ? '' : 's'} than the review can carry`;
     if (mode === 'require') problems.push(`${msg}: split the pull request`);
     else notes.push(`${msg}; none of them is high or critical and open`);

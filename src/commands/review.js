@@ -19,7 +19,7 @@ import { tryGit } from '../git.js';
 import { driftOfPull } from '../drift.js';
 import { validate } from '../schema.js';
 import { withWriters } from '../github.js';
-import { findSkill, fromDiffAudit, nothingToReview, acceptances, auditProblems, INSTALL_HINT, SKILL_REPO, TOOL, AUDIT_MODES } from '../security.js';
+import { findSkill, fromDiffAudit, nothingToReview, acceptances, auditProblems, printOf, INSTALL_HINT, SKILL_REPO, TOOL, AUDIT_MODES } from '../security.js';
 import { CONFIG_FILE, parseConfigText } from '../config.js';
 
 /**
@@ -73,7 +73,10 @@ export function withAudit(verdict, { mode, securityFile, securityNone, accepted 
   } else {
     section = { tool: TOOL, status: 'not-run', reason: 'the review gave no result from the skill', findings: [] };
   }
-  section.findings = (section.findings || []).map((f) => (accepted.has(f.id) ? { ...f, accepted: accepted.get(f.id) } : f));
+  section.findings = (section.findings || []).map((f) => {
+    const ok = accepted.get(printOf(f.id));
+    return ok ? { ...f, accepted: { by: ok.by, reason: ok.reason } } : f;
+  });
   const open = auditProblems(mode, section, accepted).problems;
   if (verdict.decision === 'ship' && open.length) throw new Error(`the verdict says "ship", but ${open[0]}`);
   return { ...verdict, securityAudit: section };

@@ -5,8 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { evaluate } from '../src/gate.js';
-import { fromDiffAudit, isOpen, acceptances, findSkill, findingPrint, diffAuditSchema, securityAuditSchema } from '../src/security.js';
-import { withAudit, auditPlan, auditModeFor } from '../src/commands/review.js';
+import { fromDiffAudit, isOpen, acceptances, findSkill, findingPrint, printOf, diffAuditSchema, securityAuditSchema } from '../src/security.js';
+import { withAudit, auditPlan, auditModeFor, submitReview } from '../src/commands/review.js';
 import { runAudit, auditRecord, auditRecordSchema } from '../src/commands/audit.js';
 import { renderComment, checkVerdict } from '../src/verdict.js';
 import { validate } from '../src/schema.js';
@@ -65,17 +65,22 @@ test('a confirmed high finding fails the check; a teammate\'s acceptance passes 
   r = evaluate(config(), facts({ verdict: v, reviews: [teammate(`Looked at it.\nSureship-Accept ${S1.toUpperCase()}: internal admin tool, ids are not secret`)] }));
   assert.equal(r.state, 'success', r.problems.join('\n'));
   assert.ok(r.notes.includes(`security finding ${S1} (high, confirmed): SQL built from the order id at src/orders.js:12 was accepted by sam: internal admin tool, ids are not secret`));
-  // an acceptance names one finding: run again with another finding first, and the old line clears nothing
+  // an acceptance names one finding by its fingerprint: run again with another finding first, and
+  // it still accepts the same finding (now S2) and not the new S1
   const again = section([cf({ title: 'Path from the upload name', severity: 'critical' }), cf({ check: { verdict: 'confirmed' } })]);
-  assert.equal(again.findings[0].id.split('-')[0], 'S1');
-  assert.notEqual(again.findings[0].id, S1);
+  assert.equal(again.findings[1].id, `S2-${printOf(S1)}`);
   r = evaluate(config(), facts({ verdict: verdict({ securityAudit: again }), reviews: [teammate(`Sureship-Accept ${S1}: fine`)] }));
-  assert.equal(r.problems.length, 2);
-  // a bare place number isn't an acceptance
+  assert.deepEqual(r.problems.map((p) => p.split(' (')[0]), [`security finding ${again.findings[0].id}`]);
+  // the same finding on another line is another finding
+  const moved = section([cf({ line: 80, check: { verdict: 'confirmed' } })]);
+  assert.notEqual(printOf(moved.findings[0].id), printOf(S1));
+  assert.equal(evaluate(config(), facts({ verdict: verdict({ securityAudit: moved }), reviews: [teammate(`Sureship-Accept ${S1}: fine`)] })).state, 'failure');
+  // a bare place number isn't an acceptance, and the check says why
   r = evaluate(config(), facts({ verdict: v, reviews: [teammate('Sureship-Accept S1: fine')] }));
   assert.equal(r.state, 'failure');
+  assert.ok(r.notes.some((n) => /gives no fingerprint: name the finding by its whole id/.test(n)), r.notes.join('\n'));
   // the author, an outsider, a bot or an old commit can't accept
-  for (const [who, why] of [[{ login: 'dev' }, /from the pull request's author/], [{ writer: false }, /sam can't write to the repo/], [{ userType: 'Bot' }, /from a bot/], [{ commitId: SHA2 }, /on an older commit/], [{ state: 'DISMISSED' }, /was dismissed/]]) {
+  for (const [who, why] of [[{ login: 'dev' }, /from the pull request's author/], [{ writer: false }, /sam can't write to the repo/], [{ userType: 'Bot' }, /from a bot/], [{ commitId: SHA2 }, /on an older commit/], [{ state: 'DISMISSED' }, /the review is dismissed/], [{ state: 'CHANGES_REQUESTED' }, /the review is changes requested, and only an approving or commenting review counts/]]) {
     r = evaluate(config(), facts({ verdict: v, reviews: [teammate(`Sureship-Accept ${S1}: fine`, who)] }));
     assert.equal(r.state, 'failure');
     assert.ok(r.notes.some((n) => why.test(n)), r.notes.join('\n'));
@@ -107,8 +112,15 @@ test('review.securityAudit: off ignores the audit, advise notes a missing one, r
   assert.ok(highs.findings.every((f) => f.severity === 'high'));
   assert.equal(highs.moreOpen, 1);
   assert.match(evaluate(config(), facts({ verdict: verdict({ securityAudit: highs }), reviews: highs.findings.map((f) => teammate(`Sureship-Accept ${f.id}: ok`)) })).problems.join('\n'), /1 more open high or critical finding than the review can carry/);
-  // the gate dropped blocking findings past its own limit
-  assert.equal(section([cf()], { dropped: 4, summary: { blocking: 3, coverage: { complete: true } } }).moreOpen, 2);
+  // the gate dropped findings past its own limit: they may be open, unless the last one it kept
+  // doesn't block and is below high (it sorts blocking first, then by severity)
+  const cutByGate = section([cf()], { dropped: 4 });
+  assert.equal(cutByGate.moreMaybeOpen, true);
+  assert.match(evaluate(config(), facts({ verdict: verdict({ securityAudit: cutByGate }) })).problems.join('\n'), /left out findings past its limit, and some may be open/);
+  assert.equal(section([cf(), cf({ title: 'm', severity: 'medium', blocking: false })], { dropped: 4 }).moreMaybeOpen, undefined);
+  assert.equal(section([cf(), cf({ title: 'h', severity: 'high', blocking: false })], { dropped: 4 }).moreMaybeOpen, true);
+  r = evaluate(config(), facts({ verdict: verdict({ securityAudit: section([cf({ title: 'm', severity: 'medium', blocking: false })], { dropped: 4 }) }) }));
+  assert.equal(r.state, 'success', r.problems.join('\n'));
 });
 
 test('submit builds the section from the skill\'s file, refuses "ship" with an open finding, and records acceptances', () => {
@@ -119,7 +131,7 @@ test('submit builds the section from the skill\'s file, refuses "ship" with an o
   const changes = withAudit(verdict({ decision: 'changes', findings: [] }), { mode: 'advise', securityFile: file });
   const S1 = changes.securityAudit.findings[0].id;
   assert.match(S1, /^S1-[0-9a-f]{6}$/);
-  const accepted = new Map([[S1, { by: 'sam', reason: 'admin only' }]]);
+  const accepted = new Map([[printOf(S1), { by: 'sam', reason: 'admin only', id: S1 }]]);
   const ok = withAudit(verdict(), { mode: 'require', securityFile: file, accepted });
   assert.deepEqual(ok.securityAudit.findings[0].accepted, { by: 'sam', reason: 'admin only' });
   assert.deepEqual(checkVerdict(ok), []);
@@ -230,4 +242,20 @@ test('sureship audit records a full audit beside the QA checklist: counts and id
   const out = execFileSync(process.execPath, [cli, 'audit', report, '--version', '0.5.0', '--json'], { cwd: root, encoding: 'utf8' });
   assert.equal(JSON.parse(out).file, '.sureship/releases/0.5.0/audit.json');
   assert.equal(JSON.parse(readFileSync(join(root, '.sureship/releases/0.5.0/audit.json'), 'utf8')).open.length, 2);
+  // a merged report (several runs) gives its coverage per run
+  const merged = auditRecord(finalReport({ coverage: { runs: [{ run: 1, units_reviewed: 38, units_total: 40 }, { run: 2, units_reviewed: 40, units_total: 40 }] } }), { version: '1' });
+  assert.deepEqual(merged.units, { reviewed: 40, total: 40 });
+});
+
+test('under require, review submit refuses when the skill isn\'t installed, even with --security-none', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'sureship-home-'));
+  const root = mkdtempSync(join(tmpdir(), 'sureship-sub-'));
+  const dir = mkdtempSync(join(tmpdir(), 'sureship-v-'));
+  const vfile = join(dir, 'v.json');
+  writeFileSync(vfile, JSON.stringify(verdict()));
+  const gh = new FakeGitHub({});
+  await assert.rejects(
+    submitReview({ root, config: config({ review: { securityAudit: 'require' } }), gh, number: 7, verdictFile: vfile, signingKey: { keyId: 'x' }, securityNone: 'only docs', env: {}, home, log: () => {} }),
+    /requires a security audit with Cloudflare's skill, and it isn't installed/,
+  );
 });
