@@ -13,6 +13,7 @@ import { runKeysNew, runKeysShow } from './commands/keys.js';
 import { statusRows, renderStatus } from './commands/status.js';
 import { runWorkNew, runWorkLink } from './commands/work.js';
 import { runDoctor, renderDoctor } from './commands/doctor.js';
+import { runQa } from './commands/qa.js';
 import { runLessonsMatch, renderMatch, runLessonsIndex, runLessonsCheck, runRetro, renderRetro, runRetroDecide } from './commands/lessons.js';
 
 const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
@@ -38,6 +39,9 @@ Usage:
       Merge only if every rule holds on the reviewed commit. Refuses otherwise.
   sureship doctor [--offline] [--json]
       Check the settings, the reviewer key, the workflow and that the check is required.
+  sureship qa --since <tag> [--version <v>] [--to <ref>] [--offline] [--dry-run] [--force] [--json]
+      Write .sureship/releases/<version>/qa.md: each pull request merged since the tag, with
+      what to test and how, grouped by area.
   sureship work new <name> [--title <text>] [--pr <n>] [--owner <name>] [--path review-only]
       Start a work item in .sureship/work/<name>/, committed with the code.
   sureship work link <name> <pr>
@@ -68,9 +72,9 @@ function github(root) {
 }
 
 async function main(argv) {
-  const args = parseArgs(argv, { boolean: ['dryRun', 'force', 'post', 'help', 'version', 'offline', 'json'] });
+  const args = parseArgs(argv, { boolean: ['dryRun', 'force', 'post', 'help', 'offline', 'json'] });
   const [cmd, ...rest] = args._;
-  if (args.version) return console.log(VERSION);
+  if (args.version && cmd !== 'qa') return console.log(VERSION); // qa takes --version <v> for the release
   if (!cmd || args.help || cmd === 'help') return console.log(HELP);
   if (cmd === 'keys') {
     const [sub] = rest;
@@ -191,6 +195,31 @@ async function main(argv) {
       if (results.some((r) => r.status === 'fail')) return 1;
       // nothing wrong was found, but the required check was not verified: say so in the exit code too
       return !args.offline && results.some((r) => r.unverified) ? 2 : 0;
+    }
+    case 'qa': {
+      let gh = null;
+      let reason = args.offline ? 'asked for --offline' : null;
+      if (!args.offline) {
+        try {
+          gh = github(root);
+        } catch (e) {
+          reason = e.message;
+        }
+      }
+      const r = await runQa({ root, gh, since: args.since, to: typeof args.to === 'string' ? args.to : 'HEAD', version: args.version, force: args.force, dryRun: args.dryRun });
+      if (args.json) {
+        console.log(JSON.stringify({ file: r.file, written: r.written, release: r.release }, null, 2));
+        return 0;
+      }
+      if (!r.written) {
+        console.log(r.text);
+        return 0;
+      }
+      const missing = r.release.prs.filter((p) => !p.steps).length;
+      console.log(`sureship qa: wrote ${r.file} with ${r.release.prs.length} pull request${r.release.prs.length === 1 ? '' : 's'}${r.release.direct.length ? ` and ${r.release.direct.length} commit${r.release.direct.length === 1 ? '' : 's'} pushed without one` : ''}.`);
+      if (missing) console.log(`  ${missing} of them give no test steps; the qa skill can suggest steps from each change.`);
+      if (!gh) console.log(`  Read from git only (${reason}), so titles and steps come from commit messages.`);
+      return 0;
     }
     case 'lessons': {
       const [sub, ...files] = rest;

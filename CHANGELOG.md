@@ -35,6 +35,13 @@
   progress cache is ignored; and that the lessons can be read. Each problem has one plain
   reason and the fix. It exits 1 when there is a problem, and 2 when it found none but could
   not verify on GitHub that the check is required.
+- **`sureship qa --since <tag>`** (and `/sureship:qa`) writes the release QA checklist,
+  `.sureship/releases/<version>/qa.md`: each pull request merged since the tag, grouped by area,
+  with the files it changed, its own test steps and a "Check again" box for each lesson whose
+  paths it touches, plus any commit pushed without a pull request. It finds pull requests from
+  merge and squash commits, and rebase merges through GitHub. It never overwrites a checklist
+  without `--force`. `--version` now takes a value for `qa`; `sureship --version` still prints
+  Sureship's own.
 - Review findings can carry a topic in `tags`. The review skill asks for one, reusing a
   lesson's topic for the same mistake.
 

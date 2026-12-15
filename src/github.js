@@ -130,6 +130,12 @@ export class GitHub {
     });
   }
 
+  /** The pull requests GitHub ties to a commit (for a rebase merge, the one it came from). */
+  async commitPulls(sha) {
+    const list = await this.request('GET', this.r(`/commits/${sha}/pulls`), undefined, { allow404: true });
+    return (list || []).map((p) => ({ ...normalizePR(p), mergedAt: p.merged_at || null }));
+  }
+
   /** The entries of a folder at a ref, as [{ name, path, type }], or null when it doesn't exist. */
   async listDir(path, ref) {
     const q = ref ? `?ref=${encodeURIComponent(ref)}` : '';
