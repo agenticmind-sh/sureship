@@ -10,13 +10,13 @@ Written **Sureship** in prose and `sureship` in code, commands and package names
 
 ## Logo
 
-The hull-check mark: a check rising out of a ship's hull. Files are in [`assets/`](https://github.com/agenticmind-sh/sureship/tree/main/docs/assets):
+The forged seal: a wax seal with an anvil struck into it, for work that is signed, sealed and made with craft. Files are in [`assets/`](https://github.com/agenticmind-sh/sureship/tree/main/docs/assets):
 
 - `sureship-lockup-light.svg` and `sureship-lockup-dark.svg`: mark and wordmark for light and dark backgrounds
-- `sureship-mark.svg`, `sureship-wordmark.svg`, `sureship-lockup.svg`: single colour, drawn with `currentColor`
-- [`.claude-plugin/icon.png`](https://github.com/agenticmind-sh/sureship/blob/main/.claude-plugin/icon.png): the plugin icon, the white mark on seal green (#0B7650), 1024 px square
+- `sureship-mark.svg`, `sureship-mark-small.svg`, `sureship-wordmark.svg`, `sureship-lockup.svg`: single colour, drawn with `currentColor`
+- `sureship-app-icon.svg` and [`.claude-plugin/icon.png`](https://github.com/agenticmind-sh/sureship/blob/main/.claude-plugin/icon.png): the app icon, the mint seal on the dark tile, 1024 px square
 
-Keep clear space of half the mark's height on every side. Do not rotate, stretch or add effects.
+Logo colours: seal mint #69C691 on dark, forest #347453 on light, tile #0E1413. Use the small mark, which drops the ring and enlarges the anvil, at 64 px and below. Keep clear space of a quarter of the mark's width on every side. Do not rotate, stretch, recolour the anvil or add effects.
 
 ## Colour
 
@@ -37,7 +37,7 @@ Green means proven. Every other colour is a state, not decoration.
 
 ## Type
 
-Space Grotesk for the wordmark and headings, Inter for text, JetBrains Mono for code.
+Inter Display Bold for the wordmark (as outlines), Space Grotesk for headings, Inter for text, JetBrains Mono for code.
 
 ## Voice
 

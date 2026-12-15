@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **New logo, the forged seal.** A wax seal with an anvil struck into it replaces the
+  hull-check mark in the plugin icon, the README and the docs, with a small version for 64 px
+  and below.
 - **Work items and stages.** Each piece of work can have a folder, `.sureship/work/<name>/`,
   committed with the code, with a `work.json` record (title, path, owner, pull request).
   `sureship work new <name>` makes one and `sureship work link <name> <pr>` ties it to its pull
