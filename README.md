@@ -73,7 +73,8 @@ In Claude Code:
 
 Make the reviewer's signing key with `npx sureship keys new`. It keeps the private key on your
 machine and adds the public key to the settings. Commit the files, merge them, then make
-`sureship/verdict` a required status check in **Settings > Branches**. Then:
+`sureship/verdict` a required status check in **Settings > Branches**, and run
+`/sureship:doctor` to check the setup. Then:
 
 ```
 /sureship:review 42
@@ -95,7 +96,7 @@ The same steps work from a terminal with `npx sureship <command>`; run `npx sure
 
 ## What's next
 
-0.2 adds `doctor` and a QA checklist (`status`, work items and lessons are in). 0.3 adds `spec`, `build` and
+0.2 adds a QA checklist (`status`, work items, lessons and `doctor` are in). 0.3 adds `spec`, `build` and
 `fix`. See the [changelog](CHANGELOG.md).
 
 ## Licence

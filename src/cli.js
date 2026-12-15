@@ -12,6 +12,7 @@ import { prepareReview, submitReview } from './commands/review.js';
 import { runKeysNew, runKeysShow } from './commands/keys.js';
 import { statusRows, renderStatus } from './commands/status.js';
 import { runWorkNew, runWorkLink } from './commands/work.js';
+import { runDoctor, renderDoctor } from './commands/doctor.js';
 import { runLessonsMatch, renderMatch, runLessonsIndex, runLessonsCheck, runRetro, renderRetro, runRetroDecide } from './commands/lessons.js';
 
 const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
@@ -35,6 +36,8 @@ Usage:
       Work out the ${'sureship/verdict'} result. --post publishes it as a commit status.
   sureship merge <pr> [--dry-run] [--wait-checks <minutes>]
       Merge only if every rule holds on the reviewed commit. Refuses otherwise.
+  sureship doctor [--offline] [--json]
+      Check the settings, the reviewer key, the workflow and that the check is required.
   sureship work new <name> [--title <text>] [--pr <n>] [--owner <name>] [--path review-only]
       Start a work item in .sureship/work/<name>/, committed with the code.
   sureship work link <name> <pr>
@@ -171,6 +174,21 @@ async function main(argv) {
       if (args.json) console.log(JSON.stringify({ checkedGitHub: Boolean(gh), items: rows }, null, 2));
       else console.log(renderStatus(rows, { checkedGitHub: Boolean(gh), reason }));
       return 0;
+    }
+    case 'doctor': {
+      let gh = null;
+      let ghError = args.offline ? 'asked for --offline' : null;
+      if (!args.offline) {
+        try {
+          gh = github(root);
+        } catch (e) {
+          ghError = e.message;
+        }
+      }
+      const results = await runDoctor({ root, gh, ghError });
+      if (args.json) console.log(JSON.stringify({ results }, null, 2));
+      else console.log(renderDoctor(results));
+      return results.some((r) => r.status === 'fail') ? 1 : 0;
     }
     case 'lessons': {
       const [sub, ...files] = rest;

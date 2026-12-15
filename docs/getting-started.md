@@ -49,6 +49,16 @@ In GitHub, open **Settings > Branches**, edit the rule for your main branch, tur
 **Require status checks to pass** and add `sureship/verdict`. Until you do, the check reports
 but doesn't block.
 
+Then check the whole setup:
+
+```
+/sureship:doctor
+```
+
+`doctor` checks the settings, the reviewer key, the workflow, and that `sureship/verdict` is
+required on each guarded branch. Each problem comes with its reason and the fix. It changes
+nothing.
+
 ## 4. Review a pull request
 
 ```

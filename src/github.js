@@ -177,6 +177,26 @@ export class GitHub {
   me() {
     return this.request('GET', '/user');
   }
+
+  /**
+   * The status checks a branch requires, from classic branch protection and from rulesets.
+   * Both are readable with read access. Returns { exists, protected, contexts }.
+   */
+  async requiredChecks(branch) {
+    const b = encodeURIComponent(branch);
+    const info = await this.request('GET', this.r(`/branches/${b}`), undefined, { allow404: true });
+    if (!info) return { exists: false, protected: false, contexts: [] };
+    const contexts = new Set();
+    const rsc = info.protection?.required_status_checks;
+    for (const c of rsc?.contexts || []) contexts.add(c);
+    for (const c of rsc?.checks || []) if (c?.context) contexts.add(c.context);
+    const rules = await this.request('GET', this.r(`/rules/branches/${b}`), undefined, { allow404: true });
+    for (const r of rules || []) {
+      if (r.type !== 'required_status_checks') continue;
+      for (const c of r.parameters?.required_status_checks || []) if (c?.context) contexts.add(c.context);
+    }
+    return { exists: true, protected: Boolean(info.protected), contexts: [...contexts] };
+  }
 }
 
 export function normalizePR(p) {

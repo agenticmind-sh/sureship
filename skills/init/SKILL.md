@@ -36,4 +36,6 @@ Below it is written as `sureship`.
    - in GitHub, **Settings > Branches**, require the `sureship/verdict` status check on that
      branch. Without this the check reports but doesn't block.
 
+Once both are done, run `sureship doctor` to confirm the setup and report what it finds.
+
 Never change branch protection or repository settings yourself.
