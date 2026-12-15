@@ -52,6 +52,11 @@ export function projectTree(root, ref = null) {
         if (!existsSync(dir)) return [];
         return readdirSync(dir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
       },
+      files(rel) {
+        const dir = join(root, insideProject(rel));
+        if (!existsSync(dir) || !lstatSync(dir).isDirectory()) return [];
+        return readdirSync(dir, { withFileTypes: true }).filter((d) => d.isFile()).map((d) => d.name).sort();
+      },
     };
   }
   if (!hasCommit(root, ref)) throw new Error(`commit ${String(ref).slice(0, 7)} is not in this clone`);
@@ -80,6 +85,26 @@ export function projectTree(root, ref = null) {
         return [];
       }
       return out.split('\n').filter(Boolean);
+    },
+    files(rel) {
+      const p = insideProject(rel).replace(/\/$/, '');
+      let out;
+      try {
+        out = gitBuf(['ls-tree', `${ref}:${p}`], root).toString();
+      } catch {
+        return [];
+      }
+      // "<mode> <type> <sha>\t<name>": plain files only, never links
+      return out
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => {
+          const [meta, name] = line.split('\t');
+          const [mode, type] = meta.split(' ');
+          return type === 'blob' && mode !== '120000' ? name : null;
+        })
+        .filter(Boolean)
+        .sort();
     },
   };
 }

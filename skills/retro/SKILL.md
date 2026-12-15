@@ -14,13 +14,17 @@ Run the CLI as the init skill describes. Below it is written as `sureship`.
 ## Steps
 
 1. **Retro.** `sureship retro <pr>`. It reads the signed review verdicts on the pull request,
-   adds one lesson per finding topic (nits are skipped) to the area file that already covers
+   adds one lesson per finding topic (nits, and verdicts signed for another pull request, are
+   skipped) to the area file that already covers
    its file, or to a new area named after its folder, and rebuilds `index.md`. Running it
    twice on the same pull request adds nothing.
 2. **Tighten each new lesson.** The rule line starts as the reviewer's fix for that one pull
    request. Rewrite it as a general rule in one line ("Format dates in the viewer's time
    zone"), and widen or narrow `paths` if the rule applies elsewhere. Keep the date, topic
-   and `from` as they are.
+   and `from` as they are. A draft rule takes its rule from the newest lesson on its topic
+   when it is accepted, so tightening the lesson tightens the rule.
+   If retro refuses because a lesson or `drafts.md` can't be read, fix that file's format
+   first: it won't guess, so nothing is added twice or lost.
 3. **Check.** `sureship lessons check`. It must report no problems. If you changed an area
    file by hand, run `sureship lessons index` first.
 4. **Commit** `.sureship/lessons/` in the same pull request as other housekeeping, or a small

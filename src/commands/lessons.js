@@ -17,6 +17,7 @@ import {
   saveDrafts,
   slugify,
   oneLine,
+  plainFile,
   TOPIC_PATTERN,
   LESSONS_DIR,
   DRAFTS_FILE,
@@ -82,20 +83,34 @@ export async function runRetro({ root, config, gh, number, now = new Date() }) {
     throw new Error(`${LESSONS_DIR}/${DRAFTS_FILE} can't be read, and retro would overwrite it: ${drafts.errors.join('; ')}`);
   }
   const comments = await gh.listComments(number);
-  const { verdicts, ignored } = findVerdicts(comments, { repo: gh.repo, keys: config.reviewers.keys });
+  const found = findVerdicts(comments, { repo: gh.repo, keys: config.reviewers.keys });
+  const ignored = [...found.ignored];
+  // a verdict is signed for one pull request: a copy pasted onto another one teaches nothing
+  const verdicts = found.verdicts.filter(({ verdict, comment }) => {
+    if (verdict.pr === number) return true;
+    ignored.push(`verdict comment by ${comment.user?.login || 'unknown'} ignored: it is signed for #${verdict.pr}, not #${number}`);
+    return false;
+  });
+  const before = loadLessons(root);
+  if (before.errors.length) {
+    throw new Error(`some lessons can't be read, and retro could add them again: fix them first (\`sureship lessons check\`): ${before.errors.join('; ')}`);
+  }
 
   // one candidate per topic: the most severe finding on it, from any review round
   const byTopic = new Map();
   for (const { verdict } of verdicts) {
     for (const f of verdict.findings) {
       if (f.severity === 'nit') continue;
+      if (!plainFile(f.file)) {
+        ignored.push(`finding "${oneLine(f.title, 80)}" skipped: its file "${oneLine(f.file, 80)}" is not a plain path in the project`);
+        continue;
+      }
       const topic = topicOf(f);
       const had = byTopic.get(topic);
       if (!had || rank(f.severity) < rank(had.finding.severity)) byTopic.set(topic, { finding: f, verdict });
     }
   }
 
-  const before = loadLessons(root);
   const added = [];
   const already = [];
   for (const [topic, { finding, verdict }] of byTopic) {
@@ -103,7 +118,7 @@ export async function runRetro({ root, config, gh, number, now = new Date() }) {
       already.push(topic);
       continue;
     }
-    const { area, paths } = areaFor(finding.file, before.lessons);
+    const { area, paths } = areaFor(plainFile(finding.file), before.lessons);
     added.push({
       area,
       date: (verdict.createdAt || now.toISOString()).slice(0, 10),
@@ -114,7 +129,7 @@ export async function runRetro({ root, config, gh, number, now = new Date() }) {
       what: oneLine(finding.problem || finding.title),
       rule: oneLine(finding.fix || finding.title, 240),
       severity: finding.severity,
-      file: finding.file,
+      file: plainFile(finding.file),
     });
   }
   if (added.length) appendLessons(root, added);
@@ -170,7 +185,8 @@ const RULES_HEADING = '## Rules from lessons';
 /** Put a rule line at the end of the "Rules from lessons" section, adding the section if needed. */
 export function addRule(text, line) {
   const lines = text.replace(/\s+$/, '').split('\n');
-  let at = lines.indexOf(RULES_HEADING);
+  if (lines.some((l) => l.trim() === line.trim())) return lines.join('\n') + '\n'; // already there
+  const at = lines.findIndex((l) => l.trim() === RULES_HEADING);
   if (at === -1) {
     lines.push('', RULES_HEADING, '', 'Rules that review found broken on more than one pull request, accepted by a person.', '', line);
     return lines.join('\n') + '\n';
@@ -198,6 +214,11 @@ export function runRetroDecide(root, config, { topic, decision, by, now = new Da
   if (status === 'accepted') {
     if (!insideProject(config.rules)) throw new Error(`the rules file "${config.rules}" is not inside the project`);
     rulesFile = config.rules;
+    // the rule as it stands in the newest lesson on the topic, after a person tightened it
+    const { lessons, errors: lessonErrors } = loadLessons(root);
+    if (lessonErrors.length) throw new Error(`some lessons can't be read: fix them first (\`sureship lessons check\`): ${lessonErrors.join('; ')}`);
+    const newest = lessons.filter((l) => l.topic === topic).sort((a, b) => b.date.localeCompare(a.date))[0];
+    if (newest) d.rule = newest.rule;
     const path = join(root, config.rules);
     mkdirSync(dirname(path), { recursive: true });
     const text = existsSync(path) ? readFileSync(path, 'utf8') : '# Review rules for this project\n';

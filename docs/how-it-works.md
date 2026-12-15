@@ -148,8 +148,12 @@ writes a draft rule. A person accepts it with `sureship retro accept <topic>`, w
 the review rules file, or keeps it out with `sureship retro reject <topic>`. Nothing reaches
 the rules until a person decides.
 
-Review reads the lessons and the rules file from the checked-out files, like the rules file
-in 0.1. A pull request can edit both, and a reviewer reading the diff sees that it does.
+Review reads the lessons from the base branch (`origin/<base>`, fetched first), so a pull
+request can't hide a lesson from its own review or add one for it. If the base branch can't be
+had, it reads the checked-out files and says so in the context. Retro counts a verdict only on
+the pull request it was signed for, so a copy pasted onto another pull request can't fake a
+repeat. Accepting a draft rule copies the rule as it stands in the newest lesson on that topic,
+after a person has tightened it.
 
 ## Known limits in 0.1
 

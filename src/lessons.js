@@ -13,9 +13,10 @@
 // index.md lists the areas, one line each, and is rebuilt from the area files.
 // drafts.md holds rules that came up on two or more pull requests and wait for a person.
 
-import { existsSync, readFileSync, readdirSync, writeFileSync, mkdirSync, renameSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
-import { matchesAny } from './glob.js';
+import { matchesAny, globToRegExp } from './glob.js';
+import { projectTree } from './tree.js';
 
 export const LESSONS_DIR = '.sureship/lessons';
 export const INDEX_FILE = 'index.md';
@@ -47,11 +48,41 @@ export function oneLine(text, max = 400) {
   return s.length > max ? s.slice(0, max - 1).trimEnd() + '…' : s;
 }
 
-function splitPaths(value) {
-  return value
-    .split(',')
-    .map((p) => p.trim().replace(/^`|`$/g, '').trim())
-    .filter(Boolean);
+/** Split a paths field on commas, but not on the commas inside a `{a,b}` group. */
+export function splitPaths(value) {
+  const out = [];
+  let depth = 0;
+  let cur = '';
+  for (const c of String(value)) {
+    if (c === '{') depth += 1;
+    if (c === '}') depth = Math.max(0, depth - 1);
+    if (c === ',' && depth === 0) {
+      out.push(cur);
+      cur = '';
+    } else cur += c;
+  }
+  out.push(cur);
+  return out.map((p) => p.trim().replace(/^`|`$/g, '').trim()).filter(Boolean);
+}
+
+/** A reason the glob can't be used as a lesson path, or null when it's fine. */
+export function badPath(glob) {
+  const g = String(glob);
+  if (!g || /[\u0000-\u001f\u007f`]/.test(g)) return 'has a control character or backtick';
+  if (g.startsWith('/') || g.split('/').includes('..')) return 'must be relative to the project root';
+  try {
+    globToRegExp(g);
+  } catch {
+    return 'is not a valid pattern';
+  }
+  return null;
+}
+
+/** A finding's file, if it is a plain path inside the project that is safe to make a lesson path from. */
+export function plainFile(file) {
+  const f = String(file ?? '').replace(/^\.\//, '');
+  if (!f || /[\u0000-\u001f\u007f`,{}*?[\]]/.test(f) || f.startsWith('/') || f.split('/').some((p) => p === '..' || p === '')) return null;
+  return f;
 }
 
 function prNumbers(value) {
@@ -73,7 +104,9 @@ export function parseArea(text, { area, file = `${LESSONS_DIR}/${area}.md` } = {
     } else {
       const paths = splitPaths(cur.fields.paths);
       const topic = cur.fields.topic ? cur.fields.topic.trim() : null;
+      const bad = paths.map((p) => [p, badPath(p)]).find(([, why]) => why);
       if (!paths.length) errors.push(`${file}:${cur.line}: lesson "${cur.title}" has no paths`);
+      else if (bad) errors.push(`${file}:${cur.line}: lesson "${cur.title}" has path "${oneLine(bad[0], 80)}", which ${bad[1]}`);
       else if (topic && !TOPIC_PATTERN.test(topic)) errors.push(`${file}:${cur.line}: lesson "${cur.title}" has topic "${topic}": use lowercase letters, digits and dashes`);
       else {
         lessons.push({
@@ -126,12 +159,10 @@ export function parseArea(text, { area, file = `${LESSONS_DIR}/${area}.md` } = {
 }
 
 /** Every area file in .sureship/lessons/. Returns { areas: [{ area, file, lessons }], lessons, errors }. */
-export function loadLessons(root) {
-  const dir = join(root, LESSONS_DIR);
+export function loadLessons(root, { tree = projectTree(root) } = {}) {
   const areas = [];
   const errors = [];
-  if (!existsSync(dir)) return { areas, lessons: [], errors };
-  for (const name of readdirSync(dir).sort()) {
+  for (const name of tree.files(LESSONS_DIR)) {
     if (!name.endsWith('.md') || RESERVED.has(name)) continue;
     const area = name.slice(0, -3);
     const file = `${LESSONS_DIR}/${name}`;
@@ -139,7 +170,14 @@ export function loadLessons(root) {
       errors.push(`${file}: area file names use lowercase letters, digits and dashes`);
       continue;
     }
-    const parsed = parseArea(readFileSync(join(dir, name), 'utf8'), { area, file });
+    let text;
+    try {
+      text = tree.read(file).toString('utf8');
+    } catch (e) {
+      errors.push(`${file}: ${e.message}`);
+      continue;
+    }
+    const parsed = parseArea(text, { area, file });
     areas.push({ area, file, lessons: parsed.lessons });
     errors.push(...parsed.errors);
   }
@@ -163,7 +201,8 @@ export function defaultArea(file) {
   const dirs = parts.slice(0, -1);
   if (!dirs.length) return { area: 'root', paths: [file] };
   const name = CONTAINERS.has(dirs[0]) && dirs[1] ? dirs[1] : dirs[0];
-  const area = slugify(name.replace(/^\./, 'dot-')) || 'general';
+  let area = slugify(name.replace(/^\./, 'dot-')) || 'general';
+  if (RESERVED.has(`${area}.md`)) area = `${area}-area`; // index.md and drafts.md aren't areas
   return { area, paths: [`${dirs.join('/')}/**`] };
 }
 
@@ -177,6 +216,9 @@ export function areaFor(file, lessons) {
 }
 
 export function renderLesson(l) {
+  const bad = l.paths.map((p) => [p, badPath(p) || (p.includes(',') && !p.includes('{') ? 'has a comma' : null)]).find(([, why]) => why);
+  if (!l.paths.length || bad) throw new Error(`lesson "${oneLine(l.title, 80)}" has ${bad ? `path "${oneLine(bad[0], 80)}", which ${bad[1]}` : 'no paths'}`);
+  if (l.topic && !TOPIC_PATTERN.test(l.topic)) throw new Error(`lesson "${oneLine(l.title, 80)}" has topic "${oneLine(l.topic, 60)}"`);
   const lines = [`## ${l.date}: ${oneLine(l.title, 120)}`, `- paths: ${l.paths.join(', ')}`];
   if (l.topic) lines.push(`- topic: ${l.topic}`);
   if (l.from?.length) lines.push(`- from: ${l.from.map((n) => `#${n}`).join(', ')}`);
@@ -200,7 +242,7 @@ export function appendLessons(root, lessons) {
   mkdirSync(dir, { recursive: true });
   const byArea = new Map();
   for (const l of lessons) {
-    if (!AREA_PATTERN.test(l.area)) throw new Error(`"${l.area}" is not a valid area name`);
+    if (!AREA_PATTERN.test(l.area) || RESERVED.has(`${l.area}.md`)) throw new Error(`"${l.area}" is not a valid area name`);
     if (!byArea.has(l.area)) byArea.set(l.area, []);
     byArea.get(l.area).push(l);
   }
@@ -280,9 +322,13 @@ export function parseDrafts(text, file = `${LESSONS_DIR}/${DRAFTS_FILE}`) {
       else cur = { topic: m[1], line: i + 1, fields: {} };
       return;
     }
-    if (!cur) return;
+    if (!cur) {
+      if (line.trim() && !HEADER_LINES.has(line.trim())) errors.push(`${file}:${i + 1}: text above the first draft rule would be lost, because Sureship rebuilds this file: move it into a lesson`);
+      return;
+    }
     const f = line.match(DRAFT_FIELD);
     if (f) cur.fields[f[1]] = f[2];
+    else if (line.trim()) errors.push(`${file}:${i + 1}: draft rule "${cur.topic}" has a line Sureship doesn't know, which would be lost when it rebuilds this file`);
   });
   finish();
   return { drafts, errors };
@@ -294,11 +340,14 @@ export function loadDrafts(root) {
   return parseDrafts(readFileSync(path, 'utf8'));
 }
 
+const DRAFTS_HEAD =
+  '# Draft rules\n\nA mistake that review found on two or more pull requests becomes a draft rule here.\n' +
+  'A person decides each one: `sureship retro accept <topic>` adds it to the review rules,\n' +
+  '`sureship retro reject <topic>` keeps it out. Agents never decide these on their own.\n';
+const HEADER_LINES = new Set(DRAFTS_HEAD.split('\n').map((l) => l.trim()).filter(Boolean));
+
 export function renderDrafts(drafts) {
-  const head =
-    '# Draft rules\n\nA mistake that review found on two or more pull requests becomes a draft rule here.\n' +
-    'A person decides each one: `sureship retro accept <topic>` adds it to the review rules,\n' +
-    '`sureship retro reject <topic>` keeps it out. Agents never decide these on their own.\n';
+  const head = DRAFTS_HEAD;
   if (!drafts.length) return head;
   const body = drafts.map((d) => {
     const lines = [`## ${d.topic}`, `- status: ${d.status}`, `- seen on: ${d.seenOn.map((n) => `#${n}`).join(', ')}`];
