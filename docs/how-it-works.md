@@ -377,8 +377,13 @@ head commit from someone who can write to the repo (admin, maintain or write; a 
 counts by the permission it is built on), not the author and not a bot, as for a sensitive
 path. The rows and paths are then the head's: dropping or rewording a row is such a change.
 So is a change to a file the base already has in a spec'd item's folder, from a pull request
-that isn't its build's. A plan file the base doesn't have yet is the plan's first version and
-asks nobody, so a pull request can land a new concept or spec with a review alone. So a drift
+that isn't its build's, and, once the item has a spec or a program on the base, so is any new
+file there (a `spec.md` beside a program, or a phase the base was missing). A plan file for an
+item with no plan yet is the plan's first version and asks nobody, so a pull request can land a
+new concept or spec with a review alone. A program numbers its verification rows across its
+phases (V1, V2 in the first, V3 in the next), so each row has one answer. A test file a task's
+`Gate:` line names (in a test folder, or named like `a.test.js` or `test_a.py`) may change; a
+script or manifest it names may not. So a drift
 finding is fixed by taking the change out, or by adding the path to its task, passing
 `sureship spec check` again and having a teammate approve the new plan. When the plan changed
 on the base branch after the branch left it, the check refuses until the base branch is
@@ -395,7 +400,10 @@ in a note and doesn't look for named paths that are gone.
 Known limits: the check doesn't read `contradictions.json`; `build open` refuses an open
 report, and the reviewer sees the file in the diff. The deploy check judges a merge by the
 rules and the write permissions of today, so a build pull request merged before 0.3 has no
-verification rows and doesn't pass it.
+verification rows and doesn't pass it. An approval counts when its author isn't the pull
+request's author, so a teammate who pushed the plan change to someone else's branch can approve
+it. `review.planSignoff` lives in `.sureship/config.json`; add that file to `risk.humanSignoff`
+so turning the rule off needs a person too.
 
 ## Lessons
 

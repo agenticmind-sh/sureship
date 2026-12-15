@@ -411,3 +411,52 @@ test('sureship merge refuses a spec\'d pull request with drift', async () => {
   assert.equal(gh.merges.length, 0);
   assert.match(JSON.stringify(r), /drift: src\/billing\/charge\.js is changed/);
 });
+
+test('a gate\'s scripts and manifests aren\'t tests, so changing them is drift', () => {
+  assert.deepEqual(gateFiles('node scripts/check-migrations.js && npm test (package.json) (I1)'), []);
+  assert.deepEqual(gateFiles('node --test src/orders/cancel.test.js, pytest tests/api.py test_refund.py spec/a_spec.rb'), ['src/orders/cancel.test.js', 'tests/api.py', 'test_refund.py', 'spec/a_spec.rb']);
+});
+
+const PROGRAM_TEXT = (phases) => `# Cancel an order: program\n\n## Anchor commit\n\n${ANCHOR}\n\n## Objective\n\nLet a buyer cancel.\n\n## Phases\n\n${phases}\n\n## Out of scope\n\nNone.\n`;
+
+/** A spec'd item planned as a program of two phases, on both sides. */
+function programmed({ second = specText(ANCHOR, { Tasks: '1. The button.\n   Path: src/ui/\n   Gate: test/ui.test.js (I2)', Verification: '| Id | What is checked | How |\n|----|-----------------|-----|\n| V3 | The button shows | test "button" |' }), files = ['src/orders/cancel.js'] } = {}) {
+  const plan = { [`${ITEM}/program.md`]: PROGRAM_TEXT('- phases/01-api.md: the handler\n- phases/02-ui.md: the button'), [`${ITEM}/phases/01-api.md`]: specText(ANCHOR, { Tasks: '1. The handler.\n   Path: new src/orders/cancel.js\n   Gate: node --test test/orders.test.js (I1)' }), [`${ITEM}/phases/02-ui.md`]: second };
+  const gh = specced({ files, head: plan, base: plan });
+  for (const side of [SHA, 'main']) delete gh.blobs[side][`${ITEM}/spec.md`];
+  return gh;
+}
+
+test('a program whose phases reuse a row id is a spec problem, so one answer can\'t cover two checks', async () => {
+  const gh = programmed({ second: specText(ANCHOR, { Tasks: '1. The button.\n   Path: src/ui/\n   Gate: test/ui.test.js (I2)' }) });
+  const r = await runDrift(gh, 7);
+  assert.deepEqual(r.spec.rows.map((x) => x.id), ['V1', 'V2']);
+  assert.deepEqual(r.problems, [`${ITEM}/phases/02-ui.md: verification row V1 is already in an earlier phase: number the rows across the whole program`, `${ITEM}/phases/02-ui.md: verification row V2 is already in an earlier phase: number the rows across the whole program`]);
+});
+
+test('once an item has a plan, a new file beside it is a change of course, in its build or outside it', async () => {
+  // outside the build: a plain pull request adds spec.md beside the approved program
+  const plain = programmed({ files: [`${ITEM}/spec.md`] });
+  plain.pr = pr({ headRef: 'feature/x' });
+  plain.blobs[SHA][`${ITEM}/spec.md`] = specText(ANCHOR, { Tasks: '1. Anything.\n   Path: src/\n   Gate: test/a.test.js (I1)' });
+  plain.blobs[SHA][`${ITEM}/work.json`] = work();
+  const p = await runDrift(plain, 7);
+  assert.equal(p.spec, null);
+  assert.deepEqual(p.signoff, [`the pull request changes ${ITEM}, the record of a work item built from a spec, outside its build's pull request`]);
+  // but a first spec for an item with no plan yet asks nobody
+  const first = specced({ files: [`${ITEM}/spec.md`] });
+  first.pr = pr({ headRef: 'feature/x' });
+  first.blobs[SHA][`${ITEM}/work.json`] = work();
+  delete first.blobs.main[`${ITEM}/spec.md`];
+  assert.deepEqual((await runDrift(first, 7)).signoff, []);
+  // in the build: a phase the program lists but the base was missing
+  const own = programmed();
+  delete own.blobs.main[`${ITEM}/phases/02-ui.md`];
+  assert.deepEqual((await runDrift(own, 7)).signoff, [`the pull request changes the plan it is built from (${ITEM}/phases/02-ui.md)`]);
+  // and spec.md beside the program at the head
+  const both = programmed();
+  both.blobs[SHA][`${ITEM}/spec.md`] = specText(ANCHOR);
+  const b = await runDrift(both, 7);
+  assert.ok(b.problems.includes(`${ITEM} has both spec.md and program.md: keep one`), b.problems.join('\n'));
+  assert.equal(b.signoff.length, 1);
+});

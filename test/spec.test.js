@@ -366,7 +366,7 @@ test('a program passes when every phase passes as a spec, and the invariants are
   const { root, anchor } = await ready();
   writeSpec(root, PROGRAM(anchor), 'program.md');
   const one = { Tasks: '- Handler.\n  Path: src/orders/state.js\n  Gate: t (I1)', Claims: 'None.' };
-  const two = { Tasks: '- Button.\n  Path: new src/orders/button.js\n  Gate: t (I2)', Claims: '- Port: 3000' };
+  const two = { Tasks: '- Button.\n  Path: new src/orders/button.js\n  Gate: t (I2)', Claims: '- Port: 3000', Verification: '| Id | What is checked | How |\n|----|-----------------|-----|\n| V3 | The button shows | test "button" |' };
   writeSpec(root, specText(anchor, one), 'phases/01-api.md');
   writeSpec(root, specText(anchor, two), 'phases/02-ui.md');
   const r = check(root);
@@ -612,7 +612,7 @@ test('a program: phases share its anchor, claims are unique across phases, and e
   writeFileSync(join(root, 'later.txt'), 'x');
   const later = commitAll(root, 'later');
   const one = { Tasks: '- Handler.\n  Path: new src/orders/cancel.js\n  Gate: t (I1)', Claims: '- Port: 3000' };
-  const two = { Tasks: '- Button.\n  Path: src/orders/cancel.js\n  Gate: t (I2)', Claims: '- Port: 3000' };
+  const two = { Tasks: '- Button.\n  Path: src/orders/cancel.js\n  Gate: t (I2)', Claims: '- Port: 3000', Verification: '| Id | What is checked | How |\n|----|-----------------|-----|\n| V3 | The button shows | test "button" |' };
   writeSpec(root, PROGRAM(anchor), 'program.md');
   writeSpec(root, specText(anchor, one), 'phases/01-api.md');
   writeSpec(root, specText(anchor, two), 'phases/02-ui.md');
@@ -723,7 +723,7 @@ test('a path inside a submodule, and a link in phases/, get their own answers', 
   rmSync(join(root, `.sureship/work/${SLUG}/spec.md`));
   writeSpec(root, PROGRAM(at), 'program.md');
   writeSpec(root, specText(at, { Tasks: '- H.\n  Path: src/orders/state.js\n  Gate: t (I1)', Claims: 'None.' }), 'phases/01-api.md');
-  writeSpec(root, specText(at, { Tasks: '- B.\n  Path: src/orders/state.js\n  Gate: t (I2)', Claims: 'None.' }), 'phases/02-ui.md');
+  writeSpec(root, specText(at, { Tasks: '- B.\n  Path: src/orders/state.js\n  Gate: t (I2)', Claims: 'None.', Verification: '| Id | What is checked | How |\n|----|-----------------|-----|\n| V3 | The button shows | test "button" |' }), 'phases/02-ui.md');
   assert.deepEqual(check(root).problems, []);
   symlinkSync('01-api.md', join(root, `.sureship/work/${SLUG}/phases/03-link.md`));
   // a phases/ folder beside spec.md is never read, so it is refused
@@ -767,4 +767,15 @@ test('ranges, names and dotfiles: what the fourth review found to be refused wro
   writeSpec(root, specText(anchor));
   writeSpec(root, 'x', 'phases/.DS_Store');
   assert.deepEqual(check(root).problems, []);
+});
+
+test('a program numbers its verification rows across its phases', async () => {
+  const { root, anchor } = await ready();
+  writeSpec(root, PROGRAM(anchor), 'program.md');
+  writeSpec(root, specText(anchor, { Tasks: '- Handler.\n  Path: src/orders/state.js\n  Gate: t (I1)', Claims: 'None.' }), 'phases/01-api.md');
+  writeSpec(root, specText(anchor, { Tasks: '- Button.\n  Path: new src/orders/button.js\n  Gate: t (I2)', Claims: 'None.' }), 'phases/02-ui.md');
+  assert.deepEqual(check(root).problems, [
+    'phases/02-ui.md: Verification: row V1 is already in phases/01-api.md: number the rows across the whole program, so the review answers each one',
+    'phases/02-ui.md: Verification: row V2 is already in phases/01-api.md: number the rows across the whole program, so the review answers each one',
+  ]);
 });

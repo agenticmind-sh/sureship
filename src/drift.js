@@ -29,9 +29,14 @@ function parseJson(text) {
   }
 }
 
+/** A test file by its name or folder: test/a.js, src/a.test.js, a_spec.rb, test_a.py. */
+const TEST_DIR = new Set(['test', 'tests', '__tests__', 'spec', 'specs', 'e2e']);
+const isTest = (t) => t.split('/').slice(0, -1).some((x) => TEST_DIR.has(x)) || /[._-](test|spec)\.[A-Za-z0-9]{1,6}$/.test(t) || /(^|\/)test_[^/]+\.[A-Za-z0-9]{1,6}$/.test(t);
+
 /**
- * The files a task's `Gate:` line names, such as `test/orders.test.js` in
+ * The test files a task's `Gate:` line names, such as `test/orders.test.js` in
  * "node --test test/orders.test.js (I1)": the build may change the tests its gates run.
+ * A script or a manifest the gate names (scripts/check.js, package.json) isn't one.
  */
 export function gateFiles(gate) {
   const out = [];
@@ -41,6 +46,7 @@ export function gateFiles(gate) {
     if (!t.includes('/') && !/\.[A-Za-z0-9]{1,6}$/.test(t)) continue; // a word, not a file
     if (t.split('/').some((x) => x === '..' || x === '.git' || x === '.sureship')) continue;
     if (!/\.[A-Za-z0-9]{1,6}$/.test(t.split('/').pop())) continue; // a file, never a folder
+    if (!isTest(t)) continue;
     out.push(t);
   }
   return out;
@@ -64,18 +70,25 @@ async function readSpec(read, slug) {
       out.paths.push(...t.paths);
       out.gateFiles.push(...gateFiles(t.gate));
     }
-    out.rows.push(...table.rows.map((r) => ({ id: r.id, cells: r.cells })));
+    for (const r of table.rows) {
+      if (out.rows.some((x) => x.id === r.id)) out.problems.push(`${rel}: verification row ${r.id} is already in an earlier phase: number the rows across the whole program`);
+      else out.rows.push({ id: r.id, cells: r.cells });
+    }
     for (const p of [...tasks.problems, ...table.problems]) out.problems.push(`${rel}: ${p}`);
   };
   const specRel = `${folder}/${SPEC_FILE}`;
+  const programRel = `${folder}/${PROGRAM_FILE}`;
   const spec = await read(specRel);
+  const program = await read(programRel);
   if (spec != null) {
     const out = { file: specRel, paths: [], gateFiles: [], rows: [], problems: [], texts: {} };
     take(specRel, spec, out);
+    if (program != null) {
+      out.texts[programRel] = program;
+      out.problems.push(`${folder} has both ${SPEC_FILE} and ${PROGRAM_FILE}: keep one`);
+    }
     return out;
   }
-  const programRel = `${folder}/${PROGRAM_FILE}`;
-  const program = await read(programRel);
   if (program == null) return null;
   const out = { file: programRel, paths: [], gateFiles: [], rows: [], problems: [], texts: { [programRel]: program } };
   const listed = phasesOf(readSections(program, PROGRAM_SECTION_NAMES).sections.Phases ?? '');
@@ -155,9 +168,11 @@ export async function readPull(gh, pr, files, opts = {}) {
     const building = slug === fromBranch && (atHead?.build?.kind === 'build' || (!atHead && specced(atBase)));
     if ((linked || building) && (specced(atBase) || specced(atHead))) found.push({ slug, atHead, atBase });
     else if (specced(atBase)) {
-      // outside its build, a change to what the base already has for a spec'd item is a change of course
+      // outside its build, a change to what the base already has for a spec'd item is a change of
+      // course; once the item has a plan, so is any new file beside it (a spec beside a program)
       const touched = files.filter((f) => f.startsWith(`${folder}/`)).sort();
       let existing = touched.length > MAX_TOUCHED;
+      if (touched.length && !existing) existing = (await base(`${folder}/${SPEC_FILE}`)) != null || (await base(`${folder}/${PROGRAM_FILE}`)) != null;
       for (const f of touched.slice(0, MAX_TOUCHED)) if (!existing && (await base(f)) != null) existing = true;
       if (existing) signoff.push(`the pull request changes ${folder}, the record of a work item built from a spec, outside its build's pull request`);
     }
@@ -176,8 +191,9 @@ export async function readPull(gh, pr, files, opts = {}) {
   const before = atBase ? await readSpec(base, slug) : null;
   const headPlan = await planTexts(head, slug, now);
   const basePlan = atBase ? await planTexts(base, slug, before) : {};
-  // a change to a plan the base already has goes through a teammate; a new file is the plan's first version
-  const changed = Object.keys(basePlan).filter((f) => headPlan[f] !== basePlan[f]).sort();
+  // a change to a plan the base already has goes through a teammate, a new file beside it included
+  // (a phase the base was missing); a new plan where the base had none is its first version
+  const changed = before ? differ(headPlan, basePlan) : Object.keys(basePlan).filter((f) => headPlan[f] !== basePlan[f]).sort();
   if (changed.length) signoff.push(`the pull request changes the plan it is built from (${listOf(changed)})`);
   // the plan moved on the base branch after this branch left it: the review would read an old one
   if (opts.tip && opts.tip !== baseRef && atBase) {

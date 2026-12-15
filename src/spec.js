@@ -703,6 +703,10 @@ export function checkSpecFiles({ root, read, folder, conceptText, listPhases = n
       else claimed.set(key, ph);
     }
     for (const [id, tasks] of Object.entries(r.gatesFor)) if (tasks.length) mapped.add(id);
+    for (const row of r.rows) {
+      const earlier = all.rows.find((x) => x.id === row.id);
+      if (earlier) problems.push(`${ph}: Verification: row ${row.id} is already in ${earlier.phase}: number the rows across the whole program, so the review answers each one`);
+    }
     all.tasks.push(...r.tasks.map((x) => ({ ...x, phase: ph })));
     all.rows.push(...r.rows.map((x) => ({ ...x, phase: ph })));
     all.claims.push(...r.claims.map((x) => ({ ...x, phase: ph })));
