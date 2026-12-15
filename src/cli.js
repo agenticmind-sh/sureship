@@ -221,7 +221,7 @@ async function main(argv) {
       const [sub, slug] = rest;
       if (sub === 'ready') {
         const r = runConceptReady(root, { slug, log: null });
-        if (args.json) console.log(JSON.stringify({ file: r.file, ok: r.ok, status: r.status, confirmed: r.verified === true, verified: r.verified ?? null, changed: r.changed, problems: r.problems, notes: r.notes }, null, 2));
+        if (args.json) console.log(JSON.stringify({ file: r.file, ok: r.ok, status: r.verified === false ? 'unverified' : r.status, confirmed: r.verified === true, verified: r.verified ?? null, changed: r.changed, problems: r.problems, notes: r.notes }, null, 2));
         else (r.ok ? console.log : console.error)(renderConceptReady(r));
         return r.ok ? 0 : 1;
       }

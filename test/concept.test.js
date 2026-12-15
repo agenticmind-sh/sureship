@@ -393,6 +393,7 @@ test('concept ready and confirm through the CLI', () => {
   writeFileSync(join(root, '.sureship/work', slug, 'confirmation.json'), JSON.stringify({ schema: 'sureship/concept-confirmation@1', slug, file: fileNow, digest, commit: 'c'.repeat(40), by: 'Zach', at: NOW.toISOString(), signature: { alg: 'ed25519', keyId: KEY.keyId, value: 'AAAA' } }));
   const forged = JSON.parse(run('concept', 'ready', slug, '--json').stdout);
   assert.equal(forged.confirmed, false);
+  assert.equal(forged.status, 'unverified');
   assert.equal(forged.verified, false);
   assert.match(run('concept', 'ready', slug).stdout, /its confirmation is unverified/);
   writeFileSync(join(root, conceptFile(slug)), readyConcept({ status: 'ready' }));
@@ -541,11 +542,26 @@ test('ready refuses markdown that hides text from the check', () => {
   assert.deepEqual(problems(readyConcept({ status: 'ready' }).replace('- Partial cancels.\n', '- Partial cancels.\n  and more\n---\n\n> a quote\n---\n')), []);
   // a code span closed on a later line doesn't make a later comment ambiguous
   assert.deepEqual(problems(readyConcept({ status: 'ready' }).replace('Refunding twice if the button is pressed twice.', 'Use `retry\nnow` here.\nSee <!-- n --> it.')), []);
-  // an inline comment that runs past its paragraph, and a comment on a line indented as code
-  const inline = readyConcept({ status: 'ready', questions: '- Who can cancel an order?\n  Answer: the buyer. <!-- n\n\n- Who pays?\n\n-->' });
-  assert.match(problems(inline).join('\n'), /opens mid-line and isn't closed before the paragraph ends/);
-  const code = readyConcept({ status: 'ready' }).replace('Refunding twice if the button is pressed twice.', 'Refunding twice.\n\n    <!-- in code\n\n- Who pays?\n\n-->');
-  assert.match(problems(code).join('\n'), /is on a line indented as code/);
+  // a comment over several lines counts only as a block of its own at column 0 after a blank line
+  const multi = /runs over several lines without starting a line of its own/;
+  const traps = (t) => problems(readyConcept({ status: 'ready' }).replace('Refunding twice if the button is pressed twice.', t)).join('\n');
+  assert.match(qs('- Who can cancel an order?\n  Answer: the buyer. <!-- n\n\n- Who pays?\n\n-->'), multi);
+  assert.match(traps('Refunding twice.\n\n    <!-- in code\n\n- Who pays?\n\n-->'), multi);
+  assert.match(qs('- Who?\n  Answer: me.\n  <!-- note\n- Why?\n  -->'), multi);
+  assert.match(qs('- Who?\n  Answer: me <!--\n- Why?\n  -->'), multi);
+  assert.match(traps('Text <!--\n## Questions ledger\n- Why?\n-->'), multi);
+  assert.deepEqual(traps('Refunding twice.\n\n<!-- a note\nover two lines -->'), '');
+  // a one-line comment in a list item is fine wherever it is indented
+  assert.deepEqual(qs('1. Who can cancel an order?\n    <!-- note -->\n   Answer: the buyer.'), '');
+  assert.deepEqual(traps('1. Use X.\n\n    <!-- why -->'), '');
+  // nested markers at any depth, or after a tab, are nested items
+  for (const q of ['- Who?\n  Answer: me.\n    - Why?', '- Who?\n  Answer: me.\n\t- Why?', '- Who?\n\t- Why?\n\tAnswer: me.', '10. Who?\n    - Why?\n    Answer: me.', '- Who?\n  Answer: me.\n  - Answer: x\n    - c?']) {
+    assert.match(qs(q), /is a list item nested under/, q);
+  }
+  assert.match(inv('- I1: A.\n\t- I2: B.\n\t  Gate: x'), /"I2: B\." is a list item nested/);
+  // a nested Answer or Gate may wrap
+  assert.deepEqual(qs('- Who cancels?\n  - Answer: the buyer,\n    until it ships.'), '');
+  assert.deepEqual(inv('- I1: A.\n  - Gate: a,\n    "b"'), '');
 });
 
 test('confirm refuses a linked confirmation.json before it asks or writes anything', async () => {
