@@ -36,6 +36,7 @@ turn the check off for itself.
 | `baseBranches` | `["main"]` | Pull requests into these branches are guarded. Others pass with a note |
 | `mergeMethod` | `squash` | `merge`, `squash` or `rebase`, used by `merge` |
 | `rules` | `.sureship/rules.md` | The house rules and your project's review rules |
+| `worktrees` | `.sureship/worktrees` | Where `build start` and `fix start` make each build's worktree, one folder per work item. A path inside the project is kept out of git in that clone, so there it must be a folder of its own under `.sureship` that git keeps no files in |
 | `skip.allowed` | `true` | Whether the skip label may be used |
 | `skip.label` | `sureship:skip` | The label that skips the check, with a `Sureship-Skip-Reason:` line |
 | `reviewers.keys` | `[]` | Public keys of the reviewers. Only verdicts signed with one of them count. With none, nothing can pass in `enforce` mode |

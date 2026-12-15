@@ -40,6 +40,7 @@ export const configSchema = {
     baseBranches: { type: 'array', items: { type: 'string', minLength: 1 } },
     mergeMethod: { type: 'string', enum: ['merge', 'squash', 'rebase'] },
     rules: { type: 'string' },
+    worktrees: { type: 'string', minLength: 1 },
     skip: {
       type: 'object',
       additionalProperties: false,

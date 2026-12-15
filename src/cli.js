@@ -23,6 +23,8 @@ import { runDoctor, renderDoctor } from './commands/doctor.js';
 import { runQa } from './commands/qa.js';
 import { runClaimsCheck, renderClaimsCheck } from './commands/claims.js';
 import { claimsSchema } from './claims.js';
+import { runBuildStart, runFixStart, runBuildStop, runBuildOpen, renderBuild, renderStop } from './commands/build.js';
+import { buildResultSchema, buildStopSchema } from './build.js';
 import { verifyDeploy, renderVerify } from './commands/verify-deploy.js';
 import { runLessonsMatch, renderMatch, runLessonsIndex, runLessonsCheck, runRetro, renderRetro, runRetroDecide } from './commands/lessons.js';
 
@@ -63,6 +65,20 @@ Usage:
       file shared with an open pull request is a warning that names both owners. --pr names
       this work item's own pull request (found from the branch, or the Actions run, by
       default). --post also tells the other pull request in a comment.
+  sureship build start <name> [--base <branch>] [--json]
+      Checks the spec and the clash check again, then makes branch sureship/<name> in its own
+      worktree (.sureship/worktrees/<name>, or the settings' "worktrees") and records that the
+      build started. Refuses without a passed spec check and clash check.
+  sureship build stop <name> --file <f> --symbol <s> --expected <e> --actual <a> [--task <n>] [--json]
+      The code contradicts the spec: record it. The build can't open its pull request until
+      the spec is fixed and passes again.
+  sureship build open <name> [--title <t>] [--summary <text>] [--draft] [--json]
+      In the build's worktree: check again, push the branch and open the pull request, its
+      body carrying the spec's verification table, then link the work item to it.
+  sureship fix start <name> [--title <t>] [--base <branch>] [--json]
+  sureship fix open <name> [--title <t>] [--summary <text>] [--draft] [--json]
+      A small change with no spec (review-only path), in its own branch and worktree. Refused
+      past 10 files or 400 changed lines: bigger work gets a spec.
   sureship review prepare <pr>
       Gather what a fresh reviewer needs into .sureship/state/pr-<n>.context.json.
   sureship gates [--pr <n>] [--only a,b]
@@ -140,7 +156,7 @@ function github(root) {
 }
 
 async function main(argv) {
-  const args = parseArgs(argv, { boolean: ['dryRun', 'force', 'post', 'help', 'offline', 'json', 'new', 'fromCode', 'questions', 'program'] });
+  const args = parseArgs(argv, { boolean: ['dryRun', 'force', 'post', 'help', 'offline', 'json', 'new', 'fromCode', 'questions', 'program', 'draft'] });
   const [cmd, ...rest] = args._;
   if (args.version && cmd !== 'qa') return console.log(VERSION); // qa takes --version <v> for the release
   if (!cmd || args.help || cmd === 'help') return console.log(HELP);
@@ -254,6 +270,42 @@ async function main(argv) {
         return 0;
       }
       throw new Error('use `sureship concept ready <name>` or `sureship concept confirm <name>`');
+    }
+    case 'build':
+    case 'fix': {
+      const [sub, slug] = rest;
+      const str = (v) => (typeof v === 'string' ? v : undefined);
+      const config = loadConfig(root);
+      const connect = () => {
+        try {
+          return { gh: github(root), offline: null };
+        } catch (e) {
+          return { gh: null, offline: e.message };
+        }
+      };
+      const done = (r, verb) => {
+        if (args.json) console.log(JSON.stringify(assertValid(r, buildResultSchema, `${cmd} ${verb}`), null, 2));
+        else (r.ok ? console.log : console.error)(renderBuild(r, verb));
+        return r.ok ? 0 : 1;
+      };
+      if (sub === 'start') {
+        const r = cmd === 'build'
+          ? await runBuildStart(root, { slug, ...connect(), config, base: str(args.base) })
+          : await runFixStart(root, { slug, title: str(args.title), config, base: str(args.base) });
+        return done(r, 'start');
+      }
+      if (sub === 'open') {
+        const r = await runBuildOpen(root, { slug, ...connect(), config, title: str(args.title), summary: str(args.summary) ?? '', draft: Boolean(args.draft) });
+        if (r.ok && r.kind !== cmd) r.notes.push(`"${slug}" is a ${r.kind}; \`sureship ${r.kind} open\` does the same`);
+        return done(r, 'open');
+      }
+      if (sub === 'stop' && cmd === 'build') {
+        const r = runBuildStop(root, { slug, file: str(args.file), symbol: str(args.symbol), expected: str(args.expected), actual: str(args.actual), task: args.task ?? null });
+        if (args.json) console.log(JSON.stringify(assertValid(r, buildStopSchema, 'build stop'), null, 2));
+        else console.error(renderStop(r, slug));
+        return 1;
+      }
+      throw new Error(cmd === 'build' ? 'use `sureship build start|stop|open <name>`' : 'use `sureship fix start|open <name>`');
     }
     case 'spec': {
       const [sub, slug] = rest;

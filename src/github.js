@@ -143,6 +143,23 @@ export class GitHub {
     return list.map(normalizePR);
   }
 
+  /** The open pull request from `branch` in this repository, or null. */
+  async findOpenPull(branch) {
+    const owner = this.repo.split('/')[0];
+    const list = await this.request('GET', this.r(`/pulls?state=open&head=${encodeURIComponent(`${owner}:${branch}`)}&per_page=1`));
+    return list?.length ? normalizePR(list[0]) : null;
+  }
+
+  /** Replace a pull request's body. */
+  async updatePullBody(number, body) {
+    return normalizePR(await this.request('PATCH', this.r(`/pulls/${number}`), { body }));
+  }
+
+  /** Open a pull request from `head` into `base`. */
+  async createPull({ title, head, base, body, draft = false }) {
+    return normalizePR(await this.request('POST', this.r('/pulls'), { title, head, base, body, draft }));
+  }
+
   /** The pull requests GitHub ties to a commit (for a rebase merge, the one it came from). */
   async commitPulls(sha) {
     const list = await this.request('GET', this.r(`/commits/${sha}/pulls?per_page=100`), undefined, { allow404: true });

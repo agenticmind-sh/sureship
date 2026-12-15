@@ -33,6 +33,19 @@ export const workSchema = {
     owner: { type: ['string', 'null'] },
     pr: { type: ['integer', 'null'], min: 1 },
     createdAt: { type: 'string', minLength: 1 },
+    build: {
+      type: 'object',
+      required: ['kind', 'branch', 'base', 'startedAt'],
+      additionalProperties: false,
+      properties: {
+        kind: { type: 'string', enum: ['build', 'fix'] },
+        branch: { type: 'string', pattern: '^sureship/[a-z0-9][a-z0-9-]{0,62}$' },
+        base: { type: 'string', minLength: 1 },
+        startedAt: { type: 'string', minLength: 1 },
+        by: { type: ['string', 'null'] },
+        spec: { type: 'string', pattern: '^sha256:[0-9a-f]{64}$' },
+      },
+    },
     passed: {
       type: 'object',
       additionalProperties: false,
@@ -170,7 +183,7 @@ export function linkWork(root, slug, pr) {
   return { work, changed: true };
 }
 
-function saveWork(root, work) {
+export function saveWork(root, work) {
   const file = join(workDir(root, work.slug), WORK_FILE);
   assertValid(work, workSchema, file);
   writeJson(file, work);
@@ -352,7 +365,9 @@ function stageWait(stage, item, work, ctx) {
       break;
     }
     case 'build':
-      waitsOn = slug ? `a pull request: link it with \`sureship work link ${slug} <pr>\`` : 'a pull request';
+      if (!slug) waitsOn = 'a pull request';
+      else if (work.build) waitsOn = `the build on ${work.build.branch} to open its pull request: \`sureship build open ${slug}\` in its worktree`;
+      else waitsOn = `the build to start: \`sureship build start ${slug}\` (once started, its record is on branch sureship/${slug}: run status in its worktree)`;
       break;
     case 'review':
       if (!pr) waitsOn = 'a pull request to review';
