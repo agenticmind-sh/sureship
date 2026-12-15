@@ -21,7 +21,7 @@ import { insideProject } from '../tree.js';
 import { signers } from './concept.js';
 import { runSpecCheck } from './spec.js';
 import { runClaimsCheck } from './claims.js';
-import { branchFor, worktreeFor, excludeLocally, loadContradictions, saveContradictions, reportedContradictions, openContradictions, renderContradiction, pullBody, contradictionsFile, FIX_LIMITS, VERIFICATION_MARK } from '../build.js';
+import { branchFor, worktreeFor, excludeLocally, loadContradictions, saveContradictions, reportedContradictions, openContradictions, renderContradiction, pullBody, contradictionsFile, FIX_LIMITS, BODY_MARK, tableMatches } from '../build.js';
 
 /** A path with a build stage builds from a spec; any other path is a fix. work.json can't say otherwise. */
 const kindOf = (work) => (PATHS[work.path].includes('build') ? 'build' : 'fix');
@@ -32,14 +32,22 @@ const kindOf = (work) => (PATHS[work.path].includes('build') ? 'build' : 'fix');
  * only on its branch. Null when the base doesn't have the item.
  */
 function pathOnBase(root, base, slug) {
-  for (const ref of [`origin/${base}`, base]) {
-    if (!tryGit(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], root)) continue;
+  // where the branch left the base first (the build started there), then the base itself
+  const refs = [];
+  for (const b of [base, `origin/${base}`]) {
+    if (!tryGit(['rev-parse', '--verify', '--quiet', `${b}^{commit}`], root)) continue;
+    const fork = tryGit(['merge-base', 'HEAD', b], root);
+    if (fork) refs.push(fork.trim());
+    refs.push(b);
+  }
+  for (const ref of refs) {
     const text = tryGit(['show', `${ref}:${workFile(slug, WORK_FILE)}`], root);
-    if (text == null) return null;
+    if (text == null) continue;
     try {
-      return JSON.parse(text).path ?? null;
+      const path = JSON.parse(text).path;
+      if (typeof path === 'string') return path;
     } catch {
-      return null;
+      // not readable there: try the next
     }
   }
   return null;
@@ -250,6 +258,17 @@ function pushBranch(root, branch) {
   git(['push', '--quiet', '-u', 'origin', branch], root);
 }
 
+/** The one commit the remote doesn't have is the link to #pr, and it changes only work.json. */
+function onlyTheLink(root, branch, slug, pr) {
+  const remote = `refs/remotes/origin/${branch}`;
+  if (!tryGit(['rev-parse', '--verify', '--quiet', remote], root)) return false;
+  const shas = (tryGit(['rev-list', `${remote}..HEAD`], root) || '').split('\n').filter(Boolean);
+  if (shas.length !== 1) return false;
+  const subject = (tryGit(['log', '-1', '--format=%s', shas[0]], root) || '').trim();
+  const files = (tryGit(['diff-tree', '--no-commit-id', '--name-only', '-r', shas[0]], root) || '').split('\n').filter(Boolean);
+  return subject === `Link ${slug} to #${pr}` && files.length === 1 && files[0] === workFile(slug, WORK_FILE);
+}
+
 /** Commits on the branch that its remote copy doesn't have yet (or no remote copy at all). */
 function unpushed(root, branch) {
   const remote = `refs/remotes/origin/${branch}`;
@@ -293,9 +312,9 @@ export async function runBuildOpen(root, { slug, gh, offline = null, config = {}
     return out;
   }
   if (work.pr) {
-    // opened before: only a push the last run couldn't make is left to do
-    if (!unpushed(root, out.branch)) {
-      out.problems.push(`work item "${slug}" already has pull request #${work.pr}`);
+    // opened before: only the link commit, which the last run couldn't push, may be left to do
+    if (!onlyTheLink(root, out.branch, slug, work.pr)) {
+      out.problems.push(`work item "${slug}" already has pull request #${work.pr}${unpushed(root, out.branch) ? ': push later commits with `git push`; the review checks them' : ''}`);
       return out;
     }
     const open = gh ? await gh.findOpenPull(out.branch) : null;
@@ -347,7 +366,13 @@ export async function runBuildOpen(root, { slug, gh, offline = null, config = {}
   push(root, out.branch);
   const body = pullBody({ work, kind, specFile: r?.spec.file, specDigest: r?.spec.digest, anchor: r?.spec.anchor, tasks: r?.spec.tasks ?? [], rows: r?.spec.rows ?? [], summary });
   if (pr) {
-    out.notes.push(`#${pr.number} was already open for ${out.branch}: linked it, and left its body as it is${kind === 'build' && !String(pr.body ?? '').includes(VERIFICATION_MARK) ? '. Its body has no verification table: the review needs one, so add it from the spec' : ''}`);
+    if (kind === 'build' && !tableMatches(pr.body, r.spec.rows)) {
+      // opened by hand: the body gets the spec's table, the author's words kept above it
+      const own = String(pr.body ?? '').includes(BODY_MARK) ? '' : String(pr.body ?? '');
+      const fresh = pullBody({ work, kind, specFile: r.spec.file, specDigest: r.spec.digest, anchor: r.spec.anchor, tasks: r.spec.tasks, rows: r.spec.rows, summary: summary || own });
+      await gh.updatePullBody(pr.number, fresh);
+      out.notes.push(`#${pr.number} was already open for ${out.branch}: linked it, and put the spec's verification table in its body`);
+    } else out.notes.push(`#${pr.number} was already open for ${out.branch}: linked it, and left its body as it is`);
   } else pr = await gh.createPull({ title: String(title || work.title), head: out.branch, base: out.base, body, draft: Boolean(draft) });
   linkWork(root, slug, pr.number);
   commitIn(root, [workFile(slug, WORK_FILE)], `Link ${slug} to #${pr.number}`);

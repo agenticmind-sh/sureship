@@ -45,6 +45,11 @@ class FakeGitHub {
   async findOpenPull(branch) {
     return this.opened.find((p) => p.head === branch) ?? null;
   }
+  async updatePullBody(number, body) {
+    const pr = this.opened.find((p) => p.number === number);
+    pr.body = body;
+    return pr;
+  }
   async createPull(p) {
     const pr = { ...p, number: 40 + this.opened.length, url: `https://github.com/${REPO}/pull/${40 + this.opened.length}` };
     this.opened.push(pr);
@@ -297,6 +302,10 @@ test('build open goes by the path, not by what work.json says the build is', asy
   assert.equal(p.ok, false);
   assert.equal(p.kind, 'build');
   assert.match(p.problems[0], /puts "cancel-order" on the review-only path, but main has it on the full path/);
+  // even when origin's main doesn't have the item yet: the branch point does
+  git(wt, 'update-ref', 'refs/remotes/origin/main', git(wt, 'rev-list', '--max-parents=0', 'HEAD'));
+  const behind = await runBuildOpen(wt, { slug: SLUG, gh, config: CONFIG, env: ENV, push: pushes().push });
+  assert.match(behind.problems[0], /but main has it on the full path/);
   assert.equal(gh.opened.length, 0);
   // and a pull request can't be linked by hand in place of the build
   const { root: other } = await buildReady();
@@ -369,6 +378,29 @@ test('build open after a failed push: the pull request is kept, and a second run
   assert.equal(stepHolds(itemForWork(wt, loadWork(wt, SLUG), ctx), 'build', ctx).ok, true);
   const third = await runBuildOpen(wt, { slug: SLUG, gh, config: CONFIG, env: ENV, push });
   assert.match(third.problems[0], /already has pull request #40/);
+  // later commits aren't pushed by build open, which would skip its checks
+  runBuildStop(wt, { slug: SLUG, file: 'src/orders/state.js', symbol: 'states', expected: 'e', actual: 'a', now: NOW });
+  writeFileSync(join(wt, 'src/orders/more.js'), 'y\n');
+  commitAll(wt, 'more');
+  const later = await runBuildOpen(wt, { slug: SLUG, gh, config: CONFIG, env: ENV, push });
+  assert.equal(later.ok, false);
+  assert.match(later.problems[0], /already has pull request #40: push later commits with `git push`/);
+  assert.deepEqual(calls, ['sureship/cancel-order']);
+});
+
+test('a pull request opened by hand for the branch gets the spec\'s table in its body', async () => {
+  const { root } = await buildReady();
+  const { worktree: wt } = await start(root);
+  writeFileSync(join(wt, 'src/orders/cancel.js'), 'x\n');
+  commitAll(wt, 'cancel');
+  const gh = new FakeGitHub();
+  gh.opened.push({ number: 5, head: 'sureship/cancel-order', baseRef: 'main', body: `My words.\n${VERIFICATION_MARK}\n| Id | What | How | Result |\n|---|---|---|---|\n| V1 | x | y | pass |` });
+  const r = await runBuildOpen(wt, { slug: SLUG, gh, config: CONFIG, env: ENV, push: pushes().push });
+  assert.equal(r.ok, true, r.problems.join('\n'));
+  assert.equal(r.pr, 5);
+  assert.match(r.notes.join('\n'), /put the spec's verification table in its body/);
+  assert.deepEqual(tableInBody(gh.opened[0].body).map((x) => [x.id, x.result]), [['V1', ''], ['V2', '']]);
+  assert.match(gh.opened[0].body, /^My words\.$/m);
 });
 
 test('a retried build open pushes only for the pull request GitHub has open for the branch', async () => {
@@ -382,7 +414,7 @@ test('a retried build open pushes only for the pull request GitHub has open for 
   const { calls, push } = pushes();
   const r = await runBuildOpen(wt, { slug: SLUG, gh: new FakeGitHub(), config: CONFIG, env: ENV, push });
   assert.equal(r.ok, false);
-  assert.match(r.problems[0], /linked to #77, but no pull request is open for sureship\/cancel-order/);
+  assert.match(r.problems[0], /already has pull request #77: push later commits with `git push`/);
   assert.deepEqual(calls, []);
 });
 
@@ -399,4 +431,15 @@ test('build open refuses a pull request already open into another base before it
   assert.match(r.problems[0], /#3 is already open for sureship\/cancel-order, but into release, not main/);
   assert.deepEqual(calls, []);
   assert.throws(() => runBuildStop(wt, { slug: SLUG, file: 'a.js', symbol: 's', expected: 'e', actual: 'a', task: true }), /--task needs a task number/);
+});
+
+test('a relative worktrees folder outside the project is fine', async () => {
+  const { root } = await buildReady();
+  const name = `../${root.split(/[\\/]/).pop()}-wt`;
+  const r = await start(root, { config: { ...CONFIG, worktrees: name } });
+  assert.equal(r.ok, true, r.problems.join('\n'));
+  assert.equal(r.worktree, join(root, name, SLUG));
+  assert.ok(!existsSync(join(root, '.git/info/exclude')) || !readFileSync(join(root, '.git/info/exclude'), 'utf8').includes('..'));
+  git(root, 'worktree', 'remove', '--force', r.worktree);
+  rmSync(join(root, name), { recursive: true, force: true });
 });

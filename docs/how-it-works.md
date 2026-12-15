@@ -315,9 +315,12 @@ closes the report.
 empty change, an open contradiction, and anything `build start` would refuse. Then it pushes the
 branch, opens the pull request (or finds the one already open for the branch), links the work
 item to it, and commits and pushes that link. If that last push fails, the pull request stays
-open and linked, and running `build open` again pushes the branch. Whether an item is a build or
+open and linked, and running `build open` again pushes that one commit; later commits are
+pushed with `git push`, and the review checks them. A pull request already open for the branch
+(say, one opened by hand) is linked, and its body gets the spec's verification table, the
+author's own words kept above it. Whether an item is a build or
 a fix comes from its path, never from what `work.json` says, and a build's path is the one the
-base branch has: the branch can't change it. On a path with a build stage the pull request
+base branch has where the branch left it: the branch can't change it. On a path with a build stage the pull request
 comes from the build, so `sureship work link`, and `work new --pr`, refuse there. The body carries the spec's verification table,
 one row per spec row with an empty Result column for the review, after a
 `<!-- sureship:verification -->` marker. The pull request is the build stage's proof.

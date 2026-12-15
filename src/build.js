@@ -9,7 +9,6 @@
 import { join, isAbsolute, resolve } from 'node:path';
 import { readFileSync, writeFileSync, mkdirSync, appendFileSync, existsSync, renameSync } from 'node:fs';
 import { assertValid } from './schema.js';
-import { insideProject } from './tree.js';
 import { workFile } from './work.js';
 import { tryGit } from './git.js';
 
@@ -57,7 +56,7 @@ export function branchFor(slug) {
 /** The folder of the work item's worktree: the settings' "worktrees" (inside the project by default). */
 export function worktreeFor(root, slug, config = {}) {
   const base = config.worktrees || DEFAULT_WORKTREES;
-  return isAbsolute(base) ? join(base, slug) : resolve(root, insideProject(base), slug);
+  return isAbsolute(base) ? join(base, slug) : resolve(root, base, slug);
 }
 
 /**
@@ -198,6 +197,12 @@ export function pullBody({ work, kind, specFile = null, specDigest = null, ancho
 }
 
 /** The rows of the verification table in a pull request body, or null when it has none. */
+/** Whether a body's verification table is the spec's rows, with no result filled in yet. */
+export function tableMatches(body, rows) {
+  const found = tableInBody(body);
+  return Boolean(found) && found.length === rows.length && found.every((f, i) => f.id === rows[i].id && f.result === '');
+}
+
 export function tableInBody(body) {
   const text = String(body ?? '');
   const at = text.lastIndexOf(VERIFICATION_MARK); // ours comes after the author's words

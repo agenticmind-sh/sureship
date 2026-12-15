@@ -150,6 +150,11 @@ export class GitHub {
     return list?.length ? normalizePR(list[0]) : null;
   }
 
+  /** Replace a pull request's body. */
+  async updatePullBody(number, body) {
+    return normalizePR(await this.request('PATCH', this.r(`/pulls/${number}`), { body }));
+  }
+
   /** Open a pull request from `head` into `base`. */
   async createPull({ title, head, base, body, draft = false }) {
     return normalizePR(await this.request('POST', this.r('/pulls'), { title, head, base, body, draft }));
