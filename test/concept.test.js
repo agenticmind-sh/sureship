@@ -542,8 +542,8 @@ test('ready refuses markdown that hides text from the check', () => {
   assert.deepEqual(problems(readyConcept({ status: 'ready' }).replace('- Partial cancels.\n', '- Partial cancels.\n  and more\n---\n\n> a quote\n---\n')), []);
   // a code span closed on a later line doesn't make a later comment ambiguous
   assert.deepEqual(problems(readyConcept({ status: 'ready' }).replace('Refunding twice if the button is pressed twice.', 'Use `retry\nnow` here.\nSee <!-- n --> it.')), []);
-  // a comment over several lines counts only as a block of its own at column 0 after a blank line
-  const multi = /runs over several lines without starting a line of its own/;
+  // a comment over several lines counts only when it starts its line at column 0
+  const multi = /runs over several lines without starting its line at column 0/;
   const traps = (t) => problems(readyConcept({ status: 'ready' }).replace('Refunding twice if the button is pressed twice.', t)).join('\n');
   assert.match(qs('- Who can cancel an order?\n  Answer: the buyer. <!-- n\n\n- Who pays?\n\n-->'), multi);
   assert.match(traps('Refunding twice.\n\n    <!-- in code\n\n- Who pays?\n\n-->'), multi);
@@ -551,6 +551,24 @@ test('ready refuses markdown that hides text from the check', () => {
   assert.match(qs('- Who?\n  Answer: me <!--\n- Why?\n  -->'), multi);
   assert.match(traps('Text <!--\n## Questions ledger\n- Why?\n-->'), multi);
   assert.deepEqual(traps('Refunding twice.\n\n<!-- a note\nover two lines -->'), '');
+  assert.deepEqual(traps('Refunding twice.\n<!-- a -->\n<!-- b\nc -->'), '');
+  // an empty marker starts an item whose text is on the next line
+  assert.match(qs('- Who?\n  Answer: me.\n-\n  Why?'), /an open question: "Why\?"/);
+  assert.match(inv('- I1: A.\n  Gate: x\n-\n  I2: B.'), /Invariants: I2 has no gate/);
+  assert.match(qs('- Who?\n  Answer: me.\n  -\n    Why?'), /"Why\?" is a list item nested/);
+  assert.match(qs('1. Who?\n   Answer: me.\n2.\n   Why?'), /an open question: "Why\?"/);
+  // the blank template filled in by typing under each heading, with its comments left in place
+  let filled = blankConcept('Cancel an order').replace('status: exploring', 'status: ready');
+  for (const [h, t] of [['Problem', 'Support cancels by hand.'], ['What exists', 'src/orders/.'], ['Options', '1. A button.'], ['Decisions', '1. A button.'], ['Invariants', '- I1: A. Gate: test/a.test.js'], ['Questions ledger', '- Who cancels? Answer: the buyer.'], ['Traps', 'Refunding twice.'], ['Breakdown', '1. The endpoint.'], ['Parked', 'Nothing.']]) {
+    filled = filled.replace(`## ${h}\n`, `## ${h}\n${t}\n`);
+  }
+  assert.deepEqual(problems(filled), []);
+  // a long item is read in linear time
+  const t0 = Date.now();
+  questionsOf(`- Who?\n  Answer: me.\n${'  more text\n'.repeat(20000)}`);
+  assert.ok(Date.now() - t0 < 2000);
+  // a quote is never part of the item above it
+  assert.match(qs('- Who?\n  Answer: me.\n> - Why?'), /"> - Why\?" is not a list item/);
   // a one-line comment in a list item is fine wherever it is indented
   assert.deepEqual(qs('1. Who can cancel an order?\n    <!-- note -->\n   Answer: the buyer.'), '');
   assert.deepEqual(traps('1. Use X.\n\n    <!-- why -->'), '');

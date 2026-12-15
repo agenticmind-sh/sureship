@@ -108,7 +108,8 @@ export function parseFrontMatter(lines) {
 
 // ---- list items ----------------------------------------------------------------
 
-const ITEM_RE = /^ {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+(.*)$/;
+// a marker with nothing after it is an item too: its text starts on the next line
+const ITEM_RE = /^ {0,3}(?:[-*+]|\d{1,9}[.)])(?:[ \t]+(.*)|[ \t]*)$/;
 
 /**
  * The top-level list items of a section body, as reader-visible text (comments and fenced
@@ -123,23 +124,29 @@ export function listItems(body) {
   let cur = null;
   let sub = null;
   let blank = false;
-  const add = (to, line) => {
-    to.lines.push(line.trim());
-    to.text = to.lines.join('\n');
+  const head = (m, line) => {
+    const text = (m[3] ?? '').trim();
+    return { lines: [text], indent: text ? line.length - m[3].length : line.length + 1 };
+  };
+  // an item whose marker stood alone takes its first text line as its head
+  const push = (to, text) => {
+    if (to.lines.length === 1 && !to.lines[0]) to.lines[0] = text;
+    else to.lines.push(text);
   };
   for (const line of lines) {
     const m = ANY_ITEM_RE.exec(line);
     // any list marker indented past the top level, however deep, is a nested item: the check
     // is stricter than a markdown reader here, so nothing nested can pass as the item's own
     if (m && cur && (leading(line) >= cur.indent || leading(line) > 3)) {
-      sub = { text: m[3].trim(), lines: [m[3].trim()], indent: line.length - m[3].length };
+      sub = head(m, line);
       cur.nested.push(sub);
-      add(cur, line);
+      cur.lines.push(line.trim());
       blank = false;
       continue;
     }
     if (m && leading(line) <= 3) {
-      cur = { text: m[3].trim(), lines: [m[3].trim()], own: [m[3].trim()], nested: [], indent: line.length - m[3].length };
+      cur = { ...head(m, line), own: null, nested: [] };
+      cur.own = [cur.lines[0]];
       sub = null;
       items.push(cur);
       blank = false;
@@ -149,13 +156,21 @@ export function listItems(body) {
       blank = true;
       continue;
     }
-    if (cur && (!blank || /^ {2,}/.test(line))) {
-      if (sub && leading(line) >= sub.indent) add(sub, line);
+    // a quote is a block of its own, never part of the item above it
+    if (cur && !/^ {0,3}>/.test(line) && (!blank || /^ {2,}/.test(line))) {
+      const text = line.trim();
+      if (sub && leading(line) >= sub.indent) push(sub, text);
       else {
         sub = null;
-        cur.own.push(line.trim());
+        if (cur.own.length === 1 && !cur.own[0]) {
+          cur.own[0] = text;
+          cur.lines[0] = text;
+        } else {
+          cur.own.push(text);
+          cur.lines.push(text);
+        }
       }
-      add(cur, line);
+      if (sub) cur.lines.push(text);
       blank = false;
       continue;
     }
@@ -163,10 +178,14 @@ export function listItems(body) {
     sub = null;
     blank = false;
   }
+  for (const it of items) {
+    it.text = it.lines.join('\n');
+    for (const n of it.nested) n.text = n.lines.join('\n');
+  }
   return items;
 }
 
-const ANY_ITEM_RE = /^( *)([-*+]|\d{1,9}[.)])[ \t]+(.*)$/;
+const ANY_ITEM_RE = /^( *)([-*+]|\d{1,9}[.)])(?:[ \t]+(.*)|[ \t]*)$/;
 
 /** The line with its leading tabs expanded to the next multiple of four columns. */
 function expandLead(line) {
@@ -195,6 +214,11 @@ function outsideItems(body) {
       inItem = true;
       blank = false;
     } else if (!line.trim()) blank = true;
+    else if (/^ {0,3}>/.test(line)) {
+      inItem = false;
+      blank = false;
+      loose.push(line.trim());
+    }
     else if (/^ {0,3}#{3,6}([ \t]|$)/.test(line) && !/\?[ \t]*#*[ \t]*$/.test(line)) {
       inItem = false;
       blank = false;
@@ -224,7 +248,7 @@ const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})(.*)$/;
  * unclosed is the line of a comment that never closes, which hides everything after it, and
  * ambiguous { line, why } a comment whose reach a reader may see differently: one that starts
  * inside a code span running over several lines ('span'), or one that runs over several lines
- * without being a block of its own at column 0 after a blank line ('multiline').
+ * without starting its line at column 0 ('multiline').
  */
 export function stripComments(text) {
   const raw = String(text ?? '');
@@ -291,10 +315,10 @@ export function stripComments(text) {
       }
       if (line.startsWith('<!--', k)) {
         if (tick != null) ambiguous ??= { line: i + 1, why: 'span' };
-        // a comment that runs over several lines hides them only as a block of its own: at the
-        // start of a line, at column 0, after a blank line. Anywhere else (mid-line, in a list
-        // item or a quote, indented) a reader may end it sooner and see what follows.
-        commentBlock = k === 0 && !kept && (i === 0 || !lines[i - 1].trim() || /^ {0,3}(#{1,6}[ \t]|---[ \t]*$)/.test(lines[i - 1]));
+        // a comment that runs over several lines hides them only as a block of its own, starting
+        // its line at column 0: a reader then hides everything up to -->. Anywhere else (mid-line,
+        // in a list item or a quote, indented) a reader may end it sooner and see what follows.
+        commentBlock = k === 0 && !kept;
         comment = i + 1;
         k += 4;
         if (line.startsWith('>', k) || line.startsWith('->', k)) {
@@ -462,9 +486,9 @@ export function checkConceptReady(text, { file = CONCEPT_FILE } = {}) {
     const { line, why } = parsed.ambiguousComment;
     const what = {
       span: 'starts where a `code span` may still be open from an earlier line',
-      multiline: 'runs over several lines without starting a line of its own at column 0 after a blank line, so a reader may end it sooner',
+      multiline: 'runs over several lines without starting its line at column 0, so a reader may end it sooner',
     }[why];
-    problems.push(`line ${line}: an HTML comment ${what}, so it's unclear what a reader sees: close the comment on the line it opens, or start it at column 0 after a blank line, and keep code spans on one line`);
+    problems.push(`line ${line}: an HTML comment ${what}, so it's unclear what a reader sees: close the comment on the line it opens, or start it at column 0, and keep code spans on one line`);
   }
   const oddLines = new Set(parsed.odd.map((o) => o.line));
   for (const h of parsed.setext) {

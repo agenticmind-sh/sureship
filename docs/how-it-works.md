@@ -156,8 +156,7 @@ skill (`/sureship:idea`) fills it in with you, one question at a time.
   section but isn't one, any line underlined with `---` or `===` (a reader takes it for a
   heading), a code block or comment that never closes, a comment whose reach a reader may see
   differently (one that starts inside a code span running over two lines, or one that runs
-  over several lines without being a block of its own at column 0 after a blank line), and
-  unknown front matter;
+  over several lines without starting its line at column 0), and unknown front matter;
 - an open question: a list item in the questions ledger with no `Answer:` line, or one whose
   answer is still a placeholder such as TBD, and any text in the ledger that isn't a list
   item (move a question that can wait to Parked), and a `###` subheading that asks a
