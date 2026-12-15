@@ -203,7 +203,7 @@ async function main(argv) {
         const { draft, rulesFile } = runRetroDecide(root, config, { topic, decision: first, by: typeof args.by === 'string' ? args.by : undefined });
         console.log(
           draft.status === 'accepted'
-            ? `sureship retro: accepted "${draft.topic}" and added it to ${rulesFile}. Commit ${rulesFile} and .sureship/lessons/drafts.md.`
+            ? `sureship retro: accepted "${draft.topic}" and added this rule to ${rulesFile}:\n  ${draft.rule}\nCommit ${rulesFile} and .sureship/lessons/drafts.md.`
             : `sureship retro: kept "${draft.topic}" out of the review rules. Commit .sureship/lessons/drafts.md.`,
         );
         return 0;

@@ -8,7 +8,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   parseArea, loadLessons, matchLessons, defaultArea, areaFor, renderLesson, appendLessons, renderIndex, writeIndex,
-  indexIsCurrent, parseDrafts, renderDrafts, oneLine, slugify,
+  indexIsCurrent, parseDrafts, renderDrafts, oneLine, slugify, plainFile,
 } from '../src/lessons.js';
 import { runLessonsMatch, renderMatch, runLessonsCheck, runRetro, renderRetro, runRetroDecide, topicOf, addRule } from '../src/commands/lessons.js';
 import { findVerdicts, renderComment } from '../src/verdict.js';
@@ -413,6 +413,10 @@ test('accepting a draft rule takes the rule as a person tightened it in the newe
   // the same line is never added twice, and a heading with stray spaces still counts
   assert.equal(addRule('## Rules from lessons  \n\n- A.\n', '- A.'), '## Rules from lessons  \n\n- A.\n');
   assert.equal(addRule('## Rules from lessons  \n\n- A.\n', '- B.'), '## Rules from lessons  \n\n- A.\n- B.\n');
+  const once = addRule('# R\n', '- X. (topic t, seen on #1, #2)');
+  assert.equal(addRule(once, '- X. (topic t, seen on #1, #2, #3)'), once, 'a rule for the same topic is added once');
+  assert.equal(plainFile(' a.js'), null);
+  assert.equal(plainFile('./src/a.js'), 'src/a.js');
 });
 
 test('the CLI matches lessons, checks them, and decides draft rules', () => {
@@ -434,6 +438,6 @@ test('the CLI matches lessons, checks them, and decides draft rules', () => {
   writeFileSync(join(root, '.sureship/lessons/drafts.md'), renderDrafts([{ topic: 'migration-lock', status: 'draft', seenOn: [4, 9], paths: ['db/migrations/**'], rule: 'Build indexes concurrently.', decided: null }]));
   const a = run('retro', 'accept', 'migration-lock', '--by', 'Ana');
   assert.equal(a.status, 0, a.stderr);
-  assert.match(a.stdout, /accepted "migration-lock" and added it to \.sureship\/rules\.md/);
+  assert.match(a.stdout, /accepted "migration-lock" and added this rule to \.sureship\/rules\.md:\n  Build indexes concurrently on tables with traffic\./);
   assert.match(run('retro', 'reject', 'Bad Topic').stderr, /name the draft rule by its topic/);
 });

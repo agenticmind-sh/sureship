@@ -40,7 +40,7 @@ export function baseTree(root, baseRef) {
   if (!/^[A-Za-z0-9._][A-Za-z0-9._/-]*$/.test(String(baseRef || ''))) {
     return { tree: projectTree(root), from: 'working tree', warning: `the base branch name "${baseRef}" looks wrong, so lessons were read from the checked-out files` };
   }
-  tryGit(['fetch', '--quiet', '--no-tags', 'origin', baseRef], root);
+  tryGit(['fetch', '--quiet', '--no-tags', 'origin', `+refs/heads/${baseRef}:refs/remotes/origin/${baseRef}`], root);
   const sha = tryGit(['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${baseRef}^{commit}`], root);
   if (sha) return { tree: projectTree(root, sha), from: `origin/${baseRef}` };
   return { tree: projectTree(root), from: 'working tree', warning: `origin/${baseRef} isn't in this clone, so lessons were read from the checked-out files, which the pull request can change` };

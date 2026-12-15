@@ -81,7 +81,7 @@ export function badPath(glob) {
 /** A finding's file, if it is a plain path inside the project that is safe to make a lesson path from. */
 export function plainFile(file) {
   const f = String(file ?? '').replace(/^\.\//, '');
-  if (!f || /[\u0000-\u001f\u007f`,{}*?[\]]/.test(f) || f.startsWith('/') || f.split('/').some((p) => p === '..' || p === '')) return null;
+  if (!f || /[\u0000-\u001f\u007f`,{}*?[\]]/.test(f) || f.startsWith('/') || f.split('/').some((p) => p === '..' || p.trim() !== p || p === '')) return null;
   return f;
 }
 

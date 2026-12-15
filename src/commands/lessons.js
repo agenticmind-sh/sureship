@@ -185,7 +185,8 @@ const RULES_HEADING = '## Rules from lessons';
 /** Put a rule line at the end of the "Rules from lessons" section, adding the section if needed. */
 export function addRule(text, line) {
   const lines = text.replace(/\s+$/, '').split('\n');
-  if (lines.some((l) => l.trim() === line.trim())) return lines.join('\n') + '\n'; // already there
+  const key = line.match(/\(topic [a-z0-9-]+,/)?.[0];
+  if (lines.some((l) => l.trim() === line.trim() || (key && l.includes(key)))) return lines.join('\n') + '\n'; // already there
   const at = lines.findIndex((l) => l.trim() === RULES_HEADING);
   if (at === -1) {
     lines.push('', RULES_HEADING, '', 'Rules that review found broken on more than one pull request, accepted by a person.', '', line);
