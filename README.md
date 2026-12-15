@@ -84,7 +84,8 @@ machine and adds the public key to the settings. Commit the files, merge them, t
 
 `status` shows every piece of work, its stage and what it waits on. After a merge,
 `/sureship:retro 42` turns what the review found into lessons that later reviews of the same
-files read.
+files read. Before a release, `/sureship:qa v1.3.0` writes a QA checklist of everything merged
+since that tag, with what to test and how, grouped by area.
 
 The same steps work from a terminal with `npx sureship <command>`; run `npx sureship --help`.
 
@@ -96,8 +97,8 @@ The same steps work from a terminal with `npx sureship <command>`; run `npx sure
 
 ## What's next
 
-0.2 adds a QA checklist (`status`, work items, lessons and `doctor` are in). 0.3 adds `spec`, `build` and
-`fix`. See the [changelog](CHANGELOG.md).
+0.2 adds the deploy check (`status`, work items, lessons, `doctor` and the QA checklist are in). 0.3 adds
+`spec`, `build` and `fix`. See the [changelog](CHANGELOG.md).
 
 ## Licence
 

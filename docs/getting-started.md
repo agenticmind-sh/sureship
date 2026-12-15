@@ -110,6 +110,19 @@ Later reviews of the same files read them, so the same mistake gets caught. When
 shows up on a second pull request, it becomes a draft rule, and you decide whether it joins the
 review rules: `npx sureship retro accept <topic>` or `npx sureship retro reject <topic>`.
 
+## 8. Check a release
+
+```
+/sureship:qa v1.3.0
+```
+
+`qa` writes `.sureship/releases/<version>/qa.md`: every pull request merged since the tag, one
+box each, grouped by area, with the test steps from its description and a "Check again" box
+for each lesson it touches. Commits pushed without a pull request get their own section. The
+version comes from `package.json`, or give it with `--version`. Write a "How to test" section
+in pull request descriptions and it lands in the checklist as written; for one without, the
+skill suggests steps from the change.
+
 ## Skipping one pull request
 
 Sometimes a person needs to merge without a review, such as a hotfix during an outage. Add the

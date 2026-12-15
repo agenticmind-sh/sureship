@@ -155,6 +155,28 @@ the pull request it was signed for, so a copy pasted onto another pull request c
 repeat. Accepting a draft rule copies the rule as it stands in the newest lesson on that topic,
 after a person has tightened it.
 
+## Release QA
+
+`sureship qa --since <tag>` walks the release branch's own history from the tag (first parent
+only), so it lists what was merged into the branch and not every commit on a feature branch.
+A merge commit ("Merge pull request #N") and a squash ("Title (#N)") name their pull request.
+With GitHub access, a commit with no number is looked up, which finds rebase merges, and each
+pull request's title, author and description come from GitHub. Without it, they come from the
+commit message, and the checklist says so.
+
+With GitHub access, a "(#N)" in a subject counts only if GitHub says #N merged in this range;
+otherwise the commit is listed on its own. A merge of a branch that was already released (a
+release branch merged back) is skipped, and a change reverted in the same release is marked
+"check that the change is gone" instead of carrying test steps.
+
+A pull request is filed under the area most of its files fall in, using the same areas as the
+lessons, and names the other areas it touches. Its test steps are the section under a heading
+such as "How to test", "Testing", "Test plan" or "QA", copied as written, with ticks cleared,
+comments removed, HTML escaped and the length capped. For one with no steps, the qa skill
+writes suggested steps to `suggested.json` beside the checklist, and the checklist marks them
+as suggested; an author's own steps always win. The checklist is written once: running it
+again refuses unless you pass `--force`, so nobody's ticks are lost.
+
 ## Known limits in 0.1
 
 - Reviews of pull requests from forks: approvals on a fork's pull request don't re-run the check
