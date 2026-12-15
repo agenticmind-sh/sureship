@@ -26,6 +26,8 @@ Rules:
 - When you are given a spec with verification rows, answer every row once in `verification`:
   `pass` only when the code and its tests show the row holds, otherwise `fail` with a note
   saying what you found. Carry each drift finding you are given into `findings`.
+- Leave out `securityAudit`: the security audit with Cloudflare's skill runs on its own, and
+  submit adds its result.
 - Don't pad the review. No findings is a fine result for a good change.
 
 Return only the verdict JSON, in the format the review skill gives.

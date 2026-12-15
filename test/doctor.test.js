@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { runInit, workflowYaml, RULES_TEMPLATE } from '../src/commands/init.js';
-import { confirmedRules } from './helpers.js';
+import { confirmedRules, fakeSkill } from './helpers.js';
 import { createWork } from '../src/work.js';
 import { runDoctor, renderDoctor, checkWorkflow } from '../src/commands/doctor.js';
 import { GitHub } from '../src/github.js';
@@ -33,6 +33,7 @@ function healthy() {
   const env = { SURESHIP_SIGNING_KEY_FILE: keyFile(), HOME: root };
   runInit(root, { env, log: () => {} });
   writeFileSync(join(root, '.sureship/rules.md'), confirmedRules()); // a person filled in and confirmed the house rules
+  fakeSkill(join(root, '.claude', 'skills')); // Cloudflare's security-audit skill, installed by the person
   return { root, env };
 }
 
@@ -333,4 +334,24 @@ test('without GitHub access doctor says what it skipped; the CLI exits 1 on a pr
   const bad = run('doctor', '--offline', '--json');
   assert.equal(bad.status, 1);
   assert.equal(JSON.parse(bad.stdout).results.find((r) => r.status === 'fail').area, 'workflow');
+});
+
+test('doctor says whether Cloudflare\'s security-audit skill is installed, as review.securityAudit needs', async () => {
+  const { root, env } = healthy();
+  const audit = async () => (await runDoctor({ root, env })).find((r) => r.area === 'security audit');
+  assert.equal((await audit()).status, 'ok');
+  assert.match((await audit()).reason, /installed at .*security-audit \(review\.securityAudit: advise\)/);
+  rmSync(join(root, '.claude'), { recursive: true });
+  let r = await audit();
+  assert.equal(r.status, 'warn');
+  assert.match(r.fix, /github\.com\/cloudflare\/security-audit-skill/);
+  const raw = JSON.parse(settings(root));
+  raw.review = { ...(raw.review || {}), securityAudit: 'require' };
+  writeFileSync(join(root, '.sureship/config.json'), JSON.stringify(raw));
+  r = await audit();
+  assert.equal(r.status, 'fail');
+  assert.match(r.reason, /is require, but Cloudflare's security-audit skill is not found in/);
+  raw.review.securityAudit = 'off';
+  writeFileSync(join(root, '.sureship/config.json'), JSON.stringify(raw));
+  assert.equal((await audit()).status, 'skip');
 });

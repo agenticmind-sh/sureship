@@ -6,6 +6,7 @@ import { requiredGatesFor, isPassing } from './evidence.js';
 import { filterFiles } from './glob.js';
 import { countFindings } from './verdict.js';
 import { short } from './state.js';
+import { acceptances, auditProblems } from './security.js';
 
 export const SKIP_REASON_RE = /^[ \t>*-]*sureship-skip-reason:[ \t]*(\S.*)$/im;
 
@@ -87,6 +88,11 @@ export function evaluate(config, facts, opts = {}) {
     if (config.review.requireSecurityPass && verdict.securityPass.status === 'skipped') {
       problems.push('the security pass was skipped, and this repo requires it');
     }
+    // the security audit with Cloudflare's skill: an open high or critical finding blocks until a teammate accepts it
+    const { accepted, ignored: notCounted } = acceptances(reviews, pr);
+    const audit = auditProblems(config.review.securityAudit || 'off', verdict.securityAudit, accepted);
+    problems.push(...audit.problems);
+    notes.push(...audit.notes, ...(config.review.securityAudit === 'off' ? [] : notCounted));
     if (drift?.spec) {
       // a spec'd pull request: the review answers every row of the spec's verification table
       const results = new Map((verdict.verification || []).map((r) => [r.id, r]));

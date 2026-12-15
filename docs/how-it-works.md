@@ -48,6 +48,44 @@ until the new commits are reviewed.
   redacted.
 - If the check can't run, it publishes an `error` status rather than nothing.
 
+## Security audit with Cloudflare's skill
+
+Sureship can add a second security pass from Cloudflare's
+[security-audit skill](https://github.com/cloudflare/security-audit-skill) (MIT). Sureship
+doesn't ship it or install it. You install it yourself, by copying its `skills/security-audit`
+folder to `~/.claude/skills/security-audit` (or `.claude/skills/security-audit` in the repo,
+or a folder named by `SURESHIP_SECURITY_AUDIT_DIR`). `sureship doctor` says whether it's found.
+
+**On every review.** `/sureship:review` runs the skill's diff review on the pull request:
+`build-packet.cjs` builds the packet, a fresh read-only reviewer writes the findings, and
+`gate.cjs --json` checks them. `sureship review submit <pr> --security result.json` reads that
+result and decides again with Sureship's own rule, so editing the result by hand doesn't help:
+
+- A finding is **open** when it is high or critical, its confidence is medium or more, it is
+  still at the head commit, and the skill's second check confirmed it or never checked it.
+  Only a refuted or unclear finding is cleared, as in Cloudflare's own gate.
+- An open finding blocks the `sureship/verdict` check, and `review submit` refuses a `ship`
+  verdict while one is open.
+- A teammate can accept one with an approving or commenting review on the head commit that has
+  a line `Sureship-Accept S1: <reason>`. It counts only from someone who can write to the repo,
+  who isn't the pull request's author and isn't a bot. The check reads these lines from GitHub
+  each time; it never trusts what the verdict says about them.
+- When the skill found nothing to review, use `--security-none "<why>"`.
+
+The section shows in the verdict comment as a table under the security pass.
+
+**Before a release.** Run the skill's full audit, then
+`sureship audit final.json --version 1.4.0` records it in `.sureship/releases/1.4.0/audit.json`.
+For an incremental run, pass the baseline with `--baseline baseline.json`. The record keeps the
+commit, coverage, counts and finding ids only, never titles, files or details, because the
+skill's report and baseline should stay private. Keep them out of the repo.
+
+**Settings.** `review.securityAudit` is `advise` by default: a missing audit or a skill that
+isn't installed is a note, and doctor warns. `require` refuses a verdict without an audit,
+makes `review prepare` and doctor fail when the skill isn't installed, and blocks an audit that
+didn't cover the whole diff. `off` turns it all off. An open finding blocks in both `advise`
+and `require`.
+
 ## Why verdicts are signed
 
 A pull request comment proves very little about who reviewed the code. Anyone with write

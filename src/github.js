@@ -3,6 +3,7 @@
 // and the merge call.
 
 import { execFileSync } from 'node:child_process';
+import { hasAcceptance } from './security.js';
 
 export class GitHubError extends Error {
   constructor(method, path, status, message) {
@@ -111,7 +112,7 @@ export class GitHub {
 
   async listReviews(number) {
     const reviews = await this.paginate(this.r(`/pulls/${number}/reviews`));
-    return reviews.map((r) => ({ login: r.user?.login, userType: r.user?.type, state: r.state, commitId: r.commit_id, submittedAt: r.submitted_at || null }));
+    return reviews.map((r) => ({ login: r.user?.login, userType: r.user?.type, state: r.state, commitId: r.commit_id, submittedAt: r.submitted_at || null, body: r.body || '' }));
   }
 
   /** admin, maintain, write, triage, read or none. */
@@ -368,7 +369,8 @@ export async function withWriters(gh, reviews) {
   const roles = new Map();
   const out = [];
   for (const r of reviews) {
-    if (r.state !== 'APPROVED' || !r.login) {
+    // an approval signs off; an acceptance of a security finding counts only from a teammate too
+    if ((r.state !== 'APPROVED' && !hasAcceptance(r)) || !r.login) {
       out.push(r);
       continue;
     }

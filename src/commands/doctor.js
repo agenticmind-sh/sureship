@@ -15,6 +15,7 @@ import { insideProject, readPlainText } from '../tree.js';
 import { PATHS } from '../state.js';
 import { listWork } from '../work.js';
 import { tryGit } from '../git.js';
+import { findSkill, INSTALL_HINT } from '../security.js';
 
 const OK = 'ok';
 const WARN = 'warn';
@@ -204,6 +205,17 @@ export function checkHouseRules(root, config) {
   return [result('house rules', WARN, `${what}. ${waiting.join(', ')} can't start the idea stage until they are confirmed`, fix)];
 }
 
+/** Whether Cloudflare's security-audit skill is where review looks for it, as review.securityAudit needs. */
+export function checkSecurityAudit(root, config, env = process.env, home) {
+  const mode = config?.review?.securityAudit || 'off';
+  if (mode === 'off') return [result('security audit', SKIP, 'review.securityAudit is off, so reviews run no security audit with Cloudflare\'s skill')];
+  const skill = findSkill({ root, env, home });
+  if (skill.installed) return [result('security audit', OK, `Cloudflare's security-audit skill is installed at ${skill.dir} (review.securityAudit: ${mode})`)];
+  const where = `not found in ${skill.looked.join(', ')}`;
+  if (mode === 'require') return [result('security audit', FAIL, `review.securityAudit is require, but Cloudflare's security-audit skill is ${where}, so no review can pass`, INSTALL_HINT)];
+  return [result('security audit', WARN, `Cloudflare's security-audit skill is ${where}, so reviews run without a security audit (review.securityAudit: advise)`, INSTALL_HINT)];
+}
+
 const REQUIRED = `whether ${CHECK_CONTEXT} is required on GitHub`;
 const unverified = (r, what = REQUIRED) => ({ ...r, unverified: what });
 
@@ -271,7 +283,7 @@ export async function checkGitHub(gh, config, raw, workflowFile = WORKFLOW_FILE,
   return out;
 }
 
-export async function runDoctor({ root, gh = null, ghError = null, env = process.env }) {
+export async function runDoctor({ root, gh = null, ghError = null, env = process.env, home }) {
   const s = checkSettings(root);
   const results = [...s.results];
   const wf = findWorkflow(root);
@@ -280,6 +292,7 @@ export async function runDoctor({ root, gh = null, ghError = null, env = process
   results.push(...checkIgnore(root));
   results.push(...checkLessons(root));
   if (s.config) results.push(...checkHouseRules(root, s.config));
+  if (s.config) results.push(...checkSecurityAudit(root, s.config, env, home));
   if (!s.config) results.push(unverified(result('github', SKIP, 'GitHub was not checked, because the settings could not be read')));
   else if (!gh) results.push(unverified(result('github', SKIP, `GitHub was not checked: ${ghError || 'no access'}`, `run doctor again with GitHub access to check that ${CHECK_CONTEXT} is required`)));
   else results.push(...(await checkGitHub(gh, s.config, s.raw, wf.file, wf.text)));

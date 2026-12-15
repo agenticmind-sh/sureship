@@ -91,6 +91,13 @@ since that tag, with what to test and how, grouped by area. A deploy pipeline ru
 
 The same steps work from a terminal with `npx sureship <command>`; run `npx sureship --help`.
 
+### Optional: Cloudflare's security audit
+
+Sureship can run Cloudflare's [security-audit skill](https://github.com/cloudflare/security-audit-skill)
+on every review and block a pull request with an open high or critical finding. Install the skill
+yourself by copying its `skills/security-audit` folder to `~/.claude/skills/security-audit`;
+`sureship doctor` checks it. See [Security audit](docs/how-it-works.md#security-audit-with-cloudflares-skill).
+
 ## Learn more
 
 - [Getting started](docs/getting-started.md)
