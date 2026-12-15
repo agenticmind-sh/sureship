@@ -1,13 +1,24 @@
-// `sureship init`: set up a repo with no questions. It detects the stack and commands,
-// writes the settings, a project rule file and the GitHub workflow for the required check,
-// and prints exactly what it added. It never overwrites a file without --force.
+// `sureship init`: set up a repo. It detects the stack and commands, writes the settings,
+// the project's rule file and the GitHub workflow for the required check, and prints exactly
+// what it added. It never overwrites a file without --force, and never replaces the rule file:
+// it only adds the house-rule sections the file is missing.
+//
+// Plain `init` asks nothing and leaves the house rules to fill in. `init --new` takes the
+// answers of the onboarding interview (src/interview.js) and also writes the first concept.
+// `init --from-code` drafts the house rules from the code that is already there.
 
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { detect } from '../detect.js';
-import { defaultBranch } from '../git.js';
-import { CONFIG_FILE, CHECK_CONTEXT, normalizeConfig } from '../config.js';
+import { defaultBranch, tryGit } from '../git.js';
+import { CONFIG_FILE, CHECK_CONTEXT, normalizeConfig, loadConfig } from '../config.js';
 import { loadSigningKey } from '../signing.js';
+import { insideProject } from '../tree.js';
+import { DEFAULT_RULES_FILE, renderRulesFile, addHouseSections, checkRules } from '../rules.js';
+import { houseRulesFromAnswers, firstConcept, slugFrom } from '../interview.js';
+import { draftFromCode } from '../draft.js';
+import { workSchema, assertSlug, WORK_DIR, WORK_FILE } from '../work.js';
+import { assertValid } from '../schema.js';
 
 export const ACTION_REF = 'agenticmind-sh/sureship@v0.1';
 export const WORKFLOW_FILE = '.github/workflows/sureship.yml';
@@ -33,14 +44,13 @@ export function buildConfig({ base, gates, mode = 'enforce', keys = [] }) {
   return cfg;
 }
 
-export const RULES_TEMPLATE = `# Review rules for this project
+/** The review part of the rule file, below the house rules. */
+export const REVIEW_RULES = `## Rules
 
 Sureship's reviewer reads this file on every pull request, after its generic checks
 (tests, security, whether the change does what it says). Add the rules that are true
 for this codebase and that a newcomer would get wrong. Keep each rule short, say why
 it matters, and point to the file that shows the right way.
-
-## Rules
 
 <!-- Example:
 - Money is stored in minor units (cents) as integers. A float on a price field is a
@@ -52,6 +62,9 @@ it matters, and point to the file that shows the right way.
 The \`risk.humanSignoff\` list in .sureship/config.json names them. Changes there merge
 only after a person approves the pull request on its latest commit.
 `;
+
+/** The rule file plain `init` writes: the house rules left to fill in, then the review rules. */
+export const RULES_TEMPLATE = renderRulesFile({}, REVIEW_RULES);
 
 export function workflowYaml(actionRef = ACTION_REF) {
   return `# Publishes the ${CHECK_CONTEXT} status on every pull request.
@@ -86,7 +99,23 @@ jobs:
 `;
 }
 
-export function planInit(root, { mode = 'enforce', base, env = process.env } = {}) {
+/** The rule file this project uses: the settings' "rules" when they can be read, else the default. */
+function rulesPath(root) {
+  if (!existsSync(join(root, CONFIG_FILE))) return DEFAULT_RULES_FILE;
+  try {
+    return insideProject(loadConfig(root).rules || DEFAULT_RULES_FILE);
+  } catch {
+    return DEFAULT_RULES_FILE; // a broken settings file is reported by doctor; init won't follow it
+  }
+}
+
+/**
+ * What init would write. `answers` (from the interview) makes it a new project with a first
+ * concept; `fromCode` drafts the house rules from the code. Returns { stacks, base, files, ... }.
+ * A file entry with `merge` adds sections to an existing file instead of replacing it.
+ */
+export function planInit(root, { mode = 'enforce', base, env = process.env, answers = null, fromCode = false, slug, now = new Date() } = {}) {
+  if (answers && fromCode) throw new Error('use --new for a new project or --from-code for one with code, not both');
   const found = detect(root);
   const branch = base || defaultBranch(root);
   let signing = null;
@@ -97,27 +126,73 @@ export function planInit(root, { mode = 'enforce', base, env = process.env } = {
   }
   const keys = signing ? [{ name: 'reviewer', publicKey: signing.publicKey }] : [];
   const config = buildConfig({ base: branch, gates: found.gates, mode, keys });
-  return {
-    stacks: found.stacks,
-    base: branch,
-    signingKey: signing ? signing.keyId : null,
-    files: [
-      { path: CONFIG_FILE, content: JSON.stringify(config, null, 2) + '\n', what: 'settings: mode, base branch, gates, sensitive paths' },
-      { path: '.sureship/rules.md', content: RULES_TEMPLATE, what: "this project's review rules (starts empty)" },
-      { path: '.sureship/.gitignore', content: '# local progress cache, never committed\nstate/\n', what: 'keeps the local progress cache out of git' },
-      { path: WORKFLOW_FILE, content: workflowYaml(), what: `the workflow that publishes the ${CHECK_CONTEXT} check` },
-    ],
-  };
+  const rulesFile = rulesPath(root);
+  let house = {};
+  let drafted = null;
+  if (answers) house = houseRulesFromAnswers(answers);
+  else if (fromCode) {
+    drafted = draftFromCode(root);
+    house = drafted.bodies;
+  }
+  const rulesEntry = { path: rulesFile, content: renderRulesFile(house, REVIEW_RULES), what: answers ? 'the house rules from your answers, then the review rules' : fromCode ? 'the house rules drafted from the code, then the review rules' : 'the house rules to fill in, then the review rules' };
+  const existing = readIfFile(join(root, rulesFile));
+  if (existing != null) {
+    const merged = addHouseSections(existing, house);
+    rulesEntry.merge = true;
+    rulesEntry.content = merged.text;
+    rulesEntry.added = merged.added;
+    rulesEntry.what = merged.added.length ? `added the house-rule sections it was missing (${merged.added.join(', ')}); every other line is kept` : 'already has every house-rule section';
+  }
+  const files = [
+    { path: CONFIG_FILE, content: JSON.stringify(config, null, 2) + '\n', what: 'settings: mode, base branch, gates, sensitive paths' },
+    rulesEntry,
+    { path: '.sureship/.gitignore', content: '# local progress cache, never committed\nstate/\n', what: 'keeps the local progress cache out of git' },
+    { path: WORKFLOW_FILE, content: workflowYaml(), what: `the workflow that publishes the ${CHECK_CONTEXT} check` },
+  ];
+  let concept = null;
+  if (answers) {
+    const name = assertSlug(slug || answers.slug || slugFrom(answers.building));
+    const work = {
+      schema: 'sureship/work@1',
+      slug: name,
+      title: String(answers.building).replace(/\s+/g, ' ').trim().replace(/\.$/, ''),
+      path: 'full',
+      owner: tryGit(['config', 'user.name'], root) || null,
+      pr: null,
+      createdAt: now.toISOString(),
+    };
+    assertValid(work, workSchema, `${WORK_DIR}/${name}/${WORK_FILE}`);
+    concept = `${WORK_DIR}/${name}/concept.md`;
+    files.push(
+      { path: concept, content: firstConcept(answers), what: 'the first concept, for the idea stage' },
+      { path: `${WORK_DIR}/${name}/${WORK_FILE}`, content: JSON.stringify(work, null, 2) + '\n', what: `the work item "${name}" on the full path` },
+    );
+  }
+  return { stacks: found.stacks, base: branch, signingKey: signing ? signing.keyId : null, files, rulesFile, concept, drafted, answers };
 }
 
-export function runInit(root, { mode, base, dryRun = false, force = false, env = process.env, log = console.log } = {}) {
-  const plan = planInit(root, { mode, base, env });
+function readIfFile(file) {
+  try {
+    return readFileSync(file, 'utf8');
+  } catch {
+    return null;
+  }
+}
+
+export function runInit(root, { mode, base, dryRun = false, force = false, env = process.env, log = console.log, answers = null, fromCode = false, slug, now } = {}) {
+  const plan = planInit(root, { mode, base, env, answers, fromCode, slug, now });
   log(`sureship init: ${plan.stacks.length ? plan.stacks.join(', ') : 'no known stack found'}; guarding ${plan.base}`);
   const written = [];
   const kept = [];
   for (const f of plan.files) {
     const target = join(root, f.path);
-    if (existsSync(target) && !force) {
+    if (f.merge) {
+      if (!f.added.length) {
+        kept.push(f.path);
+        log(`  kept     ${f.path} (${f.what})`);
+        continue;
+      }
+    } else if (existsSync(target) && !force) {
       kept.push(f.path);
       log(`  kept     ${f.path} (already there; --force replaces it)`);
       continue;
@@ -127,17 +202,23 @@ export function runInit(root, { mode, base, dryRun = false, force = false, env =
       writeFileSync(target, f.content);
     }
     written.push(f.path);
-    log(`  ${dryRun ? 'would add' : 'added   '} ${f.path}: ${f.what}`);
+    log(`  ${dryRun ? (f.merge ? 'would update' : 'would add') : f.merge ? 'updated ' : 'added   '} ${f.path}: ${f.what}`);
   }
   const gates = JSON.parse(plan.files[0].content).gates;
   if (!gates.length) log('  note: no build or test commands found. Add gates to .sureship/config.json.');
   else log(`  gates: ${gates.map((g) => `${g.name} (${g.run})`).join(', ')}`);
   if (plan.signingKey) log(`  reviewer key: ${plan.signingKey} (verdicts signed with it will count)`);
+  const rules = checkRules(plan.files.find((f) => f.path === plan.rulesFile).content, { file: plan.rulesFile });
+  const toFill = rules.fillProblems;
+  if (toFill.length) log(`  house rules: ${toFill.length} section${toFill.length === 1 ? '' : 's'} to fill in:\n${toFill.map((p) => `    - ${p}`).join('\n')}`);
+  for (const n of rules.notes) log(`  ${n}`);
   const steps = [];
+  if (toFill.length) steps.push(`Fill in the house rules in ${plan.rulesFile}.`);
+  if (!rules.confirmed) steps.push(`Read the house rules in ${plan.rulesFile}, then confirm them yourself in a terminal: \`sureship rules confirm\`. New work waits for this.`);
   if (!plan.signingKey) steps.push('Run `sureship keys new` to make the reviewer signing key; it adds the public key to the settings.');
   steps.push('Review and commit these files, and merge them into ' + plan.base + '.');
   steps.push(`In GitHub, Settings > Branches, require the "${CHECK_CONTEXT}" status check on ${plan.base}.`);
   steps.push('Review a pull request with /sureship:review in Claude Code.');
   log(['', 'Next:', ...steps.map((s, i) => `  ${i + 1}. ${s}`)].join('\n'));
-  return { ...plan, written, kept };
+  return { ...plan, written, kept, rules };
 }

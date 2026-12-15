@@ -28,6 +28,38 @@ writes four files. It never overwrites an existing file unless you pass `--force
 Check the gates in `.sureship/config.json`. These are the commands that must pass on the
 reviewed commit before a merge. Then commit the files and merge them into your main branch.
 
+### The house rules
+
+`.sureship/rules.md` starts with six house-rule sections that every stage reads: **Stack**,
+**Naming**, **Folders**, **Migrations**, **Brand** and **Off-limits**. Reviews work without
+them, but new work (the idea stage) waits until a person has filled them in and confirmed them.
+
+- **A new project:** `npx sureship init --new` asks up to ten questions in a terminal, each
+  with a recommended answer (press Enter to take it). A team product or a large system gets a
+  few more. It writes the house rules from your answers and a first concept in
+  `.sureship/work/<name>/concept.md`. `/sureship:init` asks the same questions in chat.
+- **A project with code:** `npx sureship init --from-code` drafts the house rules from what is
+  there: the stack, its tools and versions, how files and code are named, the folders, the
+  migrations, the CI and the brand files (colours, logo files, fonts). It leaves a
+  `(to fill in)` line where only you can answer, such as what Sureship must never touch.
+- **No brand yet:** the Brand section says so. Make one with a design tool, then record its
+  colours, logo files and fonts there.
+
+`init` never replaces an existing rule file: it adds the house-rule sections it is missing
+and keeps every other line, so a rule file from 0.2 keeps its review rules.
+
+Then read the house rules and confirm them yourself, in a terminal:
+
+```
+npx sureship rules check     # what is missing, if anything
+npx sureship rules confirm   # asks you to type your name
+```
+
+`rules confirm` writes a `Confirmed by <name> on <date>` line with a digest of the six
+sections. Editing any of them makes the rules unconfirmed again; adding a review rule doesn't.
+It refuses to run without a person at the terminal, so an agent can draft the rules but not
+confirm them.
+
 Make the reviewer's signing key, on the machine or in the environment that runs reviews:
 
 ```

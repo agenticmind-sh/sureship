@@ -17,6 +17,7 @@ import { mkdirSync, readFileSync, writeFileSync, existsSync, renameSync } from '
 import { join, dirname } from 'node:path';
 import { assertValid } from './schema.js';
 import { projectTree, insideProject, digestOf as digestBuf } from './tree.js';
+import { checkRules, DEFAULT_RULES_FILE } from './rules.js';
 
 /** The whole chain, in order. Every path is this chain with some stages switched off. */
 export const STAGES = Object.freeze(['idea', 'spec', 'build', 'review', 'merge', 'qa']);
@@ -166,6 +167,30 @@ export function nextStep(item, ctx) {
   return remainingSteps(item, ctx)[0] || null;
 }
 
+/**
+ * The house rules as the stage sees them: { text, file }, or null when they can't be read.
+ * ctx.rulesText gives the text directly (tests); otherwise it is read from ctx.tree or
+ * ctx.root at ctx.rulesFile (the settings' "rules", .sureship/rules.md by default).
+ */
+function rulesFor(ctx = {}) {
+  const file = ctx.rulesFile || DEFAULT_RULES_FILE;
+  if ('rulesText' in ctx) return { text: ctx.rulesText, file };
+  const tree = ctx.tree || (ctx.root ? projectTree(ctx.root) : null);
+  if (!tree) return null;
+  const buf = tree.read(insideProject(file));
+  return { text: buf ? buf.toString('utf8') : null, file };
+}
+
+/** Throws unless the house rules are filled in and confirmed by a person: new work starts only then. */
+export function assertRulesConfirmed(ctx) {
+  const r = rulesFor(ctx);
+  if (!r) throw new Error('cannot start idea: Sureship needs the project folder to read the house rules');
+  const check = checkRules(r.text, { file: r.file });
+  if (check.ok) return check;
+  const more = check.problems.length > 1 ? ` (and ${check.problems.length - 1} more: run \`sureship rules check\`)` : '';
+  throw new Error(`cannot start idea: the house rules in ${r.file} are not ready: ${check.problems[0]}${more}`);
+}
+
 /** Throws unless `step` may start now. */
 export function assertCanStart(item, step, ctx) {
   const order = PATHS[item.path];
@@ -175,6 +200,7 @@ export function assertCanStart(item, step, ctx) {
     const held = stepHolds(item, before, ctx);
     if (!held.ok) throw new Error(`cannot start ${step}: ${held.reason}`);
   }
+  if (step === 'idea') assertRulesConfirmed(ctx);
 }
 
 export function canStart(item, step, ctx) {

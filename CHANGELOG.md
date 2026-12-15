@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **Onboarding and the house rules.** The rule file now starts with six house-rule sections
+  every stage reads: Stack, Naming, Folders, Migrations, Brand and Off-limits, and a line that
+  says which person confirmed them. `sureship init --new` asks up to ten questions for a new
+  project (a few more for a team product or a large system), each with a recommended answer,
+  and writes the house rules and a first concept; `--answers <file>` takes them from a file
+  and `--questions` prints them. `sureship init --from-code` drafts the house rules from the
+  code: stack, tools and versions, how files and code are named, folders, migrations, CI and
+  brand files. `init` never replaces an existing rule file, it only adds the sections it lacks.
+- **`sureship rules check`** passes only when every section is filled in and a person
+  confirmed them; **`sureship rules confirm`** asks the person at a terminal and refuses from a
+  script, CI or an agent's shell. The confirmation carries a digest of the six sections, so
+  editing one makes the rules unconfirmed again. The idea stage refuses to start without them,
+  and `doctor` reports them.
+- `npm test` now runs `test/*.test.js`, so the fixture repositories under `test/fixtures/`
+  aren't run as tests.
 - **New logo, the forged seal.** A wax seal with an anvil struck into it replaces the
   hull-check mark in the plugin icon, the README and the docs, with a small version for 64 px
   and below.
