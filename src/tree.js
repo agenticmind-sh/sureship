@@ -21,6 +21,7 @@ function gitBuf(args, cwd) {
 }
 
 export function hasCommit(root, sha) {
+  if (!/^[0-9a-f]{7,64}$/.test(String(sha ?? ''))) return false;
   try {
     gitBuf(['cat-file', '-e', `${sha}^{commit}`], root);
     return true;

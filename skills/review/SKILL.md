@@ -27,7 +27,8 @@ Run the CLI as the init skill describes (`node "$CLAUDE_PLUGIN_ROOT/src/cli.js"`
 
 ## Steps
 
-1. **Context.** `sureship review prepare <pr>`. It writes
+1. **Context.** `sureship review prepare <pr>`. It fetches the pull request's head if this
+   clone doesn't have it, and refuses if the work item's earlier stages aren't done. It writes
    `.sureship/state/pr-<n>.context.json` with the head commit, changed files, required gates,
    sensitive files and the round limit. Read it.
 2. **Check out the head.** Fetch and check out exactly `headSha` from the context, in a clean

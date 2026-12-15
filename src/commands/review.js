@@ -93,7 +93,7 @@ export async function submitReview({ root, config, gh, number, verdictFile, sign
   moveToCommit(item, pr.headSha);
   syncBuild(item, ctx);
   assertCanStart(item, 'review', ctx);
-  const round = verdict.round || 1 + item.history.filter((h) => h.step === 'review').length;
+  const round = verdict.round || 1 + item.history.filter((h) => h.step === 'review' && (h.status === 'done' || h.status === 'failed')).length;
   verdict.round = round;
   verdict = signVerdict(verdict, gh.repo, key);
 

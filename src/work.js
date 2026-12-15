@@ -10,7 +10,8 @@ import { mkdirSync, writeFileSync, renameSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { assertValid } from './schema.js';
 import { PATHS, STAGE_INFO, SUPPORTED_PATHS, newItem, loadItem, itemPr, nextStep, stepHolds, syncBuild, markDone, assertCanStart, saveItem, short } from './state.js';
-import { projectTree, digestOf } from './tree.js';
+import { projectTree, digestOf, hasCommit } from './tree.js';
+import { execFileSync } from 'node:child_process';
 
 export const WORK_DIR = '.sureship/work';
 export const WORK_FILE = 'work.json';
@@ -185,8 +186,8 @@ function assertPrFree(root, pr, slug) {
  */
 export function itemForWork(root, work, ctx = { root }) {
   let item = loadItem(root, work.slug);
-  if (!item && work.pr) {
-    const old = loadItem(root, `pr-${work.pr}`);
+  if (work.pr && (!item || !item.history.length)) {
+    const old = loadItem(root, `pr-${work.pr}`); // reviewed before it had a work item: keep its rounds
     if (old) item = { ...old, id: work.slug };
   }
   item ||= newItem(work.slug, work.path, null, { pr: work.pr });
@@ -230,17 +231,28 @@ export function recordPass(root, slug, step, { file, by = null, now = new Date()
  * Returns { item, work, ctx }; pass ctx on to the state machine.
  */
 export function itemForPr(root, number, path, headSha) {
-  let tree;
-  try {
-    tree = projectTree(root, headSha);
-  } catch {
-    throw new Error(`the head commit of #${number} (${short(headSha)}) is not in this clone: run \`git fetch origin pull/${number}/head\` first`);
+  if (!hasCommit(root, headSha)) fetchHead(root, number);
+  let tree = null;
+  if (hasCommit(root, headSha)) tree = projectTree(root, headSha);
+  else if (path !== 'review-only') {
+    throw new Error(`the head commit of #${number} (${short(headSha)}) is not in this clone and could not be fetched: run \`git fetch origin pull/${number}/head\` first`);
   }
+  // Without the head commit, the review-only path is judged as in 0.1: a work item on the
+  // pull request's branch could only add stages, never take any away.
+  tree ||= projectTree(root);
   const ctx = { tree };
   const work = workForPr(root, number, tree);
   if (work) return { item: itemForWork(root, work, ctx), work, ctx };
   const id = `pr-${number}`;
   return { item: loadItem(root, id) || newItem(id, path, headSha, { pr: number }), work: null, ctx };
+}
+
+function fetchHead(root, number) {
+  try {
+    execFileSync('git', ['fetch', '--quiet', '--no-tags', 'origin', `pull/${number}/head`], { cwd: root, stdio: 'ignore', timeout: 120000 });
+  } catch {
+    // no origin, no network or not a GitHub remote: the caller decides what that means
+  }
 }
 
 /**

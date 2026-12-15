@@ -202,8 +202,27 @@ test('review reads the work item and its files at the pull request head, not the
   await assert.rejects(prepareReview({ root, config: testConfig(), gh, number: 8, log: () => {} }), /cannot start review: idea is not done/);
   assert.equal(existsSync(join(root, '.sureship/state/pr-8.context.json')), false, 'nothing written on a refusal');
 
-  const missing = new FakeGitHub({ pr: pr({ number: 8, headSha: 'd'.repeat(40) }) });
-  await assert.rejects(prepareReview({ root, config: testConfig(), gh: missing, number: 8, log: () => {} }), /not in this clone: run `git fetch origin pull\/8\/head`/);
+});
+
+test('without the head commit, review-only works as in 0.1 and other paths refuse', async () => {
+  const root = project();
+  commit(root, 'base');
+  const gone = 'd'.repeat(40);
+  const gh = new FakeGitHub({ pr: pr({ number: 8, headSha: gone }) });
+  await prepareReview({ root, config: testConfig(), gh, number: 8, log: () => {} });
+  assert.equal(loadItem(root, 'pr-8').sha, gone);
+  assert.throws(() => itemForPr(root, 8, 'full', gone), /not in this clone and could not be fetched: run `git fetch origin pull\/8\/head`/);
+});
+
+test('rounds carry over when a work item is linked after status already cached it', () => {
+  const root = project();
+  const early = newItem('pr-12', 'review-only', SHA);
+  markFailed(early, 'review');
+  saveItem(root, early);
+  createWork(root, { slug: 'foo', path: 'review-only' });
+  saveItem(root, itemForWork(root, loadWork(root, 'foo'))); // what status saves before the link
+  linkWork(root, 'foo', 12);
+  assert.equal(itemForWork(root, loadWork(root, 'foo')).history.length, 1);
 });
 
 test('a concept edited on the pull request branch undoes idea there, whatever the checkout holds', () => {
