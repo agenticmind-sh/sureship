@@ -1,0 +1,216 @@
+// The verdict is the review's result for one exact commit. It is posted on the pull request
+// as a comment: a readable review on top, and the same verdict as JSON underneath so the
+// GitHub check and the ship command can verify it. Only comments by trusted accounts count.
+
+import { validate, SchemaError } from './schema.js';
+import { evidenceEntrySchema } from './evidence.js';
+import { VERDICT_MARKER } from './config.js';
+
+export const SEVERITIES = Object.freeze(['blocker', 'major', 'minor', 'nit']);
+const SHA = '^[0-9a-f]{40}$';
+
+const findingSchema = {
+  type: 'object',
+  required: ['severity', 'title', 'file', 'line'],
+  properties: {
+    id: { type: 'string' },
+    severity: { type: 'string', enum: SEVERITIES },
+    title: { type: 'string', minLength: 3 },
+    file: { type: 'string', minLength: 1 },
+    line: { type: 'integer', min: 1 },
+    problem: { type: 'string' },
+    repro: { type: 'string' },
+    fix: { type: 'string' },
+    tags: { type: 'array', items: { type: 'string' } },
+  },
+};
+
+export const verdictSchema = {
+  type: 'object',
+  required: ['schema', 'pr', 'headSha', 'decision', 'summary', 'securityPass', 'findings', 'reviewer'],
+  properties: {
+    schema: { type: 'string', enum: ['sureship/verdict@1'] },
+    pr: { type: 'integer', min: 1 },
+    headSha: { type: 'string', pattern: SHA },
+    baseRef: { type: 'string' },
+    decision: { type: 'string', enum: ['ship', 'changes'] },
+    summary: { type: 'string', minLength: 10 },
+    risk: { type: 'string', enum: ['low', 'medium', 'high'] },
+    round: { type: 'integer', min: 1 },
+    securityPass: {
+      type: 'object',
+      required: ['status'],
+      properties: {
+        status: { type: 'string', enum: ['ran', 'not-applicable', 'skipped'] },
+        note: { type: 'string' },
+      },
+    },
+    findings: { type: 'array', items: findingSchema },
+    verified: { type: 'array', items: { type: 'string' } },
+    evidence: { type: 'array', items: evidenceEntrySchema },
+    reviewer: {
+      type: 'object',
+      required: ['kind'],
+      properties: {
+        kind: { type: 'string', enum: ['agent', 'human'] },
+        name: { type: 'string' },
+        model: { type: 'string' },
+        freshContext: { type: 'boolean' },
+      },
+    },
+    createdAt: { type: 'string' },
+  },
+};
+
+export function countFindings(findings = []) {
+  const counts = Object.fromEntries(SEVERITIES.map((s) => [s, 0]));
+  for (const f of findings) counts[f.severity] += 1;
+  return counts;
+}
+
+/** Schema errors plus the rules that make a verdict honest. Returns a list of problems. */
+export function checkVerdict(v) {
+  const errors = validate(v, verdictSchema);
+  if (errors.length) return errors;
+  const counts = countFindings(v.findings);
+  if (v.decision === 'ship' && (counts.blocker > 0 || counts.major > 0)) {
+    errors.push(`decision is "ship" but there are ${counts.blocker} blocker(s) and ${counts.major} major finding(s)`);
+  }
+  v.findings.forEach((f, i) => {
+    if ((f.severity === 'blocker' || f.severity === 'major') && !(f.repro && f.repro.trim())) {
+      errors.push(`findings[${i}] (${f.severity}) needs "repro": how to see the problem`);
+    }
+  });
+  for (const e of v.evidence || []) {
+    if (!v.headSha.startsWith(e.sha) && e.sha !== v.headSha) {
+      errors.push(`evidence for gate "${e.gate}" was recorded on ${e.sha}, not on the reviewed commit`);
+    }
+  }
+  return errors;
+}
+
+export function assertVerdict(v) {
+  const errors = checkVerdict(v);
+  if (errors.length) throw new SchemaError('verdict', errors);
+  return v;
+}
+
+// ---- the comment ---------------------------------------------------------------
+
+const DATA_MARK = '<!-- sureship:data -->';
+
+export function markerLine(v) {
+  return `<!-- ${VERDICT_MARKER} v1 head=${v.headSha} pr=${v.pr} -->`;
+}
+
+const ICON = { blocker: '🔴', major: '🟠', minor: '🟡', nit: '⚪' };
+const GATE_ICON = { pass: '✅ pass', flaky: '⚠️ passed on retry', fail: '❌ fail', timeout: '⏱️ timed out', 'not-needed': '➖ not needed' };
+
+function fmtFinding(f, i) {
+  const id = f.id || `${f.severity[0].toUpperCase()}${i + 1}`;
+  const lines = [`#### ${ICON[f.severity]} ${id}. ${f.title}`, `\`${f.file}:${f.line}\``];
+  if (f.problem) lines.push(`**What's wrong:** ${f.problem}`);
+  if (f.repro) lines.push(`**How to see it:** ${f.repro}`);
+  if (f.fix) lines.push(`**Fix:** ${f.fix}`);
+  return lines.join('\n');
+}
+
+/** The full comment body: readable review plus machine-readable data. */
+export function renderComment(v, { skip } = {}) {
+  const c = countFindings(v.findings);
+  const head = v.decision === 'ship' ? '✅ Ready to ship' : '❌ Changes needed';
+  const out = [
+    markerLine(v),
+    `## Sureship review: ${head}`,
+    '',
+    `**Commit:** \`${v.headSha.slice(0, 7)}\` · **Risk:** ${v.risk || 'not set'} · **Round:** ${v.round || 1} · ` +
+      `${c.blocker} blocker, ${c.major} major, ${c.minor} minor, ${c.nit} nit`,
+    '',
+    v.summary,
+  ];
+  if (skip) out.push('', `> ⏭️ **Sureship check skipped on this pull request.** Reason given: ${skip}`);
+  for (const sev of SEVERITIES) {
+    const list = v.findings.filter((f) => f.severity === sev);
+    if (!list.length) continue;
+    out.push('', `### ${ICON[sev]} ${sev[0].toUpperCase() + sev.slice(1)}`);
+    list.forEach((f, i) => out.push('', fmtFinding(f, i)));
+  }
+  out.push('', '### 🔐 Security pass', `${v.securityPass.status}${v.securityPass.note ? `: ${v.securityPass.note}` : ''}`);
+  if (v.verified?.length) {
+    out.push('', '### Checked and sound');
+    for (const s of v.verified) out.push(`- ${s}`);
+  }
+  if (v.evidence?.length) {
+    out.push('', '### 🧪 Gates on this commit', '', '| Gate | Result | Time |', '|---|---|---|');
+    for (const e of v.evidence) {
+      const t = e.durationMs != null ? `${Math.round(e.durationMs / 1000)}s` : '';
+      out.push(`| ${e.gate}${e.required ? '' : ' (optional)'} | ${GATE_ICON[e.status] || e.status} | ${t} |`);
+    }
+  }
+  out.push(
+    '',
+    '<details><summary>Verdict data (read by the sureship/verdict check)</summary>',
+    '',
+    DATA_MARK,
+    '```json',
+    JSON.stringify(v, null, 2),
+    '```',
+    '',
+    '</details>',
+    '',
+    `<sub>Posted by Sureship. A new commit makes this review out of date.</sub>`,
+  );
+  return out.join('\n');
+}
+
+export function isVerdictComment(body) {
+  return typeof body === 'string' && body.startsWith(`<!-- ${VERDICT_MARKER} v1 `);
+}
+
+/** Parse a comment body. Returns { verdict } or { error }. Never throws. */
+export function parseComment(body) {
+  if (!isVerdictComment(body)) return { error: 'not a Sureship verdict comment' };
+  const first = body.split('\n', 1)[0];
+  const m = first.match(/ head=([0-9a-f]{40}) pr=(\d+) -->$/);
+  if (!m) return { error: 'verdict marker line is malformed' };
+  const lines = body.split('\n');
+  const at = lines.indexOf(DATA_MARK);
+  if (at === -1 || lines[at + 1] !== '```json') return { error: 'verdict data block is missing' };
+  const end = lines.indexOf('```', at + 2);
+  if (end === -1) return { error: 'verdict data block is not closed' };
+  let v;
+  try {
+    v = JSON.parse(lines.slice(at + 2, end).join('\n'));
+  } catch (e) {
+    return { error: `verdict data is not valid JSON: ${e.message}` };
+  }
+  if (v?.headSha !== m[1] || String(v?.pr) !== m[2]) return { error: 'verdict data does not match its marker line' };
+  const errors = checkVerdict(v);
+  if (errors.length) return { error: `verdict data is not valid: ${errors.join('; ')}` };
+  return { verdict: v };
+}
+
+/**
+ * From a pull request's comments, find the newest valid verdict by a trusted author.
+ * `isTrusted(login)` may be async. Returns { verdict, comment, ignored: [reasons] }.
+ */
+export async function findVerdict(comments, isTrusted) {
+  const ignored = [];
+  const candidates = comments
+    .filter((c) => isVerdictComment(c.body))
+    .sort((a, b) => Date.parse(b.updated_at || b.created_at) - Date.parse(a.updated_at || a.created_at));
+  for (const c of candidates) {
+    const login = c.user?.login;
+    if (!(await isTrusted(login))) {
+      ignored.push(`verdict comment by ${login} ignored: that account is not a trusted reviewer`);
+      continue;
+    }
+    const parsed = parseComment(c.body);
+    if (parsed.error) {
+      ignored.push(`verdict comment by ${login}: ${parsed.error}`);
+      continue;
+    }
+    return { verdict: parsed.verdict, comment: c, ignored };
+  }
+  return { verdict: null, comment: null, ignored };
+}

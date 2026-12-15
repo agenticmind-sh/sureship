@@ -1,0 +1,226 @@
+// GitHub through its REST API only. GraphQL is refused in some cloud agent sessions, and
+// REST is all Sureship needs: pull requests, files, comments, reviews, checks, statuses
+// and the merge call.
+
+import { execFileSync } from 'node:child_process';
+
+export class GitHubError extends Error {
+  constructor(method, path, status, message) {
+    super(`GitHub ${method} ${path} failed (${status}): ${message}`);
+    this.name = 'GitHubError';
+    this.status = status;
+  }
+}
+
+export function resolveToken(env = process.env) {
+  if (env.GITHUB_TOKEN) return env.GITHUB_TOKEN;
+  if (env.GH_TOKEN) return env.GH_TOKEN;
+  try {
+    return execFileSync('gh', ['auth', 'token'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+/** owner/name from GITHUB_REPOSITORY, or from the origin remote's URL. */
+export function resolveRepo(env = process.env, cwd = process.cwd()) {
+  if (env.GITHUB_REPOSITORY) return env.GITHUB_REPOSITORY;
+  try {
+    const url = execFileSync('git', ['remote', 'get-url', 'origin'], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    return parseRepoUrl(url);
+  } catch {
+    return null;
+  }
+}
+
+export function parseRepoUrl(url) {
+  const m = String(url).match(/github\.com[:/]+([^/]+)\/([^/]+?)(?:\.git)?\/?$/);
+  return m ? `${m[1]}/${m[2]}` : null;
+}
+
+export class GitHub {
+  constructor({ token, repo, apiUrl = 'https://api.github.com', fetch: fetchImpl = globalThis.fetch } = {}) {
+    if (!repo || !/^[^/]+\/[^/]+$/.test(repo)) throw new Error(`a repository is required as owner/name (got "${repo}")`);
+    this.token = token;
+    this.repo = repo;
+    this.apiUrl = apiUrl.replace(/\/$/, '');
+    this.fetch = fetchImpl;
+  }
+
+  async request(method, path, body, { accept = 'application/vnd.github+json', raw = false, allow404 = false } = {}) {
+    const url = path.startsWith('http') ? path : `${this.apiUrl}${path}`;
+    const headers = { Accept: accept, 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'sureship' };
+    if (this.token) headers.Authorization = `Bearer ${this.token}`;
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    let res;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      res = await this.fetch(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+      if (res.status < 500) break; // retry once on a server error, never on a 4xx
+    }
+    if (allow404 && res.status === 404) return null;
+    if (!res.ok) {
+      let msg = '';
+      try {
+        const j = await res.json();
+        msg = j.message || JSON.stringify(j);
+      } catch {
+        msg = res.statusText || '';
+      }
+      throw new GitHubError(method, path, res.status, msg);
+    }
+    if (res.status === 204) return null;
+    return raw ? res.text() : res.json();
+  }
+
+  r(path) {
+    return `/repos/${this.repo}${path}`;
+  }
+
+  /** Read every page of a list endpoint. `key` picks the list out of an object response. */
+  async paginate(path, key, maxPages = 30) {
+    const out = [];
+    const sep = path.includes('?') ? '&' : '?';
+    for (let page = 1; page <= maxPages; page++) {
+      const data = await this.request('GET', `${path}${sep}per_page=100&page=${page}`);
+      const list = key ? data[key] : data;
+      out.push(...list);
+      if (list.length < 100) break;
+    }
+    return out;
+  }
+
+  async getPR(number) {
+    const p = await this.request('GET', this.r(`/pulls/${number}`));
+    return normalizePR(p);
+  }
+
+  async listFiles(number) {
+    const files = await this.paginate(this.r(`/pulls/${number}/files`));
+    const names = new Set();
+    for (const f of files) {
+      names.add(f.filename);
+      if (f.previous_filename) names.add(f.previous_filename);
+    }
+    return [...names];
+  }
+
+  listComments(number) {
+    return this.paginate(this.r(`/issues/${number}/comments`));
+  }
+
+  async listReviews(number) {
+    const reviews = await this.paginate(this.r(`/pulls/${number}/reviews`));
+    return reviews.map((r) => ({ login: r.user?.login, userType: r.user?.type, state: r.state, commitId: r.commit_id }));
+  }
+
+  /** admin, maintain, write, triage, read or none. */
+  async permission(login) {
+    const p = await this.request('GET', this.r(`/collaborators/${encodeURIComponent(login)}/permission`), undefined, { allow404: true });
+    if (!p) return 'none';
+    return p.role_name || p.permission || 'none';
+  }
+
+  /** A file's text at a ref, or null when it doesn't exist. */
+  getFile(path, ref) {
+    const q = ref ? `?ref=${encodeURIComponent(ref)}` : '';
+    return this.request('GET', this.r(`/contents/${path.split('/').map(encodeURIComponent).join('/')}${q}`), undefined, {
+      accept: 'application/vnd.github.raw+json',
+      raw: true,
+      allow404: true,
+    });
+  }
+
+  /** Every check run and commit status on a commit, as [{ name, kind, state }]. */
+  async listChecks(sha) {
+    const runs = await this.paginate(this.r(`/commits/${sha}/check-runs`), 'check_runs');
+    const combined = await this.request('GET', this.r(`/commits/${sha}/status`));
+    const out = [];
+    for (const run of runs) {
+      out.push({ name: run.name, kind: 'check', state: run.status === 'completed' ? run.conclusion || 'neutral' : 'pending' });
+    }
+    // statuses come newest first; keep the newest per context
+    const seen = new Set();
+    for (const s of combined.statuses || []) {
+      if (seen.has(s.context)) continue;
+      seen.add(s.context);
+      out.push({ name: s.context, kind: 'status', state: s.state });
+    }
+    return out;
+  }
+
+  createStatus(sha, { state, context, description, targetUrl }) {
+    return this.request('POST', this.r(`/statuses/${sha}`), {
+      state,
+      context,
+      description,
+      ...(targetUrl ? { target_url: targetUrl } : {}),
+    });
+  }
+
+  createComment(number, body) {
+    return this.request('POST', this.r(`/issues/${number}/comments`), { body });
+  }
+
+  updateComment(id, body) {
+    return this.request('PATCH', this.r(`/issues/comments/${id}`), { body });
+  }
+
+  merge(number, { sha, method, title, message }) {
+    return this.request('PUT', this.r(`/pulls/${number}/merge`), {
+      sha,
+      merge_method: method,
+      ...(title ? { commit_title: title } : {}),
+      ...(message ? { commit_message: message } : {}),
+    });
+  }
+
+  me() {
+    return this.request('GET', '/user');
+  }
+}
+
+export function normalizePR(p) {
+  return {
+    number: p.number,
+    title: p.title,
+    body: p.body || '',
+    state: p.state,
+    draft: Boolean(p.draft),
+    merged: Boolean(p.merged),
+    mergeCommitSha: p.merge_commit_sha || null,
+    mergeable: p.mergeable, // true, false or null while GitHub is still computing it
+    mergeableState: p.mergeable_state || 'unknown',
+    baseRef: p.base?.ref,
+    headRef: p.head?.ref,
+    headSha: p.head?.sha,
+    headRepo: p.head?.repo?.full_name || null,
+    author: p.user?.login,
+    labels: (p.labels || []).map((l) => (typeof l === 'string' ? l : l.name)),
+    url: p.html_url,
+  };
+}
+
+/** Who may post a verdict that counts. */
+export function trustPolicy(gh, config, pr) {
+  const trusted = new Set(config.reviewers.trusted.map((s) => s.toLowerCase()));
+  const memo = new Map();
+  return async (login) => {
+    if (!login) return false;
+    const l = login.toLowerCase();
+    if (!config.reviewers.allowPrAuthor && l === String(pr.author).toLowerCase()) return false;
+    if (trusted.has(l)) return true;
+    if (!config.reviewers.allowWriteAccess) return false;
+    if (!memo.has(l)) memo.set(l, gh.permission(login));
+    const perm = await memo.get(l);
+    return ['admin', 'maintain', 'write'].includes(perm);
+  };
+}
+
+/** Everything the merge gate needs, read from GitHub in one place. */
+export async function gatherFacts(gh, config, number, pr) {
+  pr ||= await gh.getPR(number);
+  const [files, comments, reviews] = await Promise.all([gh.listFiles(number), gh.listComments(number), gh.listReviews(number)]);
+  const { findVerdict } = await import('./verdict.js');
+  const { verdict, comment, ignored } = await findVerdict(comments, trustPolicy(gh, config, pr));
+  return { pr, files, verdict, verdictComment: comment, ignored, reviews };
+}

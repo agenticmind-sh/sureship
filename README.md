@@ -12,32 +12,83 @@
   <a href="LICENSE">Apache 2.0</a>
 </p>
 
-> **Status: pre-release.** Sureship is being designed in the open. There is no code to install yet.
+> **Status: 0.1, not released yet.** The code for the first release is here and tested.
+> It is not on npm or tagged yet, so the install commands below work once 0.1 is released.
 
-Sureship is an open-source delivery workflow for coding agents. It takes work
-from an idea to a spec, a build, a review and a merge, and it only lets a change
-land when a required GitHub check confirms every gate passed.
+Sureship is an open-source delivery workflow for coding agents. Version 0.1 does one thing
+well: it reviews the pull requests you already write and refuses to merge one until the
+evidence says it is ready.
 
-- **Enforced by default.** A `sureship/verdict` check blocks the merge until the
-  review is clean. Warn-only and off modes exist when you need them.
-- **An independent reviewer.** The reviewer sees only the code and the spec, and
-  every finding cites a file, a line and how to reproduce it.
-- **Learns your codebase.** Lessons from reviews are kept by area and loaded only
-  when they apply.
-- **Any size of project.** Review only, review plus QA, or the full flow from idea
-  to merge.
+- **Enforced by default.** A `sureship/verdict` check blocks the merge until a clean review
+  exists for the pull request's exact head commit. Warn-only and off modes exist when you
+  need them, and one pull request can skip the check with a label and a stated reason.
+- **An independent reviewer.** The review runs in a fresh subagent that sees the code and the
+  spec, not the author's reasoning. Every finding cites a file, a line and how to reproduce it.
+- **Skipped is never green.** Your own build and test commands run on the reviewed commit,
+  and a required gate that didn't run blocks the merge.
+- **A merge gate in code, not in a prompt.** `ship` re-checks everything on GitHub and merges
+  pinned to the reviewed commit, or refuses.
 
-## Planned first release
+## How it works
 
-Version 0.1 covers review and ship on pull requests you already write, as a
-Claude Code plugin:
+```
+your pull request
+      │
+      ▼
+/sureship:review 42 ──► gates on the head commit ──► fresh reviewer ──► verdict comment
+                                                                         │
+      GitHub Action reads it ◄──────────────────────────────────────────┘
+      │
+      ▼
+sureship/verdict status: ✅ or ❌   (required in branch protection)
+      │
+      ▼
+/sureship:ship 42 ──► re-checks verdict, gates, approvals, CI, head commit ──► merge
+```
+
+A new push makes the old verdict out of date, and the check goes red until the new commits
+are reviewed. Changes to sensitive paths (migrations, login, payments by default) also need an
+approving review from a person on the latest commit.
+
+## Quick start
+
+In Claude Code:
 
 ```
 /plugin marketplace add agenticmind-sh/sureship
 /plugin install sureship@sureship
+/sureship:init
 ```
 
-These commands will work once 0.1 is released.
+`init` asks nothing. It detects your stack (Node, Go, Rust, Python, Java, Ruby) and writes:
+
+| File | What it is |
+|---|---|
+| `.sureship/config.json` | Mode, guarded branches, gates, sensitive paths |
+| `.sureship/rules.md` | Your project's own review rules, read on every review |
+| `.sureship/.gitignore` | Keeps the local progress cache out of git |
+| `.github/workflows/sureship.yml` | Publishes the `sureship/verdict` check |
+
+Commit them, merge them, then make `sureship/verdict` a required status check in
+**Settings > Branches**. Then:
+
+```
+/sureship:review 42
+/sureship:ship 42
+```
+
+The same steps work from a terminal with `npx sureship <command>`; run `npx sureship --help`.
+
+## Learn more
+
+- [Getting started](docs/getting-started.md)
+- [Settings reference](docs/config.md)
+- [How the check works, and its trust model](docs/how-it-works.md)
+
+## What's next
+
+0.2 adds lessons by area, `status`, `doctor` and a QA checklist. 0.3 adds `spec`, `build` and
+`fix`. See the [changelog](CHANGELOG.md).
 
 ## Licence
 

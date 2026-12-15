@@ -1,0 +1,14 @@
+name: Sureship verdict
+description: Publishes the sureship/verdict status on a pull request. Ship only what's proven.
+author: agenticmind-sh
+branding:
+  icon: check-circle
+  color: green
+inputs:
+  github-token:
+    description: Token used to read the pull request and publish the status.
+    required: false
+    default: ${{ github.token }}
+runs:
+  using: node24
+  main: src/action.js

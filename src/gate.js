@@ -1,0 +1,134 @@
+// The merge gate. One pure function decides whether a pull request may merge, from facts
+// read off GitHub. The GitHub check and the ship command both use it, so they can never
+// disagree. Being pure makes every rule easy to test.
+
+import { requiredGatesFor, isPassing } from './evidence.js';
+import { filterFiles } from './glob.js';
+import { countFindings } from './verdict.js';
+import { short } from './state.js';
+
+export const SKIP_REASON_RE = /^[ \t>*-]*sureship-skip-reason:[ \t]*(\S.*)$/im;
+
+export function skipReason(body) {
+  const m = String(body || '').match(SKIP_REASON_RE);
+  return m ? m[1].trim().slice(0, 300) : null;
+}
+
+/** Status descriptions on GitHub are limited to 140 characters. */
+export function clip(text, max = 140) {
+  return text.length <= max ? text : text.slice(0, max - 1) + '…';
+}
+
+/**
+ * facts = {
+ *   pr: { number, draft, baseRef, headSha, author, labels: [names], body },
+ *   files: [changed paths],
+ *   verdict: verdict object or null (already filtered to trusted authors),
+ *   ignored: [notes about verdict comments that did not count],
+ *   reviews: [{ login, state, commitId, userType }],
+ * }
+ * opts.strict: ignore mode and the skip label (used by ship, which never relaxes).
+ */
+export function evaluate(config, facts, opts = {}) {
+  const { pr, files = [], verdict = null, ignored = [], reviews = [] } = facts;
+  const mode = opts.strict ? 'enforce' : config.mode;
+  const problems = [];
+  const notes = [...ignored];
+  const result = (extra) => finish(mode, problems, notes, extra);
+
+  if (mode === 'off') {
+    return result({ description: "Sureship is off in this repo's settings", off: true });
+  }
+
+  if (!config.baseBranches.includes(pr.baseRef)) {
+    notes.push(`base branch ${pr.baseRef} is not one Sureship guards (${config.baseBranches.join(', ')})`);
+    return result({ description: `Not checked: ${pr.baseRef} is not a guarded branch`, notGuarded: true });
+  }
+
+  if (!opts.strict && (pr.labels || []).includes(config.skip.label)) {
+    if (!config.skip.allowed) {
+      problems.push(`the "${config.skip.label}" label is on this pull request, but skipping is turned off in this repo's settings`);
+    } else {
+      const reason = skipReason(pr.body);
+      if (!reason) {
+        problems.push(`the "${config.skip.label}" label needs a reason: add a line "Sureship-Skip-Reason: <why>" to the pull request description`);
+      } else {
+        notes.push(`skipped by label, reason: ${reason}`);
+        return result({ description: `Skipped by label: ${reason}`, skipped: reason });
+      }
+    }
+  }
+
+  if (pr.draft) problems.push('the pull request is a draft');
+
+  const head = pr.headSha;
+  if (!verdict) {
+    problems.push(`no Sureship review for commit ${short(head)} yet`);
+  } else if (verdict.headSha !== head) {
+    problems.push(`the review is for commit ${short(verdict.headSha)}, but the pull request is now at ${short(head)}: review the new commits`);
+  } else if (verdict.pr !== pr.number) {
+    problems.push(`the review names pull request #${verdict.pr}, not #${pr.number}`);
+  } else {
+    const c = countFindings(verdict.findings);
+    if (verdict.decision !== 'ship') {
+      problems.push(`the review asked for changes: ${c.blocker} blocker, ${c.major} major`);
+      if (verdict.round && verdict.round >= config.review.maxRounds) {
+        notes.push(`this is review round ${verdict.round} of ${config.review.maxRounds}: a person should look at what keeps failing`);
+      }
+    }
+    if (config.review.requireSecurityPass && verdict.securityPass.status === 'skipped') {
+      problems.push('the security pass was skipped, and this repo requires it');
+    }
+    for (const gate of requiredGatesFor(config, files)) {
+      const ev = (verdict.evidence || []).find((e) => e.gate === gate.name && head.startsWith(e.sha));
+      if (!ev) problems.push(`required gate "${gate.name}" has no result on commit ${short(head)}`);
+      else if (!isPassing(ev.status)) problems.push(`required gate "${gate.name}" did not pass (${ev.status})`);
+      else if (ev.status === 'flaky') notes.push(`gate "${gate.name}" passed only on retry`);
+    }
+  }
+
+  const risky = filterFiles(files, config.risk.humanSignoff);
+  if (risky.length) {
+    const signedOff = reviews.some(
+      (r) => r.state === 'APPROVED' && r.commitId === head && r.userType !== 'Bot' && r.login !== pr.author,
+    );
+    if (!signedOff) {
+      const list = risky.slice(0, 3).join(', ') + (risky.length > 3 ? ` and ${risky.length - 3} more` : '');
+      problems.push(`changes to sensitive paths (${list}) need an approving review from a person on commit ${short(head)}`);
+    }
+  }
+
+  return result({});
+}
+
+function finish(mode, problems, notes, extra) {
+  const ok = problems.length === 0;
+  let state;
+  let description = extra.description;
+  if (ok) {
+    state = 'success';
+    description ||= 'Reviewed and every required gate passed';
+  } else if (mode === 'warn') {
+    state = 'success';
+    description = `Warn only, ${problems.length} problem${problems.length > 1 ? 's' : ''}: ${problems[0]}`;
+  } else {
+    state = 'failure';
+    description = problems.length > 1 ? `${problems.length} problems. First: ${problems[0]}` : problems[0];
+  }
+  return { mode, ok, state, description: clip(description), problems, notes, ...extra };
+}
+
+/** A short Markdown report of a gate result, for logs and the Actions job summary. */
+export function report(prNumber, r) {
+  const icon = r.state === 'success' ? (r.ok ? '✅' : '⚠️') : '❌';
+  const lines = [`### ${icon} sureship/verdict for #${prNumber}`, '', r.description];
+  if (r.problems.length) {
+    lines.push('', '**What blocks the merge:**');
+    for (const p of r.problems) lines.push(`- ${p}`);
+  }
+  if (r.notes.length) {
+    lines.push('', '**Notes:**');
+    for (const n of r.notes) lines.push(`- ${n}`);
+  }
+  return lines.join('\n');
+}

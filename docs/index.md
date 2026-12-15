@@ -6,9 +6,14 @@ title: Sureship
 
 **Ship only what's proven.**
 
-Sureship is an open-source delivery workflow for coding agents. It takes work from an idea to a spec, a build, a review and a merge, and it only lets a change land when the evidence says it is ready.
+Sureship is an open-source delivery workflow for coding agents. Version 0.1 reviews the pull
+requests you already write and refuses to merge one until a clean review exists for its exact
+head commit and every required gate passed.
 
-**Status: pre-release.** The docs will grow here as the first release takes shape.
+**Status: 0.1, not released yet.**
 
+- [Getting started](getting-started.md)
+- [Settings reference](config.md)
+- [How the check works](how-it-works.md)
 - [Brand guide](brand.md)
 - [Source on GitHub](https://github.com/agenticmind-sh/sureship)
