@@ -127,10 +127,10 @@ export function runSpecCheck(root, { slug, config, env = process.env, by, now = 
       return null;
     }
   };
-  // everything in phases/, links included: a phase there that program.md doesn't list is never read
+  // everything in phases/ but dotfiles, links included: a phase there that program.md doesn't list is never read
   const listPhases = () => {
     try {
-      return readdirSync(join(root, folder, 'phases'), { withFileTypes: true }).map((e) => (e.isDirectory() ? `${e.name}/` : e.name));
+      return readdirSync(join(root, folder, 'phases'), { withFileTypes: true }).filter((e) => !e.name.startsWith('.')).map((e) => (e.isDirectory() ? `${e.name}/` : e.name));
     } catch {
       return [];
     }

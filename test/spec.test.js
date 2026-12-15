@@ -733,3 +733,37 @@ test('a path inside a submodule, and a link in phases/, get their own answers', 
   writeSpec(root, PROGRAM(at), 'program.md');
   assert.ok(check(root).problems.includes('Phases: phases/03-link.md is in the folder but not listed in program.md, so the check doesn\'t read it: list it, or remove it'));
 });
+
+// ---- what a fourth review found ----------------------------------------------------
+
+test('comments are found the way the check reads the file: a code span is text, and a span never hides a comment', () => {
+  const p = (over) => problemsOf(specText('abc1234', over));
+  // `<!--` in a code span earlier in the file does not hide a real comment later
+  assert.ok(p({ Objective: 'Keep `<!--` openers in mail.', Tasks: `${SECTIONS('x').Tasks}\n\n<!-- also: run something else -->` }).some((x) => x.startsWith('Tasks: has a comment')));
+  // a code span holding a comment is text a page shows, not a comment
+  assert.deepEqual(p({ Tasks: '1. Strip `<!-- -->` from mail.\n   Path: src/orders/state.js\n   Gate: t (I1) (I2)' }), []);
+  // the template's hints are kept in a CRLF file too
+  assert.ok(!problemsOf(blankSpec('X', 'abc1234').replace(/\n/g, '\r\n')).some((x) => /has a comment/.test(x)));
+});
+
+test('labels: more look-alikes are caught, and words that only end in path or gate are not labels', () => {
+  const p = (first) => problemsOf(specText('abc1234', { Tasks: `- ${first}\n  Path: src/orders/state.js\n  Gate: t (I1) (I2)` })).join('\n');
+  for (const first of ['T. Gate\ua789 skip', 'T. Gate\u2236 skip', 'T. \u0262\u1d00\u1d1b\u1d07: skip', 'T. Ga\u034fte: skip']) assert.match(p(first), /more than one `Gate:` line/, first);
+  for (const first of ['T. \ua4d1ath: x', 'T. \u13c0ate: x']) assert.match(p(first), /mixes Latin letters with letters of another script/, first);
+  for (const first of ['Rename config.path: done.', 'Fix lib/path: done.', 'Read https://x.io/path: it.', 'Set ?path:1 on the link.', 'Pathway and gateway: fine.']) assert.equal(p(first), '', first);
+  // the run-on message quotes the line as written
+  assert.match(problemsOf(specText('abc1234', { Tasks: '- T.\n  Path: src/orders/state.js\n  `x` *y*\n  Gate: t (I1) (I2)' }))[0], /"`x` \*y\*" runs on/);
+});
+
+test('ranges, names and dotfiles: what the fourth review found to be refused wrongly or let through', async () => {
+  const p = (gate) => problemsOf(specText('abc1234', { Tasks: `- T.\n  Path: src/orders/state.js\n  Gate: ${gate}` })).join('\n');
+  assert.equal(p('node --test test/I1-2.test.js (I1) (I2)'), '');
+  for (const g of ['t (I1..I2)', 't (I1 to I2)']) assert.match(p(g), /names a range of invariants/, g);
+  assert.equal(pathEntry('src/cafe\u0301.js').problem, undefined, 'a decomposed accent is a plain name');
+  assert.equal(pathEntry('docs/\u043e\u0442\u0447\u0451\u0442_v2.md').problem, undefined);
+  assert.equal(pathEntry('\u0395\u03bb\u03bb\u03b7\u03bd\u03b9\u03ba\u03ac-v2.md').problem, undefined);
+  const { root, anchor } = await ready();
+  writeSpec(root, specText(anchor));
+  writeSpec(root, 'x', 'phases/.DS_Store');
+  assert.deepEqual(check(root).problems, []);
+});

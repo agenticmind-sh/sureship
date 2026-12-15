@@ -18,6 +18,8 @@ import {
   parseConcept,
   HTML_BLOCK,
   invariantsOf,
+  stripComments,
+  COMMENT_MARK,
 } from './concept.js';
 import { digestOf, hasCommit, pathKind, insideProject } from './tree.js';
 import { tryGit } from './git.js';
@@ -147,23 +149,18 @@ function codeBlockProblems(sections) {
   return out;
 }
 
-const COMMENT = /<!--[\s\S]*?-->/g;
 let templateComments = null;
 /**
  * A comment in a section the check reads line by line: a page hides it, but an agent building
- * from the file reads it. Only the template's own hints (from `spec new`) may stay.
+ * from the file reads it. Only the template's own hints (from `spec new`) may stay. Comments are
+ * found the way the rest of the check reads them, so `<!--` in a code span is text.
  */
 function commentProblems(text, names) {
-  templateComments ??= new Set(blankSpec('x').match(COMMENT));
-  let found = false;
-  const marked = String(text ?? '').replace(COMMENT, (c) => {
-    if (templateComments.has(c.replace(/\r\n?/g, '\n'))) return c;
-    found = true;
-    return '\u0002';
-  });
-  if (!found) return [];
-  const parsed = readSections(marked, names);
-  return NO_CODE.filter((n) => parsed.sections[n]?.includes('\u0002')).map(
+  templateComments ??= new Set(blankSpec('x').match(/<!--[\s\S]*?-->/g));
+  const marked = stripComments(String(text ?? '').replace(/^\ufeff/, ''), { mark: true, keep: (c) => templateComments.has(c) });
+  if (!marked.text.includes(COMMENT_MARK)) return [];
+  const parsed = readSections(marked.text, names);
+  return NO_CODE.filter((n) => parsed.sections[n]?.includes(COMMENT_MARK)).map(
     (n) => `${n}: has a comment (<!-- -->), which a page hides but an agent building from the file reads: write what it holds as a plain line, move it to Review guidance, or remove it`,
   );
 }
@@ -257,8 +254,8 @@ export function pathEntry(raw) {
   if (/\s/.test(p)) return { problem: `"${p}" has a space; separate paths with commas` };
   if (/[\\`"'<>|:&\u0000-\u001f\u007f]/.test(p)) return { problem: `"${p}" has a character a plain project path doesn't (\\ \` " ' < > | : &)` };
   if (/[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/.test(p)) return { problem: `"${p}" has an invisible character; type the path again` };
-  if (p.normalize('NFKC') !== p || /[\u2044\u2215\u29f8\u2571]/.test(p)) return { problem: `"${p}" has a character that looks like another (a full-width letter or a look-alike slash); type the path in plain characters` };
-  if (p.split(/[/.]/).some((part) => /[A-Za-z]/.test(part) && /[\u0370-\u052f]/.test(part))) return { problem: `"${p}" mixes Latin letters with Greek or Cyrillic ones in one name, which a reader can't tell apart; type the path again` };
+  if (p.normalize('NFKC') !== p.normalize('NFC') || /[\u2044\u2215\u29f8\u2571]/.test(p)) return { problem: `"${p}" has a character that looks like another (a full-width letter or a look-alike slash); type the path in plain characters` };
+  if (p.split(/[/._-]/).some((part) => /[A-Za-z]/.test(part) && /[\u0370-\u052f]/.test(part))) return { problem: `"${p}" mixes Latin letters with Greek or Cyrillic ones in one name, which a reader can't tell apart; type the path again` };
   if (p === '.' || p === './') return { problem: 'a path of "." names the whole project; name each file or folder' };
   if (p.startsWith('~')) return { problem: `"${p}" starts with ~; name a path inside the project` };
   if (p.split('/').some((part) => part.toLowerCase() === '.git')) return { problem: `"${p}" is inside .git, which no task changes` };
@@ -274,20 +271,30 @@ export function pathEntry(raw) {
 }
 
 /** Letters from other scripts that look like the ones in `path` and `gate`. */
-const LOOK_ALIKE = { р: 'p', Р: 'P', а: 'a', А: 'A', т: 't', Т: 'T', һ: 'h', Һ: 'H', ѕ: 's', Ѕ: 'S', е: 'e', Е: 'E', ԍ: 'G', ɡ: 'g', ց: 'g', Ρ: 'P', ρ: 'p', Α: 'A', α: 'a', Τ: 'T', τ: 't', Η: 'H', Ε: 'E', ε: 'e', ı: 'i' };
+const LOOK_ALIKE = { ᴀ: 'a', ᴇ: 'e', ɢ: 'g', ʜ: 'h', ᴘ: 'p', ᴛ: 't', ꜱ: 's', р: 'p', Р: 'P', а: 'a', А: 'A', т: 't', Т: 'T', һ: 'h', Һ: 'H', ѕ: 's', Ѕ: 'S', е: 'e', Е: 'E', ԍ: 'G', ɡ: 'g', ց: 'g', Ρ: 'P', ρ: 'p', Α: 'A', α: 'a', Τ: 'T', τ: 't', Η: 'H', Ε: 'E', ε: 'e', ı: 'i' };
 const INVISIBLE = /[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
 /** A line as a reader takes it in: compatibility forms folded, look-alikes mapped, emphasis and code marks dropped. */
 function asRead(line) {
   return String(line)
     .normalize('NFKC')
     .replace(INVISIBLE, '')
-    .replace(/[\u0370-\u03ff\u0400-\u052f\u0561-\u0587\u0261\u0131]/g, (c) => LOOK_ALIKE[c] ?? c)
+    .replace(/[\p{M}\p{Cf}]/gu, '')
+    .replace(/[\ua789\u2236\ufe13\ufe55\u02d0\u0589\u05c3\u0703\u0704\u16ec\u1365\u205a\u2e2c\u0a83\u0903]/g, ':')
+    .replace(/[\u0370-\u03ff\u0400-\u052f\u0561-\u0587\u0261\u0262\u029c\u0131\u1d00-\u1d2b\ua731]/g, (c) => LOOK_ALIKE[c] ?? c)
     .replace(/[*_`]/g, '');
 }
 /** A `Path:` or `Gate:` label that starts a line (after list markers or a quote mark). */
 const LABEL_START = /^(?:[-*+>][ \t]+)*(paths?|gate)[ \t]*:/i;
 /** The words anywhere, as a reader would take them for a label. */
-const LABEL_ANY = /(?<![A-Za-z0-9])(paths?|gate)[ \t]*:/gi;
+const LABEL_ANY = /(?<![A-Za-z0-9./?=-])(paths?|gate)[ \t]*:/gi;
+/** A word with Latin letters and letters of another script, which a reader can't tell apart. */
+const MIXED_WORD = /[\p{L}\p{M}]+/gu;
+function mixedWord(line) {
+  for (const [w] of String(line).matchAll(MIXED_WORD)) {
+    if (/\p{Script=Latin}/u.test(w) && /[^\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}]/u.test(w)) return w;
+  }
+  return null;
+}
 
 /**
  * One `Path:` and one `Gate:` per task, each on one line, and nothing after them but each
@@ -299,7 +306,10 @@ function labelProblems(item, where) {
   const out = [];
   let paths = 0;
   let gates = 0;
-  const lines = item.text.split('\n').map(asRead);
+  const raw = item.text.split('\n');
+  const lines = raw.map(asRead);
+  const mixed = raw.map(mixedWord).find(Boolean);
+  if (mixed) out.push(`${where}: "${mixed}" mixes Latin letters with letters of another script, which a reader can't tell apart: type it again in one script`);
   let first = -1;
   lines.forEach((l, i) => {
     const found = [...l.matchAll(LABEL_ANY)];
@@ -310,7 +320,8 @@ function labelProblems(item, where) {
   if (paths > 1) out.push(`${where} has more than one \`Path:\` line: put every path on one line, separated by commas ${reword}`);
   if (gates > 1) out.push(`${where} has more than one \`Gate:\` line: name every check on one line ${reword}`);
   if (first >= 0) {
-    const after = lines.slice(first + 1).find((l) => l.trim() && l !== HTML_BLOCK && !LABEL_START.test(l.trim()));
+    const at = lines.findIndex((l, i) => i > first && l.trim() && l !== HTML_BLOCK && !LABEL_START.test(l.trim()));
+    const after = at < 0 ? null : raw[at];
     if (after) out.push(`${where}: "${brief(after.trim())}" runs on after its \`Path:\` or \`Gate:\` line, so the check can't tell what it belongs to: write each of those on one line, and say what the task does above them`);
   }
   return out;
@@ -345,7 +356,7 @@ export function tasksOf(body) {
     const rest = String(gate ?? '').replace(INVARIANT_REF, ' ').replace(/\*\*|__|[(),;&]|\band\b/gi, ' ').replace(/\s+/g, ' ').trim();
     const weak = !blankValue(gate) && (!rest.replace(/[.\s]/g, '') || blankValue(rest));
     if (blankValue(gate)) problems.push(`${where} has no \`Gate:\` line naming the test or check that shows it is done`);
-    else if (/I\d+\s*[-\u2013\u2014]\s*I?\d+/.test(gate)) problems.push(`${where}: its gate names a range of invariants ("${brief(gate)}"): write each id (I1, I2, I3)`);
+    else if (/(?<![A-Za-z0-9])I\d+\s*(?:[-\u2013\u2014]|\.\.|to)\s*I?\d+\b/.test(gate.replace(INVARIANT_REF_FILE, ''))) problems.push(`${where}: its gate names a range of invariants ("${brief(gate)}"): write each id (I1, I2, I3)`);
     else if (weak) problems.push(`${where}: its gate ("${brief(gate)}") doesn't name a test or check yet: say what is run and what it shows, with the invariant ids it covers`);
     return { text: item.text, paths, gate: blankValue(gate) ? null : gate };
   });
@@ -521,6 +532,9 @@ export function checkSpecText(text, { invariants = [], everyInvariant = true } =
   }
   return { ok: !problems.length, problems, anchor: anchor.sha, tasks: tasks.tasks, rows: table.rows, claims: claims.claims, gatesFor };
 }
+
+/** Words in a gate that are file names, which may hold an id-like part (`test/I1-2.test.js`). */
+const INVARIANT_REF_FILE = /\S*(?:\/|[A-Za-z0-9]\.[A-Za-z]{1,5}\b)\S*/g;
 
 /** Invariant ids a gate names: `I3`, not a file name like `test/I3.test.js` or `I3a`. */
 const INVARIANT_REF = /(?<![A-Za-z0-9_\/.-])I\d{1,4}(?![A-Za-z0-9_-])(?!\.[A-Za-z0-9])/g;

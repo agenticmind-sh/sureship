@@ -270,8 +270,12 @@ const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})(.*)$/;
  * inside a code span running over several lines ('span'), or one that runs over several lines
  * without starting its line at column 0 ('multiline'), or one at column 0 with text after its
  * --> on the line that closes it ('trailing').
+ *
+ * With `mark`, a comment that `keep(comment)` doesn't keep leaves COMMENT_MARK on the line it
+ * opened on, so a caller can tell where hidden text was, by the same reading as everything else.
  */
-export function stripComments(text) {
+export const COMMENT_MARK = '\u0002';
+export function stripComments(text, { mark = false, keep = () => false } = {}) {
   const raw = String(text ?? '');
   const eol = /\r\n/.test(raw) ? '\r\n' : '\n';
   const lines = raw.replace(/\r\n?/g, '\n').split('\n');
@@ -282,6 +286,12 @@ export function stripComments(text) {
   let ambiguous = null; // { line, why }
   let commentBlock = false; // the open comment starts its line, so it runs past blank lines
   let blockFrom = null; // the line a column-0 comment block started on
+  let cur = null; // { line, text } of the open comment, for `mark`
+  const marks = new Set();
+  const done = () => {
+    if (mark && !keep(cur.text)) marks.add(cur.line);
+    cur = null;
+  };
   for (let i = 0; i < lines.length; i++) {
     let line = lines[i];
     if (!line.trim()) tick = null; // a code span never crosses a blank line
@@ -306,9 +316,12 @@ export function stripComments(text) {
       if (comment != null) {
         const close = line.indexOf('-->', k);
         if (close === -1) {
+          cur.text += `${line.slice(k)}\n`;
           k = line.length;
           break;
         }
+        cur.text += line.slice(k, close + 3);
+        done();
         comment = null;
         k = close + 3;
         continue;
@@ -343,9 +356,12 @@ export function stripComments(text) {
         commentBlock = k === 0 && !kept;
         if (commentBlock) blockFrom = i;
         comment = i + 1;
+        cur = { line: i, text: '<!--' };
         k += 4;
         if (line.startsWith('>', k) || line.startsWith('->', k)) {
           comment = null; // <!--> and <!---> end at once
+          cur.text += line.startsWith('>', k) ? '>' : '->';
+          done();
           k += line.startsWith('>', k) ? 1 : 2;
         }
         continue;
@@ -365,6 +381,8 @@ export function stripComments(text) {
     }
     out.push(kept);
   }
+  if (cur) done(); // never closed: the check refuses it anyway
+  for (const i of marks) out[i] = out[i] === HTML_BLOCK ? COMMENT_MARK : `${out[i]}${COMMENT_MARK}`;
   return { text: out.join(eol), unclosed: comment, ambiguous };
 }
 
