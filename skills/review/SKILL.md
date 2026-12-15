@@ -30,7 +30,7 @@ Run the CLI as the init skill describes (`node "$CLAUDE_PLUGIN_ROOT/src/cli.js"`
 1. **Context.** `sureship review prepare <pr>`. It fetches the pull request's head if this
    clone doesn't have it, and refuses if the work item's earlier stages aren't done. It writes
    `.sureship/state/pr-<n>.context.json` with the head commit, changed files, required gates,
-   sensitive files and the round limit. Read it.
+   sensitive files, the round limit and the `lessons` that apply to the changed files. Read it.
 2. **Check out the head.** Fetch and check out exactly `headSha` from the context, in a clean
    working tree (a separate worktree is best). Uncommitted changes make the gate evidence
    meaningless, and the engine refuses them.
@@ -40,7 +40,9 @@ Run the CLI as the init skill describes (`node "$CLAUDE_PLUGIN_ROOT/src/cli.js"`
 4. **Review.** Start the `sureship-reviewer` subagent with: the context file, the output of the
    `diffCommand` in it, the core checklist in `references/core-review.md` (next to this file),
    the project's rule file (`rulesFile` in the context, if any) and the spec or issue the pull
-   request links to, if it is in the repo. Ask it to return a verdict in the format below.
+   request links to, if it is in the repo, and the `lessons` from the context. A change that
+   repeats a lesson's mistake is a finding, tagged with that lesson's topic. Ask it to return a
+   verdict in the format below.
    For a large change, split the files between two reviewers and merge their findings.
 5. **Check the verdict yourself** before submitting: every blocker and major finding has a
    file, a line and a repro you can follow; `decision` is `ship` only with no blocker or
@@ -75,7 +77,8 @@ keeps failing instead of starting another round.
       "line": 42,
       "problem": "What is wrong and who it affects.",
       "repro": "How to see it happen: a command, an input, or steps.",
-      "fix": "The smallest correct change."
+      "fix": "The smallest correct change.",
+      "tags": ["one short topic, such as timezone or sql-injection"]
     }
   ],
   "verified": ["Risky things checked and found sound, with the evidence."],
@@ -87,3 +90,6 @@ Severities: **blocker** breaks something for users or data now; **major** is a r
 missing test that should be fixed before merge; **minor** is worth fixing but safe to merge;
 **nit** is optional. `decision` must be `changes` if there is any blocker or major finding.
 A skipped security pass blocks the merge unless the project turned that rule off.
+
+Give each finding one short topic tag in `tags`, reusing the topic of a matching lesson when
+it is the same mistake. `sureship retro` uses the tag to spot a mistake that keeps coming back.

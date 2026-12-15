@@ -12,6 +12,7 @@ import { prepareReview, submitReview } from './commands/review.js';
 import { runKeysNew, runKeysShow } from './commands/keys.js';
 import { statusRows, renderStatus } from './commands/status.js';
 import { runWorkNew, runWorkLink } from './commands/work.js';
+import { runLessonsMatch, renderMatch, runLessonsIndex, runLessonsCheck, runRetro, renderRetro, runRetroDecide } from './commands/lessons.js';
 
 const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 
@@ -40,6 +41,15 @@ Usage:
       Tie a work item to its pull request.
   sureship status [--offline] [--json]
       Every work item, its stage and what it waits on, checked against GitHub when it can.
+  sureship lessons match <path>... [--json]
+      The lessons in .sureship/lessons/ that apply to these files.
+  sureship lessons index | lessons check
+      Rebuild the lessons index, or check every lesson file and the draft rules.
+  sureship retro <pr>
+      Turn the signed review findings on a pull request into lessons. A mistake found on
+      two pull requests becomes a draft rule in .sureship/lessons/drafts.md.
+  sureship retro accept <topic> [--by <name>] | retro reject <topic> [--by <name>]
+      A person's decision on a draft rule. Accepting adds it to the review rules.
 
 GitHub access uses GITHUB_TOKEN, GH_TOKEN or \`gh auth token\`, through the REST API.
 Verdicts are signed with SURESHIP_SIGNING_KEY, SURESHIP_SIGNING_KEY_FILE or
@@ -160,6 +170,47 @@ async function main(argv) {
       const rows = await statusRows({ root, config, gh });
       if (args.json) console.log(JSON.stringify({ checkedGitHub: Boolean(gh), items: rows }, null, 2));
       else console.log(renderStatus(rows, { checkedGitHub: Boolean(gh), reason }));
+      return 0;
+    }
+    case 'lessons': {
+      const [sub, ...files] = rest;
+      if (sub === 'match') {
+        if (!files.length) throw new Error('give the files to match, e.g. `sureship lessons match src/ui/date.js`');
+        const r = runLessonsMatch(root, files);
+        if (args.json) console.log(JSON.stringify(r, null, 2));
+        else console.log(renderMatch(r, files));
+        return 0;
+      }
+      if (sub === 'index') {
+        const { areas, errors, file } = runLessonsIndex(root);
+        console.log(`sureship lessons: wrote ${file} (${areas.length} area${areas.length === 1 ? '' : 's'})`);
+        for (const e of errors) console.error(`  ${e}`);
+        return errors.length ? 1 : 0;
+      }
+      if (sub === 'check') {
+        const r = runLessonsCheck(root);
+        const waiting = r.drafts.filter((d) => d.status === 'draft');
+        console.log(`sureship lessons: ${r.lessons} lesson${r.lessons === 1 ? '' : 's'} in ${r.areas.length} area${r.areas.length === 1 ? '' : 's'}, ${waiting.length} draft rule${waiting.length === 1 ? '' : 's'} waiting for a person`);
+        for (const p of r.problems) console.error(`  ${p}`);
+        return r.problems.length ? 1 : 0;
+      }
+      throw new Error('use `sureship lessons match <paths>`, `sureship lessons index` or `sureship lessons check`');
+    }
+    case 'retro': {
+      const [first, topic] = rest;
+      const config = loadConfig(root);
+      if (first === 'accept' || first === 'reject') {
+        const { draft, rulesFile } = runRetroDecide(root, config, { topic, decision: first, by: typeof args.by === 'string' ? args.by : undefined });
+        console.log(
+          draft.status === 'accepted'
+            ? `sureship retro: accepted "${draft.topic}" and added it to ${rulesFile}. Commit ${rulesFile} and .sureship/lessons/drafts.md.`
+            : `sureship retro: kept "${draft.topic}" out of the review rules. Commit .sureship/lessons/drafts.md.`,
+        );
+        return 0;
+      }
+      const number = prNumber(first);
+      const r = await runRetro({ root, config, gh: github(root), number });
+      console.log(renderRetro(number, r));
       return 0;
     }
     default:
