@@ -21,7 +21,8 @@ import { driftOfPull } from '../drift.js';
 /** The spec and the drift check for a pull request; a read error becomes a problem. */
 async function driftFor(gh, pr, files) {
   try {
-    return await driftOfPull(gh, pr, files);
+    const base = (await gh.mergeBase?.(pr.baseRef, pr.headSha)) || pr.baseRef;
+    return await driftOfPull(gh, pr, files, { base, tip: pr.baseRef });
   } catch (e) {
     return { spec: null, findings: [], problems: [`couldn't read the spec this pull request is built from: ${e.message}`], signoff: [], notes: [] };
   }
@@ -44,6 +45,7 @@ export function withDrift(verdict, drift) {
   for (const f of drift.findings) {
     if (!findings.some((x) => x.title === f.title && x.file === f.file)) findings.push(f);
   }
+  if (verdict.verification != null && !Array.isArray(verdict.verification)) throw new Error('"verification" is a list: [{"id": "V1", "result": "pass" or "fail", "note": "..."}]');
   const answered = new Set((verdict.verification || []).map((r) => r.id));
   const missing = drift.spec.rows.filter((r) => !answered.has(r.id)).map((r) => r.id);
   if (missing.length) {

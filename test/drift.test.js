@@ -106,11 +106,15 @@ test('a verdict missing a row fails the check, and so does a failed row', async 
   assert.ok(result.problems.includes('verification row V2 failed: two refunds on a double click'));
 });
 
-test('a pull request can\'t drop a row the base branch\'s spec has, or change its own path', async () => {
+test('a pull request drops a row of the approved spec only with a person\'s approval, and can\'t change its own path', async () => {
   const fewer = specText(ANCHOR, { Verification: '| Id | What is checked | How |\n|----|-----------------|-----|\n| V1 | A shipped order can\'t be cancelled | test "refuses shipped" |' });
   const gh = specced({ head: { [`${ITEM}/spec.md`]: fewer }, comments: reviewed({ verification: rows(['V1', 'pass']) }) });
-  const { result } = await runCheck(gh, 7);
-  assert.ok(result.problems.includes(`the review has no result for verification row V2 of ${ITEM}/spec.md`));
+  let { result } = await runCheck(gh, 7);
+  assert.deepEqual(result.problems, [`the pull request changes the plan it is built from (${ITEM}/spec.md): it needs an approving review from a person on commit aaaaaaa`]);
+  gh.reviews = approved;
+  gh.perms.ana = 'write';
+  ({ result } = await runCheck(gh, 7));
+  assert.equal(result.state, 'success', result.problems.join('\n'));
   const moved = specced({ head: { [`${ITEM}/work.json`]: work({ pr: 7, path: 'review-full' }) } });
   moved.blobs[SHA][`${ITEM}/work.json`] = work({ pr: 7, path: 'review-qa' });
   // review-qa has no spec stage at the head, but the branch's base item does: still spec'd
@@ -191,13 +195,16 @@ test('a pull request that changes its own spec needs a person: paths and rows ar
   const gh = specced({ files: ['src/orders/cancel.js', 'src/billing/charge.js', `${ITEM}/spec.md`], head: { [`${ITEM}/spec.md`]: wider, 'src/billing/charge.js': 'x' }, comments: passing() });
   const r = await runDrift(gh, 7);
   assert.deepEqual(r.findings, []);
-  assert.deepEqual(r.signoff, [`the pull request changes the spec it is built from (${ITEM}/spec.md)`]);
-  assert.match(renderDrift(r), /A person must approve: the pull request changes the spec/);
+  assert.deepEqual(r.signoff, [`the pull request changes the plan it is built from (${ITEM}/spec.md)`]);
+  assert.match(renderDrift(r), /A person must approve: the pull request changes the plan/);
   let { result } = await runCheck(gh, 7);
   assert.equal(result.state, 'failure');
-  assert.ok(result.problems.some((p) => /changes the spec it is built from .*needs an approving review from a person on commit aaaaaaa/.test(p)), result.problems.join('\n'));
-  // a person's approval on the head commit is the approval of the new plan
+  assert.ok(result.problems.some((p) => /changes the plan it is built from .*needs an approving review from a person on commit aaaaaaa/.test(p)), result.problems.join('\n'));
+  // a teammate's approval on the head commit is the approval of the new plan
   gh.reviews = approved;
+  ({ result } = await runCheck(gh, 7));
+  assert.equal(result.state, 'failure', 'someone who can\'t write to the repo doesn\'t approve the plan');
+  gh.perms.ana = 'write';
   ({ result } = await runCheck(gh, 7));
   assert.equal(result.state, 'success', result.problems.join('\n'));
   // the author's own approval doesn't count
@@ -221,8 +228,9 @@ test('a spec\'d work item stays spec\'d whatever the pull request says about it'
   delete gone.blobs[SHA][`${ITEM}/work.json`];
   delete gone.blobs[SHA][`${ITEM}/spec.md`];
   ({ result } = await runCheck(gone, 7));
-  assert.ok(result.problems.some((p) => /changes \.sureship\/work\/cancel-order, a work item built from a spec, outside its own pull request: it needs an approving review/.test(p)), result.problems.join('\n'));
+  assert.ok(result.problems.some((p) => /changes \.sureship\/work\/cancel-order, the plan of a work item built from a spec, outside its build's pull request: it needs an approving review/.test(p)), result.problems.join('\n'));
   gone.reviews = approved;
+  gone.perms.ana = 'write';
   assert.equal((await runCheck(gone, 7)).result.state, 'success');
   // on its own branch, deleting the work item is refused
   const own = specced({ comments: passing() });
@@ -272,4 +280,66 @@ test('review submit keeps drift findings major and won\'t ship a spec it can\'t 
   assert.throws(() => withDrift(verdict(), { spec: null, findings: [], problems: ['couldn\'t read the spec this pull request is built from: boom'] }), /can't be checked: couldn't read the spec/);
   const changes = verdict({ decision: 'changes', findings: [{ ...findings[0] }] });
   assert.equal(withDrift(changes, { spec: null, findings: [], problems: ['x'] }), changes);
+});
+
+test('the file-list guard counts GitHub\'s entries, not names padded by renames', async () => {
+  const gh = specced({ comments: passing() });
+  const names = ['src/orders/cancel.js', ...Array.from({ length: 3599 }, (_, i) => `test/t${i}.js`)];
+  gh.files = Object.defineProperty(names, 'listed', { value: 3000 });
+  gh.pr = pr({ headRef: `sureship/${SLUG}`, changedFiles: 3500 });
+  const { result } = await runCheck(gh, 7);
+  assert.ok(result.problems.some((p) => /GitHub listed only 3000 of the 3500 files/.test(p)), result.problems.join('\n'));
+});
+
+test('the head is compared with where the branch left the base, and a plan that moved on there is noticed', async () => {
+  const gh = specced({ comments: passing() });
+  gh.blobs.left = { ...gh.blobs.main };
+  gh.mergeBase = async () => 'left';
+  gh.blobs.main = { ...gh.blobs.main, [`${ITEM}/spec.md`]: specText(ANCHOR).replace('Path: test/', 'Path: test/, src/billing/') };
+  const { result } = await runCheck(gh, 7);
+  assert.deepEqual(result.problems, [`spec: the plan changed on main after this branch left it (${ITEM}/spec.md): bring main into the branch, so the review reads the current plan`]);
+});
+
+test('a fork\'s branch name, or a branch with no build, doesn\'t make a pull request the build\'s own', async () => {
+  // a fork's pull request from a branch named like the build, rewriting the concept
+  const forked = specced({ files: ['src/orders/cancel.js', `${ITEM}/concept.md`], head: { [`${ITEM}/concept.md`]: 'rewritten' }, base: { [`${ITEM}/concept.md`]: 'confirmed' }, comments: passing() });
+  forked.blobs[SHA][`${ITEM}/work.json`] = work({ build: { kind: 'build', branch: `sureship/${SLUG}`, base: 'main', startedAt: 'x', by: 'Zach' } });
+  forked.pr = pr({ headRef: `sureship/${SLUG}`, headRepo: 'someone/r' });
+  const r = await runDrift(forked, 7);
+  assert.equal(r.spec, null);
+  assert.deepEqual(r.signoff, [`the pull request changes ${ITEM}, the plan of a work item built from a spec, outside its build's pull request`]);
+  // a spec pull request on the build's branch name, before any build
+  const early = specced({ files: [`${ITEM}/spec.md`] });
+  early.blobs[SHA][`${ITEM}/work.json`] = work();
+  assert.equal((await runDrift(early, 7)).spec, null);
+  // in the build's own pull request, a change to the concept is a change to the plan
+  const own = specced({ files: ['src/orders/cancel.js', `${ITEM}/concept.md`], head: { [`${ITEM}/concept.md`]: 'rewritten' }, base: { [`${ITEM}/concept.md`]: 'confirmed' } });
+  assert.deepEqual((await runDrift(own, 7)).signoff, [`the pull request changes the plan it is built from (${ITEM}/concept.md)`]);
+});
+
+test('a program\'s phases give the paths and rows, and a broken phase list is a problem', async () => {
+  const program = (phases) => `# Cancel an order: program\n\n## Anchor commit\n\n${ANCHOR}\n\n## Objective\n\nLet a buyer cancel.\n\n## Phases\n\n${phases}\n\n## Out of scope\n\nNone.\n`;
+  const one = specText(ANCHOR, { Tasks: '1. The handler.\n   Path: new src/orders/cancel.js\n   Gate: node --test test/orders.test.js (I1)' });
+  const two = specText(ANCHOR, { Tasks: '1. The button.\n   Path: src/ui/\n   Gate: test/ui.test.js (I2)', Verification: '| Id | What is checked | How |\n|----|-----------------|-----|\n| V3 | The button shows | test "button" |' });
+  const files = { [`${ITEM}/program.md`]: program('- phases/01-api.md: the handler\n- phases/02-ui.md: the button'), [`${ITEM}/phases/01-api.md`]: one, [`${ITEM}/phases/02-ui.md`]: two, [`${ITEM}/spec.md`]: undefined };
+  const gh = specced({ files: ['src/orders/cancel.js', 'src/ui/button.js', 'src/other.js'], head: files, base: files });
+  for (const side of [SHA, 'main']) delete gh.blobs[side][`${ITEM}/spec.md`];
+  gh.blobs[SHA]['src/ui/button.js'] = 'x';
+  const r = await runDrift(gh, 7);
+  assert.equal(r.spec.file, `${ITEM}/program.md`);
+  assert.deepEqual(r.spec.rows.map((x) => x.id), ['V1', 'V2', 'V3']);
+  assert.deepEqual(r.findings.map((f) => f.file), ['src/other.js']);
+  gh.blobs[SHA][`${ITEM}/program.md`] = program('- phases/01-api.md: the handler\n- nonsense');
+  assert.match((await runDrift(gh, 7)).problems.join('\n'), /program\.md: Phases: "nonsense" doesn't start with a phase file/);
+});
+
+test('a submodule a task names is there when the head\'s tree has it', async () => {
+  const f = async (url) => ({ status: 200, ok: true, json: async () => ({ truncated: false, tree: [{ path: 'src/a.js', type: 'blob' }, { path: 'vendor/lib', type: 'commit' }, { path: 'src', type: 'tree' }] }) });
+  const { GitHub } = await import('../src/github.js');
+  assert.deepEqual((await new GitHub({ repo: 'o/r', fetch: f }).listTree('abc')).paths, ['src/a.js', 'vendor/lib']);
+});
+
+test('review submit says what "verification" must be', () => {
+  const spec = { slug: SLUG, file: `${ITEM}/spec.md`, rows: [{ id: 'V1', cells: [] }], paths: [] };
+  assert.throws(() => withDrift(verdict({ verification: { V1: 'pass' } }), { spec, findings: [], problems: [] }), /"verification" is a list/);
 });

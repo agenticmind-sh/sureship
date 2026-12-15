@@ -6,6 +6,8 @@
 // came after the merge does not pass. Everything is read from GitHub, so the pipeline needs
 // no checkout.
 
+import { driftOfPull } from '../drift.js';
+import { withWriters } from '../github.js';
 import { evaluate, skipReason } from '../gate.js';
 import { loadBaseConfig } from './check.js';
 import { findVerdict } from '../verdict.js';
@@ -74,7 +76,7 @@ async function baseBefore(gh, commit, pr) {
  * The reasons a merged pull request was not proven: the skip label on it when it merged, or no
  * signed clean review and sign-off from before the merge under each view of the settings.
  */
-async function proveMerge(gh, pr, mergedAt, views, notes) {
+async function proveMerge(gh, pr, mergedAt, views, notes, baseSha) {
   const labels = labelsAt(await gh.labelEvents(pr.number), mergedAt, pr.labels);
   for (const { config } of views) {
     if (labels.has(config.skip.label)) {
@@ -85,12 +87,19 @@ async function proveMerge(gh, pr, mergedAt, views, notes) {
   const [files, comments, allReviews] = await Promise.all([gh.listFiles(pr.number), gh.listComments(pr.number), gh.listReviews(pr.number)]);
   const merged = Date.parse(mergedAt);
   const early = comments.filter((c) => Date.parse(c.updated_at || c.created_at) <= merged);
-  const reviews = allReviews.filter((r) => r.submittedAt && Date.parse(r.submittedAt) <= merged);
+  const reviews = await withWriters(gh, allReviews.filter((r) => r.submittedAt && Date.parse(r.submittedAt) <= merged));
+  // the spec and the drift check, against the base branch as it was just before the merge
+  let drift;
+  try {
+    drift = await driftOfPull(gh, pr, files, { base: baseSha, tip: null });
+  } catch (e) {
+    drift = { spec: null, findings: [], problems: [`couldn't read the spec #${pr.number} is built from: ${e.message}`], signoff: [], notes: [] };
+  }
   const reasons = [];
   for (const view of views) {
     const keys = view.config.reviewers.keys;
     const found = findVerdict(early, { repo: gh.repo, keys });
-    const result = evaluate(view.config, { pr, files, reviews, ...found }, { strict: true });
+    const result = evaluate(view.config, { pr, files, reviews, drift, ...found }, { strict: true });
     for (const n of result.notes) if (!notes.includes(n)) notes.push(n);
     if (result.ok) continue;
     if (!found.verdict && findVerdict(comments, { repo: gh.repo, keys }).verdict) {
@@ -179,7 +188,7 @@ export async function verifyDeploy(gh, ref, { branch, pinnedKeys = [] } = {}) {
 
   // 4. the pull request itself: no skip label when it merged, a signed clean review and a
   // person's sign-off from before the merge, under every set of keys that counts
-  const reasons = await proveMerge(gh, pr, mergedAt, views, notes);
+  const reasons = await proveMerge(gh, pr, mergedAt, views, notes, baseSha);
   if (reasons.length) return no(...reasons);
 
   // 5. everything the branch gained between the review and the merge came in by a pull

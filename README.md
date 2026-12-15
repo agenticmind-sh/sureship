@@ -50,7 +50,7 @@ sureship/verdict status: ✅ or ❌   (required in branch protection)
 
 A new push makes the old verdict out of date, and the check goes red until the new commits
 are reviewed. Changes to sensitive paths (migrations, login, payments by default) also need an
-approving review from a person on the latest commit.
+approving review on the latest commit from a person who can write to the repo.
 
 ## Quick start
 

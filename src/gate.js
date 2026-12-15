@@ -26,7 +26,8 @@ export function clip(text, max = 140) {
  *   verdict: verdict object or null (already filtered to ones signed with a reviewer key),
  *   ignored: [notes about verdict comments that did not count],
  *   rejected: how many verdict comments did not count,
- *   reviews: [{ login, state, commitId, userType }],
+ *   reviews: [{ login, state, commitId, userType, writer }] (writer: the author can write to the repo),
+ *   drift: what the spec and the drift check found (src/drift.js), or null,
  * }
  * opts.strict: ignore mode and the skip label (used by merge, which never relaxes).
  */
@@ -111,7 +112,7 @@ export function evaluate(config, facts, opts = {}) {
   }
 
   const signedOff = reviews.some(
-    (r) => r.state === 'APPROVED' && r.commitId === head && r.userType !== 'Bot' && r.login !== pr.author,
+    (r) => r.state === 'APPROVED' && r.commitId === head && r.userType !== 'Bot' && r.login !== pr.author && r.writer === true,
   );
   const risky = filterFiles(files, config.risk.humanSignoff);
   if (risky.length && !signedOff) {

@@ -101,7 +101,8 @@ export class GitHub {
       names.add(f.filename);
       if (f.previous_filename) names.add(f.previous_filename);
     }
-    return [...names];
+    // how many entries GitHub listed, renames counted once, to compare with changed_files
+    return Object.defineProperty([...names], 'listed', { value: files.length });
   }
 
   listComments(number) {
@@ -134,7 +135,14 @@ export class GitHub {
   async listTree(ref) {
     const t = await this.request('GET', this.r(`/git/trees/${encodeURIComponent(ref)}?recursive=1`), undefined, { allow404: true });
     if (!t) return { paths: [], truncated: false };
-    return { paths: (t.tree || []).filter((e) => e.type === 'blob').map((e) => e.path), truncated: Boolean(t.truncated) };
+    // files, and submodules (a commit entry), which a spec's task may name
+    return { paths: (t.tree || []).filter((e) => e.type === 'blob' || e.type === 'commit').map((e) => e.path), truncated: Boolean(t.truncated) };
+  }
+
+  /** The commit where `head` left `base`, or null when GitHub can't say. */
+  async mergeBase(base, head) {
+    const c = await this.request('GET', this.r(`/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}`), undefined, { allow404: true });
+    return c?.merge_base_commit?.sha || null;
   }
 
   /** Every open pull request, drafts included, newest first. */
@@ -348,16 +356,38 @@ export function normalizePR(p) {
   };
 }
 
+const WRITE_ROLES = new Set(['admin', 'maintain', 'write']);
+
+/**
+ * The reviews, each approval marked with whether its author can write to the repository
+ * (`writer`): only a teammate's approval signs off a sensitive path or a change to the plan.
+ */
+export async function withWriters(gh, reviews) {
+  const roles = new Map();
+  const out = [];
+  for (const r of reviews) {
+    if (r.state !== 'APPROVED' || !r.login) {
+      out.push(r);
+      continue;
+    }
+    if (!roles.has(r.login)) roles.set(r.login, await gh.permission(r.login).catch(() => 'none'));
+    out.push({ ...r, writer: WRITE_ROLES.has(roles.get(r.login)) });
+  }
+  return out;
+}
+
 /** Everything the merge gate needs, read from GitHub in one place. */
 export async function gatherFacts(gh, config, number, pr) {
   pr ||= await gh.getPR(number);
-  const [files, comments, reviews] = await Promise.all([gh.listFiles(number), gh.listComments(number), gh.listReviews(number)]);
+  const [files, comments, listed] = await Promise.all([gh.listFiles(number), gh.listComments(number), gh.listReviews(number)]);
+  const reviews = await withWriters(gh, listed);
   const { findVerdict } = await import('./verdict.js');
   const { verdict, comment, ignored, rejected } = findVerdict(comments, { repo: gh.repo, keys: config.reviewers.keys });
   const { driftOfPull } = await import('./drift.js');
   let drift;
   try {
-    drift = await driftOfPull(gh, pr, files);
+    const base = (await gh.mergeBase?.(pr.baseRef, pr.headSha)) || pr.baseRef;
+    drift = await driftOfPull(gh, pr, files, { base, tip: pr.baseRef });
   } catch (e) {
     drift = { spec: null, findings: [], problems: [`couldn't read the spec this pull request is built from: ${e.message}`], signoff: [], notes: [] };
   }

@@ -7,10 +7,13 @@
   verdict gains a `verification` section with one pass or fail per row. `sureship drift <pr>`
   turns a changed path the spec doesn't name, and a named path that is gone, into findings.
   The `sureship/verdict` check fails such a pull request with a missing or failed row, or any
-  drift finding. A pull request that changes the spec it is built from, or another spec'd
-  item's work folder, needs an approving review from a person. `review submit` carries the
+  drift finding, and so do `sureship merge` and the deploy check. A pull request that changes
+  the plan it is built from (spec, phases or concept), or a spec'd item's folder outside its
+  build's pull request, needs an approving review from a teammate. `review submit` carries the
   drift findings into the verdict. `--json` prints `driftSchema`.
 - A blank line inside a spec's Verification table is refused, as the docs said; it wasn't.
+- A person's sign-off (sensitive paths, a change to the plan) counts only from someone who can
+  write to the repo.
 - **The build.** `sureship build start <name>` runs the spec check and the clash check again
   and refuses unless both pass, then makes branch `sureship/<name>` in its own worktree and
   records the build. `sureship build stop <name>` records a contradiction between the code and

@@ -40,7 +40,7 @@ turn the check off for itself.
 | `skip.allowed` | `true` | Whether the skip label may be used |
 | `skip.label` | `sureship:skip` | The label that skips the check, with a `Sureship-Skip-Reason:` line |
 | `reviewers.keys` | `[]` | Public keys of the reviewers. Only verdicts signed with one of them count. With none, nothing can pass in `enforce` mode |
-| `risk.humanSignoff` | see above | Paths that need an approving review from a person on the head commit |
+| `risk.humanSignoff` | see above | Paths that need an approving review on the head commit from a person who can write to the repo (not the author, not a bot) |
 | `review.maxRounds` | `3` | After this many rounds of changes, a person should look |
 | `review.requireSecurityPass` | `true` | A verdict with a skipped security pass blocks the merge |
 

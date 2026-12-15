@@ -87,7 +87,7 @@ test('a merge call that does not leave the pull request merged is reported', asy
 test('sensitive paths need a person’s approval before merge', async () => {
   const files = ['src/payments/charge.js'];
   await refused(new FakeGitHub({ files }), /sensitive paths/);
-  const ok = new FakeGitHub({ files, reviews: [{ login: 'lead', state: 'APPROVED', commitId: SHA, userType: 'User' }] });
+  const ok = new FakeGitHub({ files, reviews: [{ login: 'lead', state: 'APPROVED', commitId: SHA, userType: 'User' }], perms: { dev: 'write', lead: 'write' } });
   assert.equal((await runMerge(ok, 7, quiet)).merged, true);
 });
 
