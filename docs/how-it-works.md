@@ -256,15 +256,16 @@ its program) with two other sets of claims:
   changes a spec holds the newer claims, so that spec is read from the pull request, not the
   base branch.
 
-The work item's own folder is skipped only in its own pull request: the one whose branch or
-head commit matches the checkout, the one the GitHub Actions run is for (a pull request run
-checks out a merge commit, so the run's own pull request number is used), or the one `--pr`
-names. Another pull request with a work item of the same name is compared, with a note.
+The work item's own folder is skipped only in its own pull request: the one `--pr` names, or
+the one the GitHub Actions run is for (a pull request run checks out a merge commit, so the
+run's own pull request number is used). Without a number, it is the pull request whose head
+commit matches the checkout, or whose branch matches it when the pull request comes from this
+repository (a fork's branch name, like `main`, says nothing). Another pull request with a work item of the same name is compared, with a note.
 
 - A migration number, a port or a feature flag can be taken once: a second claim is refused.
   A migration that starts with a version is that version: `0042`, `0042_add_refunds`,
-  `V42__add_refunds` and `42` are one, and `2026_12_15_000000_add_refunds` is the whole
-  timestamp. Flags ignore case, and `-` and `_` match.
+  Flyway's `V42__add_refunds` and `42` are one; `V1.1__a` and `V1.2__b` are two; Laravel's
+  `2026_12_15_000000_add_refunds` is the whole timestamp. Flags ignore case, and `-` and `_` match.
 - A claim names a file. A folder (`- File: src/orders/`) is refused: claim the files in it.
 - A file can often be changed by two people at once, so a shared file in another open pull
   request is a warning, not a refusal, naming both owners: the work item and the pull request
@@ -272,10 +273,9 @@ names. Another pull request with a work item of the same name is compared, with 
   the code.
 - Without GitHub the check refuses rather than pass blind. So does a GitHub error on the base
   branch or on any pull request, with the reason (the rest are still compared), and a base
-  branch with too many files for GitHub to list. A claim line on the other side that can't be
-  read is noted. A spec over 512 KB on another branch is skipped with a note, since spec check
-  refuses it too, so one pull request can't block everyone's check; a program is read up to 50
-  phases, with a note past that.
+  branch with too many files for GitHub to list, and a spec on another branch over 512 KB,
+  since its claims can't be seen. A claim line on the other side that can't be read is noted.
+  A program is read up to 50 phases, with a note past that.
 - Titles and names from other pull requests are cleaned of control and direction characters
   before they are printed.
 - `--post` puts one comment on each other pull request involved, and updates its own comment on

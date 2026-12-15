@@ -55,33 +55,28 @@ export async function runClaimsCheck(root, { slug, gh, offline = null, post = fa
   }
   const remote = (ref) => async (rel) => {
     const text = await gh.getFile(rel, ref);
-    if (text != null && Buffer.byteLength(text, 'utf8') > MAX_SPEC_BYTES) throw new TooLarge(rel);
+    if (text != null && Buffer.byteLength(text, 'utf8') > MAX_SPEC_BYTES) throw new Error(`${rel} is larger than ${MAX_SPEC_BYTES / 1024} KB`);
     return text;
   };
-  // a spec too large to be valid (spec check refuses it too) is skipped with a note, so one
-  // pull request can't block everyone's check; a GitHub error still refuses
+  // a spec too large to read is a refusal, like a GitHub error: its claims can't be seen
   const read = async (ref, s, where) => {
-    let c;
-    try {
-      c = await claimsOfWork(remote(ref), s, { maxPhases: MAX_PHASES });
-    } catch (e) {
-      if (!(e instanceof TooLarge)) throw e;
-      out.notes.push(`${where} (${s}): ${e.message}, which spec check refuses too, so it wasn't compared`);
-      return { claims: [], problems: [], skipped: true };
-    }
+    const c = await claimsOfWork(remote(ref), s, { maxPhases: MAX_PHASES });
     if (c?.problems.length) out.notes.push(`${where} (${s}): ${c.problems.length} claim line${c.problems.length === 1 ? '' : 's'} can't be read, so only the rest were compared`);
     return c;
   };
 
   // the base branch: numbers held by work that is merged or still to be built (later phases)
   const others = [];
+  let repoName = null;
   try {
-    out.base = (await gh.repoInfo())?.default_branch || defaultBranch(root);
+    const info = await gh.repoInfo();
+    repoName = info?.full_name ?? null;
+    out.base = info?.default_branch || defaultBranch(root);
     const t = await gh.listTree(out.base);
     if (t.truncated) out.problems.push(`${out.base} has too many files for GitHub to list in one call, so some specs on it can't be read`);
     for (const s of specSlugsIn(t.paths).filter((x) => x !== slug)) {
       const c = await read(out.base, s, out.base);
-      if (c && !c.skipped) others.push({ pr: null, where: out.base, slug: s, claims: c.claims });
+      if (c) others.push({ pr: null, where: out.base, slug: s, claims: c.claims });
     }
   } catch (e) {
     out.problems.push(`can't read the specs on ${out.base ?? 'the base branch'}: ${e.message}`);
@@ -99,7 +94,10 @@ export async function runClaimsCheck(root, { slug, gh, offline = null, post = fa
   for (const pr of prs) {
     try {
       const slugs = specSlugsIn(await gh.listFiles(pr.number));
-      const ours = (ownPr != null && pr.number === ownPr) || (head && pr.headSha === head) || (branch && pr.headRef === branch);
+      // the run's or --pr's number decides when known; otherwise the head commit, or the branch
+      // name of a pull request from this repository (a fork's branch name says nothing)
+      const sameRepo = pr.headRepo == null || repoName == null || pr.headRepo === repoName;
+      const ours = ownPr != null ? pr.number === ownPr : Boolean((head && pr.headSha === head) || (branch && sameRepo && pr.headRef === branch));
       out.read.push(pr.number);
       if (ours && slugs.includes(slug)) mine.push(pr.number);
       for (const s of slugs.filter((x) => !(ours && x === slug))) {
@@ -109,7 +107,6 @@ export async function runClaimsCheck(root, { slug, gh, offline = null, post = fa
           out.notes.push(`#${pr.number} (${s}): its spec can't be read at its head (deleted, or on a fork GitHub can't serve), so it wasn't compared`);
           continue;
         }
-        if (c.skipped) continue;
         fromPrs.push({ pr: pr.number, where: `#${pr.number}`, title: plain(pr.title), author: pr.author ? plain(pr.author, 40) : null, url: pr.url ?? null, slug: s, claims: c.claims });
       }
     } catch (e) {
@@ -125,12 +122,6 @@ export async function runClaimsCheck(root, { slug, gh, offline = null, post = fa
   out.ok = !out.problems.length && !out.clashes.length;
   if (post && !out.problems.length) out.posted = await postWarnings(gh, slug, cmp, mine, out.read, out.notes, env);
   return out;
-}
-
-class TooLarge extends Error {
-  constructor(rel) {
-    super(`${rel} is larger than ${MAX_SPEC_BYTES / 1024} KB`);
-  }
 }
 
 /** In a GitHub Actions pull request run: { number, headRef }; elsewhere, empty. */

@@ -50,7 +50,7 @@ class FakeGitHub {
     return { paths: ref === 'main' ? Object.keys(this.base) : [], truncated: false };
   }
   async listOpenPulls() {
-    return this.pulls.map(({ number, title, author, url, headSha, headRef }) => ({ number, title, author, url, headSha, headRef }));
+    return this.pulls.map(({ number, title, author, url, headSha, headRef, headRepo }) => ({ number, title, author, url, headSha, headRef, headRepo }));
   }
   async listFiles(n) {
     if (this.fail[n]) throw new Error('GitHub GET files failed (403): rate limit');
@@ -295,8 +295,8 @@ test('text from other pull requests is cleaned before it is printed, and capped 
   assert.equal(text.split('\n').filter((l) => /no clash/.test(l)).length, 1, 'the title cannot add a line of its own');
   const big = other(14, 'huge', `- Port: 8080\n${'x'.repeat(600 * 1024)}`);
   const b = await check(root, { slug: SLUG, gh: new FakeGitHub([big]) });
-  assert.equal(b.ok, true, 'one oversized spec does not block everyone else');
-  assert.match(b.notes.join('\n'), /#14 \(huge\): .*larger than 512 KB, which spec check refuses too/);
+  assert.equal(b.ok, false, 'a spec too large to read hides its claims, so it refuses');
+  assert.match(b.problems[0], /#14: can't read its specs: .*larger than 512 KB/);
   const many = other(15, 'many', '- Port: 1', { kind: 'program' });
   many.blobs['.sureship/work/many/program.md'] = `# P: program\n\n## Phases\n\n${Array.from({ length: 60 }, (_, i) => `- phases/${String(i).padStart(2, '0')}-p.md: p`).join('\n')}\n`;
   const gh = new FakeGitHub([many]);
@@ -315,6 +315,10 @@ test('a named migration matches on its number, and flags match across - and _', 
     'Laravel timestamps are not one year',
   );
   assert.equal(claimKey({ kind: 'migration', value: '2026_12_15_000000_a' }), claimKey({ kind: 'migration', value: '2026_12_15_000000_b' }));
+  assert.notEqual(claimKey({ kind: 'migration', value: 'V1.1__add_refunds' }), claimKey({ kind: 'migration', value: 'V1.2__add_users' }), 'Flyway dotted versions');
+  assert.equal(claimKey({ kind: 'migration', value: 'V1.1__a' }), claimKey({ kind: 'migration', value: 'V1_1__b' }));
+  assert.equal(claimKey({ kind: 'migration', value: '0042_2_factor_auth' }), claimKey({ kind: 'migration', value: '0042_add_x' }), 'Django names');
+  assert.equal(claimKey({ kind: 'migration', value: 'Vacuum_logs' }), 'migration:vacuum_logs');
   assert.equal(claimKey({ kind: 'flag', value: 'cancel-orders' }), claimKey({ kind: 'flag', value: 'Cancel_Orders' }));
 });
 
@@ -322,17 +326,27 @@ test('in a GitHub Actions pull request run, the run says which pull request is t
   const root = ready();
   const mine = other(30, SLUG, '- Migration: 0042\n- Port: 8080');
   mine.headSha = 'a'.repeat(40);
-  mine.headRef = 'feature/x';
-  const run = { GITHUB_ACTIONS: 'true', GITHUB_REF: 'refs/pull/30/merge', GITHUB_HEAD_REF: 'feature/x' };
-  const r = await runClaimsCheck(root, { slug: SLUG, gh: new FakeGitHub([mine]), head: 'b'.repeat(40), branch: null, env: run });
-  assert.equal(r.ok, true, JSON.stringify(r.clashes));
-  assert.deepEqual(r.notes, []);
+  mine.headRef = 'main';
+  mine.headRepo = 'me/sureship-fork';
+  // a stranger's fork pull request, also from a branch named main, with the same claim
+  const stranger = other(31, SLUG, '- Migration: 0042');
+  stranger.headRef = 'main';
+  stranger.headRepo = 'stranger/sureship-fork';
+  const run = { GITHUB_ACTIONS: 'true', GITHUB_REF: 'refs/pull/30/merge', GITHUB_HEAD_REF: 'main' };
+  const r = await runClaimsCheck(root, { slug: SLUG, gh: new FakeGitHub([mine, stranger]), head: 'b'.repeat(40), branch: null, env: run });
+  assert.deepEqual(r.clashes.map((h) => h.pr), [31], 'only the run\'s own pull request is skipped');
+  assert.match(r.notes.join('\n'), /#31 also has a work item named cancel-order/);
+  const alone = await runClaimsCheck(root, { slug: SLUG, gh: new FakeGitHub([mine]), head: 'b'.repeat(40), branch: 'other', env: { GITHUB_ACTIONS: 'true', GITHUB_REF: 'refs/pull/30/merge' } });
+  assert.equal(alone.ok, true, JSON.stringify(alone.clashes));
+  // the wrong number does not count as ours, whatever the branch
+  const wrong = await runClaimsCheck(root, { slug: SLUG, gh: new FakeGitHub([mine]), head: 'b'.repeat(40), branch: null, env: { ...run, GITHUB_REF: 'refs/pull/99/merge' } });
+  assert.equal(wrong.ok, false);
   // --pr does the same by hand
   const p = await check(root, { slug: SLUG, gh: new FakeGitHub([mine]), head: 'b'.repeat(40), branch: 'other', pr: 30 });
   assert.equal(p.ok, true);
   assert.deepEqual(actionsPull({}), {});
   assert.deepEqual(actionsPull({ GITHUB_ACTIONS: 'true', GITHUB_REF: 'refs/heads/main' }), {});
-  assert.deepEqual(actionsPull(run), { number: 30, headRef: 'feature/x' });
+  assert.deepEqual(actionsPull(run), { number: 30, headRef: 'main' });
   const dir = mkdtempSync(join(tmpdir(), 'ss-event-'));
   writeFileSync(join(dir, 'event.json'), JSON.stringify({ pull_request: { number: 77 } }));
   assert.deepEqual(actionsPull({ GITHUB_ACTIONS: 'true', GITHUB_EVENT_PATH: join(dir, 'event.json') }), { number: 77 });
@@ -352,4 +366,17 @@ test('a folder is not a claim: claim the files in it', async () => {
   const r = await check(root, { slug: SLUG, gh: new FakeGitHub([]) });
   assert.equal(r.ok, false);
   assert.match(r.problems.join('\n'), /src\/orders\/ is a folder; claim the files in it/);
+});
+
+test('outside Actions, a branch name only marks a pull request from this repository as ours', async () => {
+  const root = ready();
+  const fork = other(32, SLUG, '- Migration: 0042');
+  fork.headRef = 'work/cancel-order';
+  fork.headRepo = 'stranger/sureship';
+  const gh = new FakeGitHub([fork]);
+  gh.repoInfo = async () => ({ default_branch: 'main', full_name: 'me/sureship' });
+  const r = await check(root, { slug: SLUG, gh, branch: 'work/cancel-order', head: 'c'.repeat(40) });
+  assert.deepEqual(r.clashes.map((h) => h.pr), [32]);
+  fork.headRepo = 'me/sureship';
+  assert.equal((await check(root, { slug: SLUG, gh, branch: 'work/cancel-order', head: 'c'.repeat(40) })).ok, true);
 });

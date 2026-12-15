@@ -25,20 +25,29 @@ export function specSlugsIn(files) {
 }
 
 /**
- * How two claims are compared. A migration that starts with a version is that version: its
- * digit groups up to the first word, each without leading zeros, so 0042, 42, 0042_add_refunds
- * and Flyway's V42__add_refunds are one, and Laravel's 2026_12_15_000000_add_refunds is
- * 2026.12.15.0. A migration with no version is its name without case. A flag ignores case and
- * `-` against `_`; ports and files are compared as they are.
+ * How two claims are compared. A migration that starts with a version is that version, each
+ * part without leading zeros: a leading number (0042, 42, 0042_add_refunds and Django's
+ * 0042_2_factor_auth are 42; Rails' 20261215000000_add is that number), Flyway's version
+ * (V42__a and V42__b are 42, V1.1__a and V1_1__a are 1.1) or Laravel's timestamp
+ * (2026_12_15_000000_add is 2026.12.15.0). A migration with no version is its name without
+ * case. A flag ignores case and `-` against `_`; ports and files are compared as they are.
  */
 export function claimKey({ kind, value }) {
   let v = String(value);
   if (kind === 'migration') {
-    const n = /^[Vv]?(\d+(?:_+\d+)*)(?![0-9A-Za-z])/.exec(v);
-    const ver = n?.[1];
-    v = ver ? ver.split(/_+/).map((g) => g.replace(/^0+(?=\d)/, '')).join('.') : v.toLowerCase();
+    const parts = migrationVersion(v);
+    v = parts ? parts.map((g) => g.replace(/^0+(?=\d)/, '')).join('.') : v.toLowerCase();
   } else if (kind === 'flag') v = v.toLowerCase().replace(/-/g, '_');
   return `${kind}:${v}`;
+}
+
+function migrationVersion(v) {
+  const flyway = /^[Vv](\d+(?:[._]\d+)*)(?:__|$)/.exec(v);
+  if (flyway) return flyway[1].split(/[._]/);
+  const laravel = /^(\d{4})_(\d{2})_(\d{2})_(\d{6})(?![0-9A-Za-z])/.exec(v);
+  if (laravel) return laravel.slice(1);
+  const n = /^(\d+)(?![0-9A-Za-z])/.exec(v);
+  return n ? [n[1]] : null;
 }
 
 /** The most phases read from one program on someone else's branch, and the largest file. */
