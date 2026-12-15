@@ -21,6 +21,8 @@ import { specReport, specSchema } from './spec.js';
 import { assertValid } from './schema.js';
 import { runDoctor, renderDoctor } from './commands/doctor.js';
 import { runQa } from './commands/qa.js';
+import { runClaimsCheck, renderClaimsCheck } from './commands/claims.js';
+import { claimsSchema } from './claims.js';
 import { verifyDeploy, renderVerify } from './commands/verify-deploy.js';
 import { runLessonsMatch, renderMatch, runLessonsIndex, runLessonsCheck, runRetro, renderRetro, runRetroDecide } from './commands/lessons.js';
 
@@ -55,6 +57,10 @@ Usage:
       Exits 0 only when the spec has every section, its four code checks, a path and a gate
       for every task, a gate for every concept invariant, and paths that match the code at
       its anchor commit. Passes the spec stage.
+  sureship claims check <name> [--post] [--json]
+      Compares the spec's claims with the specs on every open pull request. Exits 1 when a
+      migration number, port or feature flag is already claimed; a shared file is a warning
+      that names both owners. --post also tells the other pull request in a comment.
   sureship review prepare <pr>
       Gather what a fresh reviewer needs into .sureship/state/pr-<n>.context.json.
   sureship gates [--pr <n>] [--only a,b]
@@ -260,6 +266,21 @@ async function main(argv) {
         return r.ok ? 0 : 1;
       }
       throw new Error('use `sureship spec new <name>` or `sureship spec check <name>`');
+    }
+    case 'claims': {
+      const [sub, slug] = rest;
+      if (sub !== 'check') throw new Error('use `sureship claims check <name>`');
+      let gh = null;
+      let offline = null;
+      try {
+        gh = github(root);
+      } catch (e) {
+        offline = e.message;
+      }
+      const r = await runClaimsCheck(root, { slug, gh, offline, post: Boolean(args.post) });
+      if (args.json) console.log(JSON.stringify(assertValid(r, claimsSchema, 'claims check'), null, 2));
+      else (r.ok ? console.log : console.error)(renderClaimsCheck(r));
+      return r.ok ? 0 : 1;
     }
     case 'check': {
       const gh = github(root);

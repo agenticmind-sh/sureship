@@ -130,6 +130,12 @@ export class GitHub {
     });
   }
 
+  /** Every open pull request, drafts included, newest first. */
+  async listOpenPulls() {
+    const list = await this.paginate(this.r('/pulls?state=open&sort=created&direction=desc'));
+    return list.map(normalizePR);
+  }
+
   /** The pull requests GitHub ties to a commit (for a rebase merge, the one it came from). */
   async commitPulls(sha) {
     const list = await this.request('GET', this.r(`/commits/${sha}/pulls?per_page=100`), undefined, { allow404: true });

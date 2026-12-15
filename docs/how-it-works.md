@@ -245,6 +245,26 @@ they were when the check passed. Like the QA checklist, the receipt is not signe
 is cheap and deterministic, so a later stage can run it again. `--json` prints what the spec says in a fixed shape
 (`specSchema` in `src/spec.js`) for later stages.
 
+### The clash check
+
+`sureship claims check <name>` compares the claims in a work item's spec (or every phase of
+its program) with the claims in the specs on every open pull request. It reads only the specs
+a pull request changes, at its head commit, so a spec that is already on the base branch is not
+counted against every pull request, and it skips the work item's own folder.
+
+- A migration number, a port or a feature flag can be taken once: a second claim is refused.
+  Migration `0042` and `42` are one number; flags and named migrations ignore case.
+- A file can often be changed by two people at once, so a shared file is a warning, not a
+  refusal, naming both owners: the work item and the pull request with its author.
+- Without GitHub the check refuses rather than pass blind. A claim line on the other side
+  that can't be read is noted, and the rest are compared.
+- `--post` puts one comment on each other pull request involved, and updates it on later runs
+  instead of adding another. Nothing is written without it.
+
+It compares with open pull requests only, not with claims already merged: a number that is
+merged is in the code, where the spec's own code checks look. The build stage (M11) runs this
+check again before it starts.
+
 Only `review-only` runs end to end in this version. The engine already enforces the full
 chain; the idea and spec stages run now, and the build commands arrive later in 0.3.
 

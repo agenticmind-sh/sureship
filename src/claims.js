@@ -1,0 +1,121 @@
+// The clash check: the shared things a work item claims in its spec (migration numbers, ports,
+// feature flags and files) against the claims in the specs on every open pull request.
+//
+// A migration number, a port or a flag can only be taken once, so a second claim is refused. A
+// file can often be changed by two people at once, so a shared file is a warning that names both
+// owners, who agree on an order.
+
+import { readSections } from './concept.js';
+import { SPEC_FILE, PROGRAM_FILE, SPEC_SECTION_NAMES, PROGRAM_SECTION_NAMES, claimsOf, phasesOf } from './spec.js';
+
+const KINDS = ['migration', 'port', 'flag', 'file'];
+/** Kinds that only one work item may hold. */
+export const EXCLUSIVE = ['migration', 'port', 'flag'];
+
+const WORK_SPEC = /^\.sureship\/work\/([a-z0-9][a-z0-9-]{0,62})\/(spec\.md|program\.md|phases\/[^/]+\.md)$/;
+
+/** The work items whose spec files a pull request changes, from its list of changed files. */
+export function specSlugsIn(files) {
+  const slugs = new Set();
+  for (const f of files ?? []) {
+    const m = WORK_SPEC.exec(f);
+    if (m) slugs.add(m[1]);
+  }
+  return [...slugs].sort();
+}
+
+/** How two claims are compared: migration 0042 and 42 are one number; flags ignore case. */
+export function claimKey({ kind, value }) {
+  let v = String(value);
+  if (kind === 'migration') v = /^\d+$/.test(v) ? v.replace(/^0+(?=\d)/, '') : v.toLowerCase();
+  else if (kind === 'flag') v = v.toLowerCase();
+  return `${kind}:${v}`;
+}
+
+/**
+ * The claims of one work item's spec, through `read(rel)` (text or null). Reads spec.md, or
+ * program.md and its phases. Returns { file, claims, problems }, or null when there is no spec.
+ */
+export async function claimsOfWork(read, slug) {
+  const folder = `.sureship/work/${slug}`;
+  const problems = [];
+  const claims = [];
+  const take = (text, where) => {
+    const body = readSections(text, SPEC_SECTION_NAMES).sections.Claims;
+    if (body == null) {
+      problems.push(`${where}: has no Claims section`);
+      return;
+    }
+    const r = claimsOf(body);
+    problems.push(...r.problems.map((x) => `${where}: ${x}`));
+    claims.push(...r.claims.map((c) => ({ ...c, file: where })));
+  };
+  const spec = await read(`${folder}/${SPEC_FILE}`);
+  if (spec != null) {
+    take(spec, `${folder}/${SPEC_FILE}`);
+    return { file: `${folder}/${SPEC_FILE}`, claims, problems };
+  }
+  const program = await read(`${folder}/${PROGRAM_FILE}`);
+  if (program == null) return null;
+  const phasesBody = readSections(program, PROGRAM_SECTION_NAMES).sections.Phases ?? '';
+  const phases = phasesOf(phasesBody);
+  problems.push(...phases.problems.map((x) => `${folder}/${PROGRAM_FILE}: ${x}`));
+  for (const ph of phases.phases) {
+    const text = await read(`${folder}/${ph}`);
+    if (text == null) problems.push(`${folder}/${ph}: is listed in program.md but missing`);
+    else take(text, `${folder}/${ph}`);
+  }
+  return { file: `${folder}/${PROGRAM_FILE}`, claims, problems };
+}
+
+/**
+ * Compare a work item's claims with the claims of others: [{ pr, title, author, url, slug, claims }].
+ * Returns { clashes, shared }: an exclusive claim someone else holds, and a file someone else claims.
+ */
+export function compareClaims(mine, others) {
+  const clashes = [];
+  const shared = [];
+  for (const c of mine) {
+    const key = claimKey(c);
+    for (const o of others) {
+      const theirs = o.claims.find((x) => claimKey(x) === key);
+      if (!theirs) continue;
+      const hit = { kind: c.kind, value: c.value, theirs: theirs.value, pr: o.pr, title: o.title, author: o.author, url: o.url, slug: o.slug };
+      (EXCLUSIVE.includes(c.kind) ? clashes : shared).push(hit);
+    }
+  }
+  return { clashes, shared };
+}
+
+const OWNER = { type: 'object', required: ['kind', 'value', 'pr', 'author', 'slug'], additionalProperties: false, properties: {
+  kind: { type: 'string', enum: KINDS },
+  value: { type: 'string', minLength: 1 },
+  theirs: { type: 'string', minLength: 1 },
+  pr: { type: 'integer' },
+  title: { type: 'string' },
+  author: { type: ['string', 'null'] },
+  url: { type: ['string', 'null'] },
+  slug: { type: 'string', pattern: '^[a-z0-9][a-z0-9-]{0,62}$' },
+} };
+
+/** The JSON `sureship claims check --json` prints. */
+export const claimsSchema = {
+  type: 'object',
+  required: ['slug', 'ok', 'file', 'claims', 'clashes', 'shared', 'read', 'problems'],
+  additionalProperties: false,
+  properties: {
+    slug: { type: 'string', pattern: '^[a-z0-9][a-z0-9-]{0,62}$' },
+    ok: { type: 'boolean' },
+    file: { type: ['string', 'null'] },
+    claims: {
+      type: 'array',
+      items: { type: 'object', required: ['kind', 'value'], additionalProperties: false, properties: { kind: { type: 'string', enum: KINDS }, value: { type: 'string', minLength: 1 }, file: { type: 'string' } } },
+    },
+    clashes: { type: 'array', items: OWNER },
+    shared: { type: 'array', items: OWNER },
+    read: { type: 'array', items: { type: 'integer' } },
+    notes: { type: 'array', items: { type: 'string' } },
+    posted: { type: 'array', items: { type: 'integer' } },
+    problems: { type: 'array', items: { type: 'string' } },
+  },
+};
