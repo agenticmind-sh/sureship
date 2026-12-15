@@ -6,7 +6,9 @@
 # the reason. It reads everything from GitHub, so it needs no checkout of its own.
 #
 # Copy the "Check that Sureship reviewed this commit" step into your own deploy job, before
-# the step that ships. Pin the Sureship version you use.
+# the step that ships. Pin the Sureship version you use; verify-deploy arrives in 0.2.0.
+# A pull request merged with the workflow's own GITHUB_TOKEN doesn't start an `on: push` run,
+# so merge with a person's or an app's token if you deploy on push.
 
 name: Deploy
 
@@ -34,6 +36,8 @@ jobs:
       - name: Check that Sureship reviewed this commit
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          # optional: trust only these reviewer public keys, whatever the settings say
+          SURESHIP_DEPLOY_KEYS: ${{ secrets.SURESHIP_DEPLOY_KEYS }}
         run: npx --yes sureship@0.2.0 verify-deploy "$GITHUB_SHA" --branch "$GITHUB_REF_NAME"
 
       - uses: actions/checkout@v4

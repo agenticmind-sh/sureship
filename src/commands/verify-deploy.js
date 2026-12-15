@@ -1,115 +1,177 @@
-// `sureship verify-deploy <sha>`: the deploy check. A deploy pipeline runs it before it ships a
-// commit. It passes only when the commit is on a branch Sureship guards and a pull request
-// merged it there through a signed, clean review, with the same rules `sureship merge` uses.
+// `sureship verify-deploy <sha> --branch <name>`: the deploy check. A deploy pipeline runs it
+// before it ships a commit. It passes only when the commit is on a branch Sureship guards and
+// a pull request merged it into that branch through a signed, clean review posted before the
+// merge, under the settings the branch had before the merge and the settings it has now.
 // A commit pushed straight to the branch, one merged with the skip label, or one whose review
-// was signed after the merge does not pass. Everything is read from GitHub, so the pipeline
-// needs no checkout.
+// came after the merge does not pass. Everything is read from GitHub, so the pipeline needs
+// no checkout.
 
 import { evaluate, skipReason } from '../gate.js';
-import { gatherFacts } from '../github.js';
 import { loadBaseConfig } from './check.js';
+import { findVerdict } from '../verdict.js';
+import { parsePublicKey, keyIdOf } from '../signing.js';
 import { short } from '../state.js';
 import { oneLine } from '../lessons.js';
 
 export const SHA_ARG = /^[0-9a-f]{7,40}$/i;
+const MAX_WALK = 250;
 
-/** The labels a pull request had when it merged, replayed from its label events. */
+/**
+ * The labels a pull request had when it merged, replayed from its label history. With no
+ * history at all (an old pull request), its labels now stand in, which can only make the
+ * check stricter.
+ */
 export function labelsAt(events, at, current = []) {
-  if (!at) return new Set(current);
+  const history = events.filter((e) => e.event === 'labeled' || e.event === 'unlabeled');
+  if (!history.length || !at) return new Set(current);
   const when = Date.parse(at);
   const labels = new Set();
-  let seen = false;
-  for (const e of events) {
-    if (e.event !== 'labeled' && e.event !== 'unlabeled') continue;
+  for (const e of history) {
     if (Date.parse(e.createdAt) > when) continue;
-    seen = true;
     if (e.event === 'labeled') labels.add(e.label);
     else labels.delete(e.label);
   }
-  // a label added before the events were kept still shows on the pull request
-  if (!seen) for (const l of current) labels.add(l);
   return labels;
+}
+
+/** Reviewer keys pinned in the deploy job, as the settings hold them. Throws on a bad key. */
+export function pinnedKeysFrom(texts) {
+  return texts.map((t, i) => {
+    let key;
+    try {
+      key = parsePublicKey(t);
+    } catch (e) {
+      throw new Error(`pinned reviewer key ${i + 1} ${e.message}`);
+    }
+    return { name: `pinned key ${i + 1}`, publicKey: t, keyId: keyIdOf(key), key };
+  });
+}
+
+/** The commit the base branch was at just before the pull request merged. */
+async function baseBefore(gh, commit, pr) {
+  if (commit.parents.length >= 2) return commit.parents[0]; // a merge commit
+  // squash: one commit on top of the base; rebase: one per pull request commit
+  const subject = commit.message.split('\n')[0];
+  const steps = !pr.commits || pr.commits <= 1 || subject.endsWith(`(#${pr.number})`) ? 1 : pr.commits;
+  if (steps > MAX_WALK) return null;
+  let at = commit;
+  for (let i = 0; i < steps; i++) {
+    if (!at?.parents.length) return null;
+    if (i === steps - 1) return at.parents[0];
+    at = await gh.getCommit(at.parents[0]);
+  }
+  return null;
 }
 
 /**
  * Returns { ok, sha, branch, pr, checks: [what held], reasons: [why not], notes }.
- * `branch` is the branch being deployed; it defaults to the one the pull request merged into.
+ * opts.branch: the branch being deployed (required). opts.pinnedKeys: reviewer public keys the
+ * deploy job trusts on its own, as base64 text; when given, the review must be signed by one.
  */
-export async function verifyDeploy(gh, ref, { branch } = {}) {
+export async function verifyDeploy(gh, ref, { branch, pinnedKeys = [] } = {}) {
   const checks = [];
   const notes = [];
-  const out = (extra) => ({ ok: false, sha: null, branch: branch || null, pr: null, checks, notes, reasons: [], ...extra });
-  const no = (reason, extra = {}) => out({ ...extra, reasons: [reason] });
+  let sha = null;
+  let prInfo = null;
+  const no = (...reasons) => ({ ok: false, sha, branch: typeof branch === 'string' ? branch : null, pr: prInfo, checks, notes, reasons });
 
   if (typeof ref !== 'string' || !SHA_ARG.test(ref)) {
     return no(`"${oneLine(String(ref ?? ''), 60)}" is not a commit: give its SHA, such as the GITHUB_SHA of the run`);
   }
-  if (branch !== undefined && (typeof branch !== 'string' || !branch || branch.startsWith('-'))) {
-    return no('--branch needs the name of the branch being deployed');
+  if (typeof branch !== 'string' || !branch || branch.startsWith('-')) {
+    return no('say which branch is being deployed with --branch <name> (in GitHub Actions it defaults to the branch that started the run)');
   }
-  const sha = await gh.commitSha(ref);
-  if (!sha) return no(`${gh.repo} has no commit ${ref}`);
+  let pinned = [];
+  try {
+    pinned = pinnedKeysFrom(pinnedKeys);
+  } catch (e) {
+    return no(e.message);
+  }
+  const commit = await gh.getCommit(ref);
+  if (!commit) return no(`${gh.repo} has no commit ${ref}`);
+  sha = commit.sha;
 
-  // 1. the pull request that merged this exact commit
+  // 1. the branch: guarded by its settings now, and the commit is on it
+  const now = await loadBaseConfig(gh, branch);
+  if (!now.config) return no(now.error);
+  if (now.config.mode === 'off') return no("Sureship is off in this repo's settings, so nothing checked the merge");
+  if (!now.config.baseBranches.includes(branch)) return no(`${branch} is not a branch Sureship guards (${now.config.baseBranches.join(', ')})`);
+  const on = await gh.onBranch(branch, sha);
+  if (on === null) return no(`there is no branch ${branch}`);
+  if (!on) return no(`${short(sha)} is not on ${branch}`);
+  checks.push(`${short(sha)} is on ${branch}, a branch Sureship guards`);
+
+  // 2. the pull request that merged this exact commit into this branch
   const pulls = (await gh.commitPulls(sha)).filter((p) => p.mergedAt);
-  const mergedAs = pulls.filter((p) => p.mergeCommitSha === sha);
+  let mergedAs = pulls.filter((p) => p.mergeCommitSha === sha);
+  let lookedBack = null;
+  if (!mergedAs.length) {
+    // GitHub ties commits to merged pull requests only on the default branch
+    const found = await gh.findMergedPull(branch, sha);
+    if (found.pr) mergedAs = [found.pr];
+    else lookedBack = found;
+  }
   if (!mergedAs.length) {
     const inside = pulls[0];
-    return no(
-      inside
-        ? `${short(sha)} is a commit inside #${inside.number}, not the commit it merged as (${short(inside.mergeCommitSha || '')}): deploy that one`
-        : `${short(sha)} was not merged by a pull request: it was pushed straight to the branch`,
-      { sha },
-    );
+    if (inside) return no(`${short(sha)} is a commit inside #${inside.number}, not the commit it merged as (${short(inside.mergeCommitSha)}): deploy that one`);
+    const more = lookedBack?.limitHit ? ` (or it merged long ago: Sureship looked through the ${lookedBack.searched} latest closed pull requests into ${branch})` : '';
+    return no(`no pull request merged ${short(sha)}: it was pushed straight to the branch${more}`);
   }
-  const target = branch || mergedAs[0].baseRef;
-  const pick = mergedAs.find((p) => p.baseRef === target) || mergedAs[0];
-
-  // 2. the settings on the branch, and that it is guarded
-  const { config, error } = await loadBaseConfig(gh, target);
-  if (!config) return no(error, { sha });
-  if (config.mode === 'off') return no("Sureship is off in this repo's settings, so nothing checked the merge", { sha });
-  if (!config.baseBranches.includes(target)) {
-    return no(`${target} is not a branch Sureship guards (${config.baseBranches.join(', ')})`, { sha });
-  }
-  if (pick.baseRef !== target) {
-    return no(`#${pick.number} merged into ${pick.baseRef}, not into ${target}`, { sha });
-  }
-  const on = await gh.onBranch(target, sha);
-  if (on === null) return no(`there is no branch ${target}`, { sha });
-  if (!on) return no(`${short(sha)} is not on ${target}`, { sha });
-  checks.push(`${short(sha)} is on ${target}, a branch Sureship guards`);
-
-  // 3. the pull request: merged without the skip label, through a signed clean review
+  const pick = mergedAs.find((p) => p.baseRef === branch);
+  if (!pick) return no(`#${mergedAs[0].number} merged into ${mergedAs[0].baseRef}, not into ${branch}`);
   const pr = await gh.getPR(pick.number);
-  const prInfo = { number: pr.number, title: pr.title, url: pr.url };
-  if (!pr.merged || pr.mergeCommitSha !== sha) {
-    return no(`GitHub does not show #${pr.number} as merged as ${short(sha)}`, { sha, pr: prInfo });
-  }
-  const mergedAt = pick.mergedAt;
+  prInfo = { number: pr.number, title: pr.title, url: pr.url };
+  const mergedAt = pr.mergedAt || pick.mergedAt;
+  if (!pr.merged || pr.mergeCommitSha !== sha || !mergedAt) return no(`GitHub does not show #${pr.number} as merged as ${short(sha)}`);
+
+  // 3. the settings the branch had just before the merge
+  const baseSha = await baseBefore(gh, commit, pr);
+  if (!baseSha) return no(`could not find where ${branch} was before #${pr.number} merged`);
+  const before = await loadBaseConfig(gh, baseSha);
+  if (!before.config) return no(`before the merge: ${before.error}`);
+  if (before.config.mode === 'off') return no(`Sureship was off in this repo's settings when #${pr.number} merged, so nothing checked the merge`);
+  if (!before.config.baseBranches.includes(branch)) return no(`${branch} was not a branch Sureship guarded when #${pr.number} merged`);
+
+  // 4. no skip label when it merged
   const labels = labelsAt(await gh.labelEvents(pr.number), mergedAt, pr.labels);
-  if (labels.has(config.skip.label) || pr.labels.includes(config.skip.label)) {
-    const why = skipReason(pr.body);
-    return no(`#${pr.number} merged with the "${config.skip.label}" label${why ? ` (reason given: ${oneLine(why, 120)})` : ''}, so it was never proven`, { sha, pr: prInfo });
+  for (const cfg of [before.config, now.config]) {
+    if (labels.has(cfg.skip.label)) {
+      const why = skipReason(pr.body);
+      return no(`#${pr.number} merged with the "${cfg.skip.label}" label${why ? ` (reason given: ${oneLine(why, 120)})` : ''}, so it was never proven`);
+    }
   }
-  const facts = await gatherFacts(gh, config, pr.number, pr);
-  const result = evaluate(config, facts, { strict: true });
-  notes.push(...result.notes);
-  if (!result.ok) return out({ sha, pr: prInfo, reasons: result.problems.map((p) => `#${pr.number}: ${p}`) });
-  const c = facts.verdictComment;
-  const signedAt = c?.updated_at || c?.created_at;
-  if (!signedAt || !mergedAt || Date.parse(signedAt) > Date.parse(mergedAt)) {
-    return no(`the signed review on #${pr.number} was posted after the merge, so the merge did not go through it`, { sha, pr: prInfo });
+
+  // 5. a signed clean review from before the merge, under every set of keys that counts
+  const [files, comments, reviews] = await Promise.all([gh.listFiles(pr.number), gh.listComments(pr.number), gh.listReviews(pr.number)]);
+  const merged = Date.parse(mergedAt);
+  const early = comments.filter((c) => Date.parse(c.updated_at || c.created_at) <= merged);
+  const views = [
+    { label: 'the settings before the merge', config: before.config },
+    { label: `the settings on ${branch} now`, config: now.config },
+  ];
+  if (pinned.length) views.push({ label: 'the keys pinned in the deploy job', config: { ...now.config, reviewers: { ...now.config.reviewers, keys: pinned } } });
+  const reasons = [];
+  for (const view of views) {
+    const keys = view.config.reviewers.keys;
+    const found = findVerdict(early, { repo: gh.repo, keys });
+    const result = evaluate(view.config, { pr, files, reviews, ...found }, { strict: true });
+    for (const n of result.notes) if (!notes.includes(n)) notes.push(n);
+    if (result.ok) continue;
+    if (!found.verdict && findVerdict(comments, { repo: gh.repo, keys }).verdict) {
+      reasons.push(`the signed review on #${pr.number} was posted or changed after the merge, so the merge did not go through it`);
+    } else {
+      for (const p of result.problems) reasons.push(`#${pr.number}, under ${view.label}: ${p}`);
+    }
   }
+  if (reasons.length) return no(...new Set(reasons));
   checks.push(`merged by #${pr.number} "${oneLine(pr.title, 80)}"`);
   checks.push(`a signed clean review for ${short(pr.headSha)} came before the merge, with every required gate passed`);
-  return { ok: true, sha, branch: target, pr: prInfo, checks, notes, reasons: [] };
+  if (pinned.length) checks.push('the review is signed with a key pinned in the deploy job');
+  return { ok: true, sha, branch, pr: prInfo, checks, notes, reasons: [] };
 }
 
 export function renderVerify(r) {
-  const lines = [];
-  if (r.ok) lines.push(`sureship verify-deploy: ${short(r.sha)} may be deployed`);
-  else lines.push(`sureship verify-deploy: do not deploy${r.sha ? ` ${short(r.sha)}` : ''}`);
+  const lines = [r.ok ? `sureship verify-deploy: ${short(r.sha)} may be deployed` : `sureship verify-deploy: do not deploy${r.sha ? ` ${short(r.sha)}` : ''}`];
   for (const c of r.checks) lines.push(`  ✓ ${c}`);
   for (const x of r.reasons) lines.push(`  ✗ ${x}`);
   for (const n of r.notes) lines.push(`  · ${n}`);

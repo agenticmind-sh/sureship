@@ -86,7 +86,7 @@ machine and adds the public key to the settings. Commit the files, merge them, t
 `/sureship:retro 42` turns what the review found into lessons that later reviews of the same
 files read. Before a release, `/sureship:qa v1.3.0` writes a QA checklist of everything merged
 since that tag, with what to test and how, grouped by area. A deploy pipeline runs
-`npx sureship verify-deploy "$GITHUB_SHA"` first, so only a reviewed merge ships
+`npx sureship verify-deploy "$GITHUB_SHA" --branch main` first, so only a reviewed merge ships
 ([example](examples/deploy.yml)).
 
 The same steps work from a terminal with `npx sureship <command>`; run `npx sureship --help`.

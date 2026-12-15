@@ -136,20 +136,39 @@ export class GitHub {
     return (list || []).map((p) => ({ ...normalizePR(p), mergedAt: p.merged_at || null }));
   }
 
-  /** The full SHA of a commit, or null when the repo has no such commit. */
-  async commitSha(ref) {
+  /** A commit as { sha, parents: [sha], message }, or null when the repo has no such commit. */
+  async getCommit(ref) {
+    let c;
     try {
-      const c = await this.request('GET', this.r(`/commits/${encodeURIComponent(ref)}`), undefined, { allow404: true });
-      return c?.sha || null;
+      c = await this.request('GET', this.r(`/commits/${encodeURIComponent(ref)}`), undefined, { allow404: true });
     } catch (e) {
       if (e.status === 422) return null; // not a commit GitHub can resolve
       throw e;
     }
+    if (!c?.sha) return null;
+    return { sha: c.sha, parents: (c.parents || []).map((p) => p.sha), message: c.commit?.message || '' };
+  }
+
+  /**
+   * The merged pull request into `base` whose merge commit is `sha`, from the latest closed
+   * pull requests (the commit lookup only covers the default branch).
+   * Returns { pr, searched, limitHit }.
+   */
+  async findMergedPull(base, sha, maxPages = 3) {
+    let searched = 0;
+    for (let page = 1; page <= maxPages; page++) {
+      const list = await this.request('GET', this.r(`/pulls?state=closed&base=${encodeURIComponent(base)}&sort=updated&direction=desc&per_page=100&page=${page}`));
+      searched += list.length;
+      const hit = list.find((p) => p.merged_at && p.merge_commit_sha === sha);
+      if (hit) return { pr: normalizePR(hit), searched, limitHit: false };
+      if (list.length < 100) return { pr: null, searched, limitHit: false };
+    }
+    return { pr: null, searched, limitHit: true };
   }
 
   /** Whether a commit is on a branch: true, false, or null when the branch doesn't exist. */
   async onBranch(branch, sha) {
-    const c = await this.request('GET', this.r(`/compare/${branch.split('/').map(encodeURIComponent).join('/')}...${sha}`), undefined, { allow404: true });
+    const c = await this.request('GET', this.r(`/compare/${branch.split('/').map(encodeURIComponent).join('/')}...${sha}?per_page=1`), undefined, { allow404: true });
     if (!c) return null;
     return c.status === 'identical' || c.status === 'behind';
   }
@@ -267,6 +286,8 @@ export function normalizePR(p) {
     state: p.state,
     draft: Boolean(p.draft),
     merged: Boolean(p.merged),
+    mergedAt: p.merged_at || null,
+    commits: typeof p.commits === 'number' ? p.commits : null,
     mergeCommitSha: p.merge_commit_sha || null,
     mergeable: p.mergeable, // true, false or null while GitHub is still computing it
     mergeableState: p.mergeable_state || 'unknown',
