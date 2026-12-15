@@ -63,7 +63,8 @@ confirm on GitHub that the check is required (no token, or no access to the bran
 
 Doctor sees which checks branch protection and rulesets require, and warns when branch
 protection leaves admins out. It can't see a ruleset's bypass list, so check in
-Settings > Rules that nobody who merges is on it.
+Settings > Rules that nobody who merges is on it. A checkout step in the workflow is a
+warning, and a problem when it checks out the pull request's code.
 
 ## 4. Review a pull request
 

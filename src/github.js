@@ -130,6 +130,13 @@ export class GitHub {
     });
   }
 
+  /** The entries of a folder at a ref, as [{ name, path, type }], or null when it doesn't exist. */
+  async listDir(path, ref) {
+    const q = ref ? `?ref=${encodeURIComponent(ref)}` : '';
+    const list = await this.request('GET', this.r(`/contents/${path.split('/').map(encodeURIComponent).join('/')}${q}`), undefined, { allow404: true });
+    return Array.isArray(list) ? list.map((e) => ({ name: e.name, path: e.path, type: e.type })) : null;
+  }
+
   /** Every check run and commit status on a commit, as [{ name, kind, state }]. */
   async listChecks(sha) {
     const runs = await this.paginate(this.r(`/commits/${sha}/check-runs`), 'check_runs');
@@ -209,14 +216,12 @@ export class GitHub {
       const rules = await this.paginate(this.r(`/rules/branches/${b}`));
       for (const r of rules) {
         if (r.type !== 'required_status_checks') continue;
-        for (const c of r.parameters?.required_status_checks || []) {
-          if (!c?.context) continue;
-          contexts.add(c.context);
-          adminsExempt.delete(c.context); // a ruleset requires it whatever classic protection says
-        }
+        // a ruleset's bypass list isn't visible here, so it doesn't clear what classic protection exempts
+        for (const c of r.parameters?.required_status_checks || []) if (c?.context) contexts.add(c.context);
       }
     } catch (e) {
-      rulesError = e.message; // keep what classic protection showed
+      // no rulesets on this GitHub (an older GitHub Enterprise Server): nothing more is required
+      if (e.status !== 404) rulesError = e.message; // otherwise keep what classic protection showed
     }
     return { exists: true, contexts: [...contexts], adminsExempt: [...adminsExempt], rulesError };
   }

@@ -111,8 +111,12 @@ export function checkWorkflow(text, file = WORKFLOW_FILE, area = 'workflow') {
   if (!/\bstatuses['"]?\s*:\s*['"]?write\b/.test(body) && !/^\s*permissions\s*:\s*['"]?write-all\b/m.test(body)) {
     out.push(result(area, FAIL, `${file} doesn't grant "statuses: write", so the check can't be posted`, 'add `statuses: write` under `permissions:`'));
   }
-  if (/uses['"]?\s*:\s*['"]?actions\/checkout@/i.test(body) || /\bgh\s+pr\s+checkout\b/i.test(body) || /\bgit\s+fetch\b[^\n]*\bpull\//i.test(body)) {
-    out.push(result(area, FAIL, `${file} checks out code in a pull_request_target workflow, which can run a pull request's code with write access`, 'remove the checkout step: the Sureship action needs no checkout'));
+  const checkout = /uses['"]?\s*:\s*['"]?actions\/checkout@/i.test(body);
+  const headRef = /^\s*['"]?ref['"]?\s*:.*(pull_request\.head|refs\/pull\/|head[._]sha|head[._]ref|merge_commit_sha)/im.test(body);
+  if ((checkout && headRef) || /\bgh\s+pr\s+checkout\b/i.test(body) || /\bgit\s+fetch\b[^\n]*\bpull\//i.test(body)) {
+    out.push(result(area, FAIL, `${file} checks out the pull request's code in a pull_request_target workflow, which can run it with write access`, 'remove the checkout step: the Sureship action needs no checkout'));
+  } else if (checkout) {
+    out.push(result(area, WARN, `${file} checks out code, which the Sureship action doesn't need, and a later change to its ref could run a pull request's code with write access`, 'remove the checkout step'));
   }
   if (!trigger(body, 'issue_comment')) {
     out.push(result(area, WARN, `${file} doesn't run on issue_comment, so a new review doesn't update the check until the next push`, 'add the `issue_comment` trigger, as `sureship init` writes it'));
@@ -124,13 +128,27 @@ export function checkWorkflow(text, file = WORKFLOW_FILE, area = 'workflow') {
 /** The workflow file that runs the Sureship action: sureship.yml, or another in the folder. */
 export function findWorkflow(root) {
   const dir = join(root, '.github/workflows');
-  if (existsSync(join(root, WORKFLOW_FILE))) return { file: WORKFLOW_FILE, text: readFileSync(join(root, WORKFLOW_FILE), 'utf8') };
-  if (!existsSync(dir)) return { file: WORKFLOW_FILE, text: null };
-  for (const name of readdirSync(dir).filter((n) => /\.ya?ml$/.test(n)).sort()) {
-    const text = readFileSync(join(dir, name), 'utf8');
-    if (USES_ACTION.test(text)) return { file: `.github/workflows/${name}`, text };
+  const own = existsSync(join(root, WORKFLOW_FILE)) ? { file: WORKFLOW_FILE, text: readFileSync(join(root, WORKFLOW_FILE), 'utf8') } : null;
+  if (own && USES_ACTION.test(own.text)) return own;
+  if (existsSync(dir)) {
+    for (const name of readdirSync(dir).filter((n) => /\.ya?ml$/.test(n)).sort()) {
+      const text = readFileSync(join(dir, name), 'utf8');
+      if (USES_ACTION.test(text)) return { file: `.github/workflows/${name}`, text };
+    }
   }
-  return { file: WORKFLOW_FILE, text: null };
+  return own ?? { file: WORKFLOW_FILE, text: null }; // sureship.yml without the action is reported as such
+}
+
+/** The same search on a branch on GitHub. */
+async function findWorkflowOn(gh, branch, file) {
+  const text = await gh.getFile(file, branch);
+  if (text !== null && USES_ACTION.test(text)) return { file, text };
+  for (const entry of (await gh.listDir('.github/workflows', branch)) ?? []) {
+    if (entry.type !== 'file' || !/\.ya?ml$/.test(entry.name) || entry.path === file) continue;
+    const other = await gh.getFile(entry.path, branch);
+    if (other !== null && USES_ACTION.test(other)) return { file: entry.path, text: other };
+  }
+  return { file, text };
 }
 
 /** Whether the progress cache stays out of git. */
@@ -148,7 +166,8 @@ export function checkLessons(root) {
   return [result('lessons', WARN, `${n} problem${n === 1 ? '' : 's'} in .sureship/lessons/, starting with: ${r.problems[0]}`, 'run `sureship lessons check` and fix what it lists')];
 }
 
-const unverified = (r) => ({ ...r, unverified: true });
+const REQUIRED = `whether ${CHECK_CONTEXT} is required on GitHub`;
+const unverified = (r, what = REQUIRED) => ({ ...r, unverified: what });
 
 /** The settings and workflow on each guarded branch, and whether the check is required there. */
 export async function checkGitHub(gh, config, raw, workflowFile = WORKFLOW_FILE, localWorkflow = null) {
@@ -199,15 +218,16 @@ export async function checkGitHub(gh, config, raw, workflowFile = WORKFLOW_FILE,
         if (!same) {
           const base = settingsFromText(baseText, { area, where: `${CONFIG_FILE} on ${branch}` });
           out.push(...base.results.filter((r) => r.status !== OK));
+          if (base.config && !base.config.baseBranches.includes(branch)) out.push(result(area, FAIL, `${CONFIG_FILE} on ${branch} doesn't list ${branch} in baseBranches, and the check goes by that copy, so it passes every pull request into ${branch}`, `add "${branch}" to "baseBranches" in ${CONFIG_FILE} and merge it into ${branch}`));
           if (base.config && !base.config.reviewers.keys.length) out.push(noKeys(area, `${CONFIG_FILE} on ${branch}`));
           if (base.config) out.push(result(area, WARN, `${CONFIG_FILE} here differs from the one on ${branch}, and the check goes by ${branch}'s`, `merge your changes to the settings into ${branch}, or pull ${branch} if it is newer`));
         }
       }
-      const wf = await gh.getFile(workflowFile, branch);
-      if (wf === null) out.push(result(area, FAIL, `${workflowFile} isn't on ${branch}, and GitHub runs pull_request_target workflows from there, so nothing posts the check`, `commit the workflow and merge it into ${branch}`));
-      else if (wf !== localWorkflow) out.push(...checkWorkflow(wf, `${workflowFile} on ${branch}`, area).filter((r) => r.status !== OK));
+      const wf = await findWorkflowOn(gh, branch, workflowFile);
+      if (wf.text === null) out.push(result(area, FAIL, `no workflow on ${branch} runs the Sureship action, and GitHub runs pull_request_target workflows from there, so nothing posts the check`, `commit ${workflowFile} and merge it into ${branch}`));
+      else if (wf.text !== localWorkflow) out.push(...checkWorkflow(wf.text, `${wf.file} on ${branch}`, area).filter((r) => r.status !== OK));
     } catch (e) {
-      out.push(unverified(result(area, WARN, `the files on ${branch} could not be read: ${e.message}`, 'run doctor again with a token that can read the repository')));
+      out.push(unverified(result(area, WARN, `the files on ${branch} could not be read: ${e.message}`, 'run doctor again with a token that can read the repository'), `the settings and workflow on ${branch}`));
     }
   }
   return out;
@@ -235,7 +255,8 @@ export function renderDoctor(results) {
   const open = results.some((r) => r.unverified);
   const counts = `${fails} problem${fails === 1 ? '' : 's'}, ${warns} warning${warns === 1 ? '' : 's'}`;
   let head;
-  if (open) head = `sureship doctor: ${counts}. Whether ${CHECK_CONTEXT} is required on GitHub was not verified`;
+  const what = [...new Set(results.filter((r) => r.unverified).map((r) => r.unverified))];
+  if (open) head = `sureship doctor: ${counts}. Not verified: ${what.join('; ')}`;
   else if (fails || warns) head = `sureship doctor: ${counts}`;
   else head = 'sureship doctor: everything is set up';
   const lines = [head];

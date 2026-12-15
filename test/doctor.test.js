@@ -51,6 +51,10 @@ function gh(root, { contexts = ['sureship/verdict'], exists = true, files = null
     async getFile(path) {
       return onBase[path] ?? null;
     },
+    async listDir(dir) {
+      const names = Object.keys(onBase).filter((p) => p.startsWith(`${dir}/`));
+      return names.length ? names.map((p) => ({ name: p.slice(dir.length + 1), path: p, type: 'file' })) : null;
+    },
   };
 }
 
@@ -118,7 +122,7 @@ test('a missing or broken workflow', async () => {
     [good.replace('uses: agenticmind-sh/sureship@v0.1', 'uses: someone/else@v1'), /doesn't run the Sureship action/, /agenticmind-sh\/sureship@v0\.1/],
     [good.replace('pull_request_target:', 'pull_request:'), /doesn't run on pull_request_target/, /pull_request_target/],
     [good.replace('statuses: write', 'statuses: read'), /doesn't grant "statuses: write"/, /statuses: write/],
-    [good.replace('    steps:\n', '    steps:\n      - uses: actions/checkout@v4\n'), /checks out code in a pull_request_target workflow/, /remove the checkout step/],
+    [good.replace('    steps:\n', '    steps:\n      - uses: actions/checkout@v4\n        with:\n          ref: ${{ github.event.pull_request.head.sha }}\n'), /checks out the pull request's code in a pull_request_target workflow/, /remove the checkout step/],
   ];
   for (const [text, reason, fix] of broken) {
     writeFileSync(wf, text);
@@ -154,12 +158,13 @@ test('the check goes by the base branch, so its settings and workflow are checke
   assert.ok(r.some((x) => x.status === 'warn' && /differs from the one on main, and the check goes by main's/.test(x.reason)), renderDoctor(r));
   // nothing on main: problems, since nothing posts or configures the check there
   const r2 = await runDoctor({ root, gh: gh(root, { files: {} }), env });
-  assert.deepEqual(fails(r2).map((x) => x.reason.split(',')[0]), ["\.sureship/config.json isn't on main".replace('\\', ''), ".github/workflows/sureship.yml isn't on main"]);
+  assert.deepEqual(fails(r2).map((x) => x.reason.split(',')[0]), [".sureship/config.json isn't on main", 'no workflow on main runs the Sureship action']);
   // main's copies are weak in ways that this checkout isn't
   const cases = [
     [{ '.sureship/config.json': base((c) => { c.mode = 'off'; }), '.github/workflows/sureship.yml': wf }, /mode is "off" in \.sureship\/config\.json on main/, /"enforce"/],
     [{ '.sureship/config.json': base((c) => { c.reviewers.keys = []; }), '.github/workflows/sureship.yml': wf }, /reviewers\.keys is empty in \.sureship\/config\.json on main/, /keys new/],
     [{ '.sureship/config.json': '{ "version": ', '.github/workflows/sureship.yml': wf }, /not valid JSON/, /docs\/config\.md/],
+    [{ '.sureship/config.json': base((c) => { c.baseBranches = ['develop']; }), '.github/workflows/sureship.yml': wf }, /on main doesn't list main in baseBranches.*passes every pull request into main/, /add "main" to "baseBranches"/],
     [{ '.sureship/config.json': settings(root), '.github/workflows/sureship.yml': wf.replace('statuses: write', 'statuses: read') }, /sureship\.yml on main doesn't grant "statuses: write"/, /statuses: write/],
   ];
   for (const [files, reason, fix] of cases) oneProblem(await runDoctor({ root, gh: gh(root, { files }), env }), 'branch main', reason, fix);
@@ -171,7 +176,7 @@ test('when GitHub could not confirm the check, doctor says it was not verified',
     const r = await runDoctor({ root, gh: gh(root, opts), env });
     assert.deepEqual(fails(r), [], renderDoctor(r));
     assert.ok(r.some((x) => x.unverified && reason.test(x.reason)), renderDoctor(r));
-    assert.match(renderDoctor(r), /^sureship doctor: 0 problems, \d+ warnings?\. Whether sureship\/verdict is required on GitHub was not verified/);
+    assert.match(renderDoctor(r), /^sureship doctor: 0 problems, \d+ warnings?\. Not verified: whether sureship\/verdict is required on GitHub$/m);
   };
   await unverified({ repo: null }, /isn't visible with this token/);
   await unverified({ repo: new Error('Bad credentials') }, /could not be read on GitHub.*Bad credentials/);
@@ -180,6 +185,11 @@ test('when GitHub could not confirm the check, doctor says it was not verified',
   // classic protection already requires it: the rulesets error doesn't matter
   const ok = await runDoctor({ root, gh: gh(root, { rulesError: 'x' }), env });
   assert.deepEqual(ok.filter((x) => x.status !== 'ok'), [], renderDoctor(ok));
+  // the check is required, but main's files couldn't be read: the header says which part is open
+  const files = gh(root);
+  files.getFile = async () => { throw new Error('timed out'); };
+  const partly = await runDoctor({ root, gh: files, env });
+  assert.match(renderDoctor(partly), /^sureship doctor: 0 problems, 1 warning\. Not verified: the settings and workflow on main$/m);
   // admins exempt from classic protection: a warning
   const admins = await runDoctor({ root, gh: gh(root, { adminsExempt: ['sureship/verdict'] }), env });
   assert.ok(admins.some((x) => x.status === 'warn' && /doesn't apply the check to admins/.test(x.reason)), renderDoctor(admins));
@@ -209,7 +219,9 @@ test('GitHub.requiredChecks reads branch protection and rulesets', async () => {
   assert.deepEqual(admins.adminsExempt, ['sureship/verdict']);
   const ruleset = [{ type: 'pull_request' }, { type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'sureship/verdict' }] } }];
   const both = await run({ [B]: branch(true, { contexts: ['sureship/verdict'], enforcement_level: 'non_admins' }), [R]: ruleset });
-  assert.deepEqual(both, { exists: true, contexts: ['sureship/verdict'], adminsExempt: [], rulesError: null }, 'a ruleset applies to admins too');
+  assert.deepEqual(both, { exists: true, contexts: ['sureship/verdict'], adminsExempt: ['sureship/verdict'], rulesError: null }, "a ruleset's bypass list can't be seen, so admins stay exempt");
+  const noRules = await run({ [B]: branch(true, { contexts: ['ci'], enforcement_level: 'everyone' }) });
+  assert.deepEqual(noRules, { exists: true, contexts: ['ci'], adminsExempt: [], rulesError: null }, 'no rulesets on this GitHub is not an error');
   const rulesOnly = await run({ [B]: branch(false, { contexts: [], enforcement_level: 'off' }), [R]: ruleset });
   assert.deepEqual(rulesOnly.contexts, ['sureship/verdict']);
   const denied = await run({ [B]: branch(true, { contexts: ['ci'], enforcement_level: 'everyone' }), [R]: new Error() });
@@ -265,9 +277,13 @@ test('other valid ways to write the workflow are accepted, and other checkouts a
     const r = checkWorkflow(text);
     assert.ok(r.some((x) => x.status === 'fail' && reason.test(x.reason)), renderDoctor(r));
   };
-  bad(good.replace('    steps:\n', '    steps:\n      - uses: Actions/Checkout@v4\n'), /checks out code/);
-  bad(good.replace('    steps:\n', '    steps:\n      - run: gh pr checkout ${{ github.event.number }}\n'), /checks out code/);
-  bad(good.replace('    steps:\n', '    steps:\n      - run: git fetch origin pull/1/head\n'), /checks out code/);
+  bad(good.replace('    steps:\n', '    steps:\n      - uses: Actions/Checkout@v4\n        with:\n          ref: refs/pull/${{ github.event.number }}/merge\n'), /checks out the pull request's code/);
+  bad(good.replace('    steps:\n', '    steps:\n      - run: gh pr checkout ${{ github.event.number }}\n'), /checks out the pull request's code/);
+  bad(good.replace('    steps:\n', '    steps:\n      - run: git fetch origin pull/1/head\n'), /checks out the pull request's code/);
+  // a plain checkout gets the base branch: needless, so only a warning
+  const plain = checkWorkflow(good.replace('    steps:\n', '    steps:\n      - uses: actions/checkout@v4\n'));
+  assert.deepEqual(plain.map((r) => r.status), ['ok', 'warn'], renderDoctor(plain));
+  assert.match(plain[1].reason, /checks out code, which the Sureship action doesn't need/);
   // the workflow under another name is found
   const { root, env } = healthy();
   rmSync(join(root, '.github/workflows/sureship.yml'));
@@ -276,6 +292,14 @@ test('other valid ways to write the workflow are accepted, and other checkouts a
   const r = await runDoctor({ root, gh: gh(root, { files: { '.sureship/config.json': settings(root), '.github/workflows/gate.yaml': good } }), env });
   assert.deepEqual(r.filter((x) => x.status !== 'ok'), [], renderDoctor(r));
   assert.ok(r.some((x) => /gate\.yaml publishes/.test(x.reason)));
+  // a sureship.yml without the action doesn't hide the workflow that has it
+  writeFileSync(join(root, '.github/workflows/sureship.yml'), 'on: push\njobs: {}\n');
+  const r2 = await runDoctor({ root, gh: gh(root, { files: { '.sureship/config.json': settings(root), '.github/workflows/gate.yaml': good } }), env });
+  assert.deepEqual(r2.filter((x) => x.status !== 'ok'), [], renderDoctor(r2));
+  // on the base branch the workflow is found under its own name there
+  rmSync(join(root, '.github/workflows/sureship.yml'));
+  const r3 = await runDoctor({ root, gh: gh(root, { files: { '.sureship/config.json': settings(root), '.github/workflows/sureship.yml': 'on: push\n', '.github/workflows/old-gate.yml': good } }), env });
+  assert.deepEqual(r3.filter((x) => x.status !== 'ok'), [], renderDoctor(r3));
 });
 
 test('without GitHub access doctor says what it skipped; the CLI exits 1 on a problem, 2 when unverified', () => {
@@ -287,7 +311,7 @@ test('without GitHub access doctor says what it skipped; the CLI exits 1 on a pr
   assert.match(ok.stdout, /fix: run doctor again with GitHub access/);
   const unchecked = run('doctor');
   assert.equal(unchecked.status, 2, 'nothing wrong was found, but the required check was not verified');
-  assert.match(unchecked.stdout, /was not verified/);
+  assert.match(unchecked.stdout, /Not verified: whether sureship\/verdict is required on GitHub/);
   rmSync(join(root, '.github/workflows/sureship.yml'));
   const bad = run('doctor', '--offline', '--json');
   assert.equal(bad.status, 1);
