@@ -31,6 +31,8 @@ Run the CLI as the init skill describes (`node "$CLAUDE_PLUGIN_ROOT/src/cli.js"`
    clone doesn't have it, and refuses if the work item's earlier stages aren't done. It writes
    `.sureship/state/pr-<n>.context.json` with the head commit, changed files, required gates,
    sensitive files, the round limit and the `lessons` that apply to the changed files. Read it.
+   When the pull request is built from a spec, the context also has `spec` (the spec file, its
+   tasks' paths and its verification rows) and `drift` (what `sureship drift <pr>` found).
 2. **Check out the head.** Fetch and check out exactly `headSha` from the context, in a clean
    working tree (a separate worktree is best). Uncommitted changes make the gate evidence
    meaningless, and the engine refuses them.
@@ -41,12 +43,18 @@ Run the CLI as the init skill describes (`node "$CLAUDE_PLUGIN_ROOT/src/cli.js"`
    `diffCommand` in it, the core checklist in `references/core-review.md` (next to this file),
    the project's rule file (`rulesFile` in the context, if any) and the spec or issue the pull
    request links to, if it is in the repo, and the `lessons` from the context. A change that
-   repeats a lesson's mistake is a finding, tagged with that lesson's topic. Ask it to return a
-   verdict in the format below.
+   repeats a lesson's mistake is a finding, tagged with that lesson's topic. When the context
+   has `spec`, give the reviewer the spec file at the head commit and ask for one result per
+   row in `spec.rows`: `pass` only when the code and its tests show the row holds, otherwise
+   `fail` with a note saying what was found. Ask it to return a verdict in the format below.
    For a large change, split the files between two reviewers and merge their findings.
 5. **Check the verdict yourself** before submitting: every blocker and major finding has a
    file, a line and a repro you can follow; `decision` is `ship` only with no blocker or
-   major findings; the security pass says what was looked at.
+   major findings; the security pass says what was looked at. For a spec'd pull request,
+   every row in `spec.rows` has exactly one result, and each `drift` finding is in the
+   findings (submit adds any that are missing, as majors). A failed row or a drift finding
+   means `changes`: the fix is in the code, or in the spec through `sureship spec check` and
+   a fresh approval, never by dropping the row.
 6. **Submit.** Save it as `.sureship/state/pr-<n>.verdict.json` and run
    `sureship review submit <pr> --verdict .sureship/state/pr-<n>.verdict.json`. It attaches
    the gate evidence, refuses if the pull request moved to a new commit, signs the verdict
@@ -82,6 +90,9 @@ keeps failing instead of starting another round.
     }
   ],
   "verified": ["Risky things checked and found sound, with the evidence."],
+  "verification": [
+    { "id": "V1", "result": "pass | fail", "note": "What was found. Required for a fail." }
+  ],
   "reviewer": { "kind": "agent", "freshContext": true }
 }
 ```
@@ -90,6 +101,8 @@ Severities: **blocker** breaks something for users or data now; **major** is a r
 missing test that should be fixed before merge; **minor** is worth fixing but safe to merge;
 **nit** is optional. `decision` must be `changes` if there is any blocker or major finding.
 A skipped security pass blocks the merge unless the project turned that rule off.
+
+Leave out `verification` for a pull request with no spec.
 
 Give each finding one short topic tag in `tags`, reusing the topic of a matching lesson when
 it is the same mistake. `sureship retro` uses the tag to spot a mistake that keeps coming back.

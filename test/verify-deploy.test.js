@@ -186,9 +186,12 @@ test('code pushed straight to the branch before a good merge stops the deploy of
 test('a person\'s sign-off on sensitive paths counts only from before the merge', async () => {
   const signoff = (at) => [{ login: 'sam', userType: 'User', state: 'APPROVED', commitId: SHA, submittedAt: at }];
   const files = ['db/migrations/001.sql'];
-  const late = await run(new DeployGitHub({ files, reviews: signoff('2026-12-15T13:00:00Z') }));
+  const perms = { dev: 'write', sam: 'write' };
+  const late = await run(new DeployGitHub({ files, perms, reviews: signoff('2026-12-15T13:00:00Z') }));
   assert.match(late.reasons[0], /sensitive paths .* need an approving review from a person/);
-  assert.equal((await run(new DeployGitHub({ files, reviews: signoff('2026-12-15T11:00:00Z') }))).ok, true);
+  assert.equal((await run(new DeployGitHub({ files, perms, reviews: signoff('2026-12-15T11:00:00Z') }))).ok, true);
+  const outsider = await run(new DeployGitHub({ files, perms: { dev: 'write' }, reviews: signoff('2026-12-15T11:00:00Z') }));
+  assert.match(outsider.reasons[0], /sensitive paths .* need an approving review from a person/, 'only a teammate signs off');
 });
 
 test('a commit inside a pull request into another branch is reported as not merged here', async () => {
@@ -361,4 +364,33 @@ test('the CLI exits 1 with the reason, and the example deploy step calls it', ()
   const example = readFileSync(new URL('../examples/deploy.yml', import.meta.url), 'utf8');
   assert.match(example, /sureship(@[\w.]+)? verify-deploy "\$GITHUB_SHA" --branch "\$GITHUB_REF_NAME"/);
   assert.match(example, /contents: read/);
+});
+
+test('a merged pull request built from a spec is held to its rows and its plan, against the base before the merge', async () => {
+  const { specText, SLUG } = await import('./work-fixture.js');
+  const item = `.sureship/work/${SLUG}`;
+  const spec = specText('c'.repeat(40));
+  const work = (over) => JSON.stringify({ schema: 'sureship/work@1', slug: SLUG, title: 'Cancel', path: 'full', owner: 'Zach', createdAt: 'x', ...over });
+  class SpecDeploy extends DeployGitHub {
+    async getFile(path, ref) {
+      if (path === '.sureship/config.json') return super.getFile(path, ref);
+      this.calls.push(`getFile ${path}@${ref}`);
+      const at = { [SHA]: { [`${item}/work.json`]: work({ pr: 7 }), [`${item}/spec.md`]: this.headSpec ?? spec }, [BASE]: { [`${item}/work.json`]: work(), [`${item}/spec.md`]: spec } };
+      return at[ref]?.[path] ?? null;
+    }
+    async listTree() {
+      return { paths: ['src/orders/state.js', 'src/orders/cancel.js', 'test/orders.test.js'], truncated: false };
+    }
+  }
+  const files = ['src/orders/cancel.js', `${item}/work.json`];
+  const plain = await run(new SpecDeploy({ files }));
+  assert.ok(plain.reasons.some((r) => /no result for verification rows V1, V2/.test(r)), plain.reasons.join('\n'));
+  const answered = [comment(renderComment(signed(verdict({ verification: [{ id: 'V1', result: 'pass' }, { id: 'V2', result: 'pass' }] }))), 'dev', '2026-12-15T11:00:00Z')];
+  const ok = await run(new SpecDeploy({ files, comments: answered }));
+  assert.equal(ok.ok, true, ok.reasons.join('\n'));
+  const changed = new SpecDeploy({ files: [...files, `${item}/spec.md`], comments: answered });
+  changed.headSpec = spec.replace('Path: test/', 'Path: test/, src/billing/');
+  const r = await run(changed);
+  assert.ok(r.reasons.some((x) => /changes the plan it is built from .*needs an approving review from a person/.test(x)), r.reasons.join('\n'));
+  assert.ok(changed.calls.includes(`getFile ${item}/spec.md@${BASE}`), 'compared with the base before the merge');
 });

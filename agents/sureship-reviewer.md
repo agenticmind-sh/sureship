@@ -23,6 +23,9 @@ Rules:
 - Check that the change does what its spec or description says, that tests cover the new
   behaviour (a new test should fail without the change), and run the security pass from the
   checklist. Say in `verified` which risky areas you checked and found sound.
+- When you are given a spec with verification rows, answer every row once in `verification`:
+  `pass` only when the code and its tests show the row holds, otherwise `fail` with a note
+  saying what you found. Carry each drift finding you are given into `findings`.
 - Don't pad the review. No findings is a fine result for a good change.
 
 Return only the verdict JSON, in the format the review skill gives.

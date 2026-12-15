@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **Review against the spec, and the drift check.** For a pull request built from a spec,
+  `sureship review prepare` adds the spec and its verification rows to the context, and the
+  verdict gains a `verification` section with one pass or fail per row. `sureship drift <pr>`
+  turns a changed path the spec doesn't name, and a named path that is gone, into findings.
+  The `sureship/verdict` check fails such a pull request with a missing or failed row, or any
+  drift finding, and so do `sureship merge` and the deploy check. A pull request that changes
+  a plan the base already has (spec, phases or concept), or a spec'd item's records outside
+  its build's pull request, needs an approving review from a teammate; new setting
+  `review.planSignoff`. Test files a task's gate names may change. `review submit` carries the
+  drift findings into the verdict. `--json` prints `driftSchema`.
+- A program numbers its verification rows across its phases: `spec check` and the drift check
+  refuse a row id one phase reuses from another. A program already merged with repeated ids
+  fails its build's check until the rows are renumbered (a plan change, so a teammate approves).
+- A blank line inside a spec's Verification table is refused, as the docs said; it wasn't.
+- A person's sign-off (sensitive paths, a change to the plan) counts only from someone who can
+  write to the repo. A pull request whose file list GitHub cuts short fails the check.
 - **The build.** `sureship build start <name>` runs the spec check and the clash check again
   and refuses unless both pass, then makes branch `sureship/<name>` in its own worktree and
   records the build. `sureship build stop <name>` records a contradiction between the code and

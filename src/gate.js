@@ -26,12 +26,13 @@ export function clip(text, max = 140) {
  *   verdict: verdict object or null (already filtered to ones signed with a reviewer key),
  *   ignored: [notes about verdict comments that did not count],
  *   rejected: how many verdict comments did not count,
- *   reviews: [{ login, state, commitId, userType }],
+ *   reviews: [{ login, state, commitId, userType, writer }] (writer: the author can write to the repo),
+ *   drift: what the spec and the drift check found (src/drift.js), or null,
  * }
  * opts.strict: ignore mode and the skip label (used by merge, which never relaxes).
  */
 export function evaluate(config, facts, opts = {}) {
-  const { pr, files = [], verdict = null, ignored = [], rejected = ignored.length, reviews = [] } = facts;
+  const { pr, files = [], verdict = null, ignored = [], rejected = ignored.length, reviews = [], drift = null } = facts;
   const mode = opts.strict ? 'enforce' : config.mode;
   const problems = [];
   const notes = [...ignored];
@@ -86,6 +87,16 @@ export function evaluate(config, facts, opts = {}) {
     if (config.review.requireSecurityPass && verdict.securityPass.status === 'skipped') {
       problems.push('the security pass was skipped, and this repo requires it');
     }
+    if (drift?.spec) {
+      // a spec'd pull request: the review answers every row of the spec's verification table
+      const results = new Map((verdict.verification || []).map((r) => [r.id, r]));
+      const missing = drift.spec.rows.filter((r) => !results.has(r.id)).map((r) => r.id);
+      if (missing.length) problems.push(`the review has no result for verification ${missing.length === 1 ? 'row' : 'rows'} ${missing.join(', ')} of ${drift.spec.file}`);
+      for (const r of drift.spec.rows) {
+        const got = results.get(r.id);
+        if (got?.result === 'fail') problems.push(`verification row ${r.id} failed: ${clip(got.note || 'no note')}`);
+      }
+    }
     for (const gate of requiredGatesFor(config, files)) {
       const ev = (verdict.evidence || []).find((e) => e.gate === gate.name && head.startsWith(e.sha));
       if (!ev) problems.push(`required gate "${gate.name}" has no result on commit ${short(head)}`);
@@ -94,14 +105,31 @@ export function evaluate(config, facts, opts = {}) {
     }
   }
 
+  if (drift) {
+    problems.push(...(drift.problems || []).map((p) => `spec: ${p}`));
+    for (const f of drift.findings || []) problems.push(`drift: ${f.title}`);
+    notes.push(...(drift.notes || []));
+  }
+
+  // GitHub lists at most 3000 changed files: past that, a sensitive path or a plan change could hide
+  const listed = files.listed ?? files.length;
+  if (typeof pr.changedFiles === 'number' && pr.changedFiles > listed) {
+    problems.push(`GitHub listed only ${listed} of the ${pr.changedFiles} files this pull request changes, so Sureship can't check them all: split it up`);
+  }
+
+  const approvals = reviews.filter((r) => r.state === 'APPROVED' && r.commitId === head && r.userType !== 'Bot' && r.login !== pr.author);
+  const signedOff = approvals.some((r) => r.writer === true);
+  const outsiders = approvals.filter((r) => r.writer !== true).map((r) => r.login);
+  const hint = outsiders.length ? ` (an approval from ${outsiders.slice(0, 3).join(', ')} doesn't count: only someone who can write to the repo signs off${approvals.some((r) => r.writerError) ? ', and their access couldn\'t be checked' : ''})` : '';
   const risky = filterFiles(files, config.risk.humanSignoff);
-  if (risky.length) {
-    const signedOff = reviews.some(
-      (r) => r.state === 'APPROVED' && r.commitId === head && r.userType !== 'Bot' && r.login !== pr.author,
-    );
-    if (!signedOff) {
-      const list = risky.slice(0, 3).join(', ') + (risky.length > 3 ? ` and ${risky.length - 3} more` : '');
-      problems.push(`changes to sensitive paths (${list}) need an approving review from a person on commit ${short(head)}`);
+  if (risky.length && !signedOff) {
+    const list = risky.slice(0, 3).join(', ') + (risky.length > 3 ? ` and ${risky.length - 3} more` : '');
+    problems.push(`changes to sensitive paths (${list}) need an approving review from a person on commit ${short(head)}${hint}`);
+  }
+  // a change of course goes through a teammate, like a sensitive path (unless the repo turned it off)
+  if (config.review.planSignoff !== false) {
+    for (const reason of drift?.signoff || []) {
+      if (!signedOff) problems.push(`${reason}: it needs an approving review from a person on commit ${short(head)}${hint}`);
     }
   }
 

@@ -29,7 +29,8 @@ The workflow that `init` adds runs on pull request events, comments and reviews.
    `reviewers.keys`, and ignores every other verdict comment with a note saying why;
 3. checks that the verdict is for the current head commit, says `ship`, ran the security pass,
    and that every required gate for the changed paths passed on that commit;
-4. checks that a person approved the latest commit when sensitive paths changed;
+4. checks that a person who can write to the repo (not the author, not a bot) approved the latest
+   commit when sensitive paths changed, or a plan the base branch already has (see below);
 5. publishes `success` or `failure` with a short reason, and a summary on the run page.
 
 A new push changes the head commit, so the old verdict stops counting and the status turns red
@@ -337,6 +338,73 @@ Only `review-only` runs end to end in this version. The engine already enforces 
 chain; the idea, spec and build stages run now, and review against the spec arrives with the
 drift check.
 
+### Review against the spec, and the drift check
+
+A pull request is **spec'd** when it is a work item's build pull request and the item is on
+a path with a spec stage at the base branch or at the head. It is the build pull request when
+it comes from this repository (never a fork) and either the item's `work.json` at the head
+links it, or its branch is `sureship/<name>` and the head has the item's build record. A pull
+request that isn't spec'd is checked as before. For a spec'd pull request:
+
+- `sureship review prepare` adds `spec` (the file, its tasks' paths, the test files its gates
+  name and its verification rows) and `drift` to the context, so the reviewer reads the
+  instructions.
+- The verdict has a `verification` section with one result per row of the spec's
+  Verification table: `{"id": "V1", "result": "pass" | "fail", "note": "what was found"}`.
+  A failed row needs a note, a row may be answered once, and a verdict with a failed row
+  can't be `ship`. The comment shows them as a table.
+- `sureship drift <pr>` compares the pull request with the spec. A changed file that no
+  task's `Path:` line names (the file itself, or a folder it is in), and that no task's
+  `Gate:` line names as a file (the tests a gate runs), is a finding. So is a named path (a
+  file, a folder or a submodule) that the pull request's head doesn't have and the pull
+  request doesn't change. The work item's own records (its `.md` and `.json` files) are never
+  drift; any other file in its folder is. A named file that the pull request deletes is the
+  change itself, not drift. Until a program builds one phase per pull request (M14), every
+  phase's paths and rows count.
+- `review submit` refuses a verdict that misses a row or answers one the spec doesn't have,
+  and a `ship` verdict when the spec can't be read or checked. It adds the drift findings that
+  the verdict doesn't already carry, and keeps each at least major, so a verdict with drift
+  can't be `ship`.
+- The `sureship/verdict` check, `sureship merge` and the deploy check fail a spec'd pull
+  request with a missing or failed row, any drift finding, or a spec they can't read, whatever
+  the verdict says. Moving the item to another path, or deleting its `work.json`, in its own
+  pull request is refused, and so is a pull request that carries two spec'd items.
+
+**A change of course goes through a teammate.** The pull request's head is compared with where
+its branch left the base branch. A change to a plan file the base already has (`spec.md`,
+`program.md`, a phase, `concept.md` or `confirmation.json`) needs an approving review on the
+head commit from someone who can write to the repo (admin, maintain or write; a custom role
+counts by the permission it is built on), not the author and not a bot, as for a sensitive
+path. The rows and paths are then the head's: dropping or rewording a row is such a change.
+So is a change to a file the base already has in a spec'd item's folder, from a pull request
+that isn't its build's, and, once the item has a spec or a program on the base, so is any new
+file there (a `spec.md` beside a program, or a phase the base was missing). A plan file for an
+item with no plan yet is the plan's first version and asks nobody, so a pull request can land a
+new concept or spec with a review alone. A program numbers its verification rows across its
+phases (V1, V2 in the first, V3 in the next), so each row has one answer. A test file a task's
+`Gate:` line names (in a test folder, or named like `a.test.js` or `test_a.py`) may change; a
+script or manifest it names may not. So a drift
+finding is fixed by taking the change out, or by adding the path to its task, passing
+`sureship spec check` again and having a teammate approve the new plan. When the plan changed
+on the base branch after the branch left it, the check refuses until the base branch is
+brought into the branch, so the review reads the current plan. A repo worked by one person
+turns the teammate rule off with `review.planSignoff: false`.
+
+Being spec'd follows the build: a pull request that isn't the build's own (another branch, a
+fork, no link) is reviewed as a plain pull request, though a change it makes to a spec'd
+item's existing records still needs a teammate. Any pull request fails when GitHub lists fewer
+changed files than it has (GitHub lists at most 3000), since a sensitive path or a plan change
+could hide past the list. When GitHub lists only part of the head's files, the check says so
+in a note and doesn't look for named paths that are gone.
+
+Known limits: the check doesn't read `contradictions.json`; `build open` refuses an open
+report, and the reviewer sees the file in the diff. The deploy check judges a merge by the
+rules and the write permissions of today, so a build pull request merged before 0.3 has no
+verification rows and doesn't pass it. An approval counts when its author isn't the pull
+request's author, so a teammate who pushed the plan change to someone else's branch can approve
+it. `review.planSignoff` lives in `.sureship/config.json`; add that file to `risk.humanSignoff`
+so turning the rule off needs a person too.
+
 ## Lessons
 
 Lessons are the project's memory of its own mistakes, so an agent doesn't repeat last month's
@@ -402,7 +470,9 @@ The pull request then goes through the same rules as `sureship merge`, strictly,
 the settings the branch had just before the merge, so a pull request can't add its own
 reviewer key, and under the settings it has now, so a key taken out stops counting. That means
 a clean review signed with a reviewer key for its final head commit, every required gate
-passed on that commit, and a person's sign-off on sensitive paths. Warn mode doesn't relax it,
+passed on that commit, a person's sign-off on sensitive paths, and for a pull request built
+from a spec, a result for every row, no drift and a person's sign-off on a change to the plan,
+judged against the branch as it was just before the merge. Warn mode doesn't relax it,
 and with Sureship off, now or then, nothing passes. The skip label fails it if the label was on
 when the pull request merged, read from the label history, so taking it off afterwards doesn't
 help and putting it on afterwards changes nothing. Only a signed review whose comment was

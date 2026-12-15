@@ -59,7 +59,8 @@ Run the CLI as the init skill describes (`node "$CLAUDE_PLUGIN_ROOT/src/cli.js"`
    ```
 
 6. **Verification:** one table row per check the reviewer ticks, `| V1 | what | how |`,
-   and nothing else in the section. **Claims:** each migration number, port, feature flag
+   and nothing else in the section. In a program, number the rows across all its phases
+   (V1, V2 in the first phase, V3 in the next), so each check has one answer. **Claims:** each migration number, port, feature flag
    and file this work takes, so other work can't take it too, or "None.".
 7. **Check.** `sureship spec check <name>`. It refuses a missing or empty section, a check
    with no finding, anything still undecided, a task with no path or gate, a path that

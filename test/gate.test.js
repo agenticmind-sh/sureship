@@ -75,12 +75,14 @@ test('sensitive paths need an approving review from a person on the head commit'
   const files = ['db/migrations/0042_add_index.sql'];
   let r = evaluate(config(), facts({ files }));
   assert.match(r.problems[0], /sensitive paths \(db\/migrations\/0042_add_index.sql\) need an approving review/);
-  const approve = (o) => ({ login: 'lead', state: 'APPROVED', commitId: SHA, userType: 'User', ...o });
+  const approve = (o) => ({ login: 'lead', state: 'APPROVED', commitId: SHA, userType: 'User', writer: true, ...o });
   assert.equal(evaluate(config(), facts({ files, reviews: [approve()] })).state, 'success');
   assert.equal(evaluate(config(), facts({ files, reviews: [approve({ commitId: SHA2 })] })).state, 'failure', 'approval on an old commit');
   assert.equal(evaluate(config(), facts({ files, reviews: [approve({ userType: 'Bot' })] })).state, 'failure', 'bots do not sign off');
   assert.equal(evaluate(config(), facts({ files, reviews: [approve({ login: 'dev' })] })).state, 'failure', 'authors do not sign off their own change');
   assert.equal(evaluate(config(), facts({ files, reviews: [approve({ state: 'COMMENTED' })] })).state, 'failure');
+  assert.equal(evaluate(config(), facts({ files, reviews: [approve({ writer: false })] })).state, 'failure', 'only someone who can write to the repo signs off');
+  assert.equal(evaluate(config(), facts({ files, reviews: [approve({ writer: undefined })] })).state, 'failure', 'an approval not checked for write access does not count');
 });
 
 test('warn mode reports problems but does not block', () => {
