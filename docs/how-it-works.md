@@ -113,8 +113,9 @@ any later edit to the file shows. In this version the receipt is not signed; the
 spec checks in 0.3 sign it like a verdict.
 
 The review reads the work item and its stage files **at the pull request's head commit**, not
-from whatever is checked out, so it judges what would be merged. That commit has to be in your
-clone: `git fetch origin pull/<n>/head` if it isn't.
+from whatever is checked out, so it judges what would be merged. If your clone doesn't have
+that commit, review fetches it. If it can't, the review-only path goes on with the checked-out
+files and any other path refuses with the command to run.
 
 Each work item has a folder, `.sureship/work/<name>/`, committed with the code so the team
 shares it. Its `work.json` records the title, path, owner, pull request and passed stages. Progress is cached
@@ -124,6 +125,35 @@ files. A pull request reviewed without a work folder is tracked as `pr-<n>`.
 
 Only `review-only` runs end to end in this version. The engine already enforces the full
 chain, and the idea, spec and build commands arrive in 0.3.
+
+## Lessons
+
+Lessons are the project's memory of its own mistakes, so an agent doesn't repeat last month's
+error. They live in `.sureship/lessons/`, committed with the code:
+
+- one file per area, such as `ui.md` or `db.md`. Each lesson has a date, the paths it applies
+  to, what happened and one rule line, and usually a topic and the pull request it came from.
+- `index.md`, one line per area, rebuilt by `sureship lessons index`.
+- `drafts.md`, the draft rules waiting for a person.
+
+A lesson loads only when a change touches one of its paths: `sureship lessons match <paths>`
+lists the ones that apply, and `review prepare` puts them in the reviewer's context. So the
+files can grow for years without every review reading all of them. A lesson that can't be read
+is reported with its file and line, never skipped silently.
+
+`sureship retro <pr>` turns the signed review findings on a pull request into lessons: one per
+topic (the finding's first tag, or its title), nits skipped, and only from verdicts signed with
+a listed reviewer key. When the same topic has lessons from two or more pull requests, it
+writes a draft rule. A person accepts it with `sureship retro accept <topic>`, which adds it to
+the review rules file, or keeps it out with `sureship retro reject <topic>`. Nothing reaches
+the rules until a person decides.
+
+Review reads the lessons from the base branch (`origin/<base>`, fetched first), so a pull
+request can't hide a lesson from its own review or add one for it. If the base branch can't be
+had, it reads the checked-out files and says so in the context. Retro counts a verdict only on
+the pull request it was signed for, so a copy pasted onto another pull request can't fake a
+repeat. Accepting a draft rule copies the rule as it stands in the newest lesson on that topic,
+after a person has tightened it.
 
 ## Known limits in 0.1
 

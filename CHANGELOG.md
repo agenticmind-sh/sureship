@@ -14,10 +14,21 @@
 - **`sureship status`** (and `/sureship:status`) lists every work item, its stage and what it
   waits on. It updates the cache from GitHub first, or says when it couldn't.
 - `review prepare` and `review submit` use the work item that holds the pull request, read at
-  the pull request's head commit, and refuse when its earlier stages aren't done. The head
-  commit now has to be in the local clone (`git fetch origin pull/<n>/head`).
+  the pull request's head commit, and refuse when its earlier stages aren't done. Review
+  fetches the head commit if the clone doesn't have it.
 - A file stage that passes leaves a committed receipt in `work.json`, so the pass survives a
   fresh clone or a deleted cache.
+- **Lessons by area.** `.sureship/lessons/<area>.md` holds dated lessons, each with the paths
+  it applies to, what happened and one rule line, and `index.md` lists the areas.
+  `sureship lessons match <paths>` lists the lessons for those files, `lessons index` rebuilds
+  the index and `lessons check` checks every file. `review prepare` gives the reviewer only
+  the lessons for the files the change touches.
+- **`sureship retro <pr>`** (and `/sureship:retro`) turns the signed review findings on a pull
+  request into lessons. A mistake found on two pull requests becomes a draft rule in
+  `drafts.md`, which a person accepts into the review rules with `sureship retro accept
+  <topic>` or keeps out with `sureship retro reject <topic>`.
+- Review findings can carry a topic in `tags`. The review skill asks for one, reusing a
+  lesson's topic for the same mistake.
 
 ## 0.1.0 (unreleased)
 

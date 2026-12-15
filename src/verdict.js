@@ -232,3 +232,28 @@ export function findVerdict(comments, { repo, keys }) {
   }
   return { verdict: best?.verdict || null, comment: best?.comment || null, ignored, rejected: ignored.length };
 }
+
+/**
+ * Every verdict on the pull request that is well formed and signed with a reviewer key,
+ * oldest first: one per review round. Returns { verdicts: [{ verdict, comment }], ignored }.
+ */
+export function findVerdicts(comments, { repo, keys }) {
+  const ignored = [];
+  const out = [];
+  for (const c of comments.filter((x) => isVerdictComment(x.body))) {
+    const login = c.user?.login || 'unknown';
+    const parsed = parseComment(c.body);
+    if (parsed.error) {
+      ignored.push(`verdict comment by ${login} ignored: ${parsed.error}`);
+      continue;
+    }
+    const check = verifyVerdict(parsed.verdict, repo, keys);
+    if (!check.ok) {
+      ignored.push(`verdict comment by ${login} ignored: ${check.reason}`);
+      continue;
+    }
+    out.push({ verdict: parsed.verdict, comment: c, t: Date.parse(parsed.verdict.createdAt || '') || Date.parse(c.created_at) || 0 });
+  }
+  out.sort((a, b) => a.t - b.t);
+  return { verdicts: out.map(({ verdict, comment }) => ({ verdict, comment })), ignored };
+}

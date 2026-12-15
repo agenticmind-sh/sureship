@@ -82,6 +82,17 @@ pull request, start it with `npx sureship work new date-format --title "Show dat
 time"`, commit `.sureship/work/date-format/`, and link it once the pull request exists with
 `npx sureship work link date-format 42`.
 
+## 7. Learn from the review
+
+```
+/sureship:retro 42
+```
+
+`retro` turns what the review found into lessons in `.sureship/lessons/`, one file per area.
+Later reviews of the same files read them, so the same mistake gets caught. When a mistake
+shows up on a second pull request, it becomes a draft rule, and you decide whether it joins the
+review rules: `npx sureship retro accept <topic>` or `npx sureship retro reject <topic>`.
+
 ## Skipping one pull request
 
 Sometimes a person needs to merge without a review, such as a hotfix during an outage. Add the
