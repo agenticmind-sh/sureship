@@ -1,6 +1,7 @@
 export * from './config.js';
 export * from './state.js';
 export * from './work.js';
+export * from './tree.js';
 export * from './evidence.js';
 export * from './verdict.js';
 export * from './gate.js';

@@ -14,9 +14,9 @@
 // committed files are the record, and `reconcile` rebuilds the cache from them.
 
 import { mkdirSync, readFileSync, writeFileSync, existsSync, renameSync } from 'node:fs';
-import { createHash } from 'node:crypto';
-import { join, dirname, isAbsolute, normalize, sep } from 'node:path';
+import { join, dirname } from 'node:path';
 import { assertValid } from './schema.js';
+import { projectTree, insideProject, digestOf as digestBuf } from './tree.js';
 
 /** The whole chain, in order. Every path is this chain with some stages switched off. */
 export const STAGES = Object.freeze(['idea', 'spec', 'build', 'review', 'merge', 'qa']);
@@ -70,7 +70,7 @@ export const stateSchema = {
     path: { type: 'string', enum: Object.keys(PATHS) },
     sha: { type: ['string', 'null'] },
     pr: { type: ['integer', 'null'] },
-    steps: { type: 'object', additionalProperties: stepSchema },
+    steps: { type: 'object', additionalProperties: false, properties: Object.fromEntries(STAGES.map((st) => [st, stepSchema])) },
     history: { type: 'array', items: { type: 'object', required: ['step', 'status'] } },
   },
 };
@@ -92,24 +92,31 @@ export function itemPr(item) {
 
 // ---- file digests --------------------------------------------------------------
 
-/** sha256 digest of a file under `root`, or null when it doesn't exist. */
-export function fileDigest(root, rel) {
-  const file = resolveInside(root, rel);
-  if (!existsSync(file)) return null;
-  return 'sha256:' + createHash('sha256').update(readFileSync(file)).digest('hex');
+/** sha256 digest of a project file in the working tree (or at `ref`), or null when it doesn't exist. */
+export function fileDigest(root, rel, ref = null) {
+  const buf = projectTree(root, ref).read(rel);
+  return buf ? digestBuf(buf) : null;
 }
 
-function resolveInside(root, rel) {
-  if (isAbsolute(rel) || normalize(rel).split(sep).includes('..')) {
-    throw new Error(`stage file "${rel}" must be a path inside the project`);
-  }
-  return join(root, rel);
+/** A stage file must be a plain path under `.sureship/`, never outside the project. */
+export function assertStageFile(rel) {
+  const p = insideProject(rel);
+  if (!p.startsWith('.sureship/')) throw new Error(`stage file "${rel}" must be inside .sureship/`);
+  return p;
 }
 
+/**
+ * ctx says where stage files are read: { tree } (a projectTree, for one commit), { root }
+ * (the working tree) or { digestOf(rel) } (tests).
+ */
 function digester(ctx = {}) {
   if (ctx.digestOf) return ctx.digestOf;
-  if (ctx.root) return (rel) => fileDigest(ctx.root, rel);
-  return null;
+  const tree = ctx.tree || (ctx.root ? projectTree(ctx.root) : null);
+  if (!tree) return null;
+  return (rel) => {
+    const buf = tree.read(assertStageFile(rel));
+    return buf ? digestBuf(buf) : null;
+  };
 }
 
 // ---- the machine ---------------------------------------------------------------
@@ -190,6 +197,7 @@ function bindingFor(item, step, extra, ctx) {
   const info = STAGE_INFO[step];
   if (info.binds === 'file') {
     if (!extra.file) throw new Error(`${step} is done only once ${info.file} passes its check: record the file`);
+    assertStageFile(extra.file);
     const digest = extra.digest || digester(ctx)?.(extra.file);
     if (!digest) throw new Error(`${step} is done only once its file exists: ${extra.file} is missing`);
     return { ...extra, digest };
@@ -237,12 +245,15 @@ export function reconcile(item, facts, ctx) {
   if (facts.pr && !item.pr) item.pr = facts.pr;
   moveToCommit(item, facts.headSha);
   syncBuild(item, ctx, 'github');
+  const cur = item.steps.review;
   if (facts.verdict && facts.verdict.headSha === item.sha) {
     const ok = facts.verdict.decision === 'ship';
-    const cur = item.steps.review;
     if (!cur || cur.sha !== item.sha || cur.status !== (ok ? 'done' : 'failed')) {
       record(item, 'review', ok ? 'done' : 'failed', { source: 'github' });
     }
+  } else if (cur && cur.sha === item.sha && cur.status !== 'pending' && !facts.merged) {
+    // the cache says reviewed, but GitHub has no signed verdict for this commit (deleted, or its key removed)
+    record(item, 'review', 'pending', { source: 'github' });
   }
   if (facts.merged && !(item.steps.merge?.status === 'done' && item.steps.merge.sha === item.sha)) {
     record(item, 'merge', 'done', { source: 'github' });
@@ -273,6 +284,16 @@ export function loadItem(root, id) {
     assertValid(item, stateSchema, file);
   } catch (e) {
     throw new Error(`${e.message}\nIt is only a cache: delete it and run \`sureship status\` to rebuild it.`);
+  }
+  if (item.id !== String(id)) throw new Error(`${file} is for "${item.id}", not "${id}". It is only a cache: delete it and run \`sureship status\` to rebuild it.`);
+  for (const [step, st] of Object.entries(item.steps)) {
+    if (st.file) {
+      try {
+        assertStageFile(st.file);
+      } catch (e) {
+        throw new Error(`${file}: steps.${step}.file ${e.message}. It is only a cache: delete it and run \`sureship status\` to rebuild it.`);
+      }
+    }
   }
   if (item.sha === undefined) item.sha = null;
   if (item.pr === undefined) item.pr = prFromId(item.id);

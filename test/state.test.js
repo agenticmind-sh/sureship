@@ -44,10 +44,10 @@ test('steps not on the path are refused', () => {
 
 // Files for the file stages, with digests that tests can change to mimic an edit.
 function files(over = {}) {
-  const map = { 'w/concept.md': 'sha256:' + '1'.repeat(64), 'w/spec.md': 'sha256:' + '2'.repeat(64), 'r/qa.md': 'sha256:' + '3'.repeat(64), ...over };
+  const map = { '.sureship/work/w/concept.md': 'sha256:' + '1'.repeat(64), '.sureship/work/w/spec.md': 'sha256:' + '2'.repeat(64), '.sureship/releases/r/qa.md': 'sha256:' + '3'.repeat(64), ...over };
   return { map, ctx: { digestOf: (rel) => map[rel] ?? null } };
 }
-const FILE_OF = { idea: 'w/concept.md', spec: 'w/spec.md', qa: 'r/qa.md' };
+const FILE_OF = { idea: '.sureship/work/w/concept.md', spec: '.sureship/work/w/spec.md', qa: '.sureship/releases/r/qa.md' };
 
 /** Complete `step` on `item` the way its stage proves it. */
 function complete(item, step, ctx) {
@@ -92,9 +92,9 @@ test('on the full path, build waits for idea and spec, and stages outside the pa
   const { ctx } = files();
   const item = newItem('w', 'full', SHA, { pr: 12 });
   assert.throws(() => assertCanStart(item, 'build', ctx), /idea is not done/);
-  markDone(item, 'idea', { file: 'w/concept.md' }, ctx);
+  markDone(item, 'idea', { file: '.sureship/work/w/concept.md' }, ctx);
   assert.throws(() => assertCanStart(item, 'build', ctx), /spec is not done/);
-  markDone(item, 'spec', { file: 'w/spec.md' }, ctx);
+  markDone(item, 'spec', { file: '.sureship/work/w/spec.md' }, ctx);
   assert.doesNotThrow(() => assertCanStart(item, 'build', ctx));
   assert.throws(() => assertCanStart(newItem('x', 'review-qa', SHA), 'idea'), /not on the review-qa path/);
 });
@@ -103,23 +103,23 @@ test('a file stage is done only with its file, and undone when the file changes'
   const { map, ctx } = files();
   const item = newItem('w', 'full', SHA);
   assert.throws(() => markDone(item, 'idea', {}, ctx), /concept\.md passes its check/);
-  assert.throws(() => markDone(item, 'idea', { file: 'w/missing.md' }, ctx), /missing/);
-  markDone(item, 'idea', { file: 'w/concept.md' }, ctx);
-  assert.equal(item.steps.idea.digest, map['w/concept.md']);
+  assert.throws(() => markDone(item, 'idea', { file: '.sureship/work/w/missing.md' }, ctx), /missing/);
+  markDone(item, 'idea', { file: '.sureship/work/w/concept.md' }, ctx);
+  assert.equal(item.steps.idea.digest, map['.sureship/work/w/concept.md']);
   assert.equal(nextStep(item, ctx), 'spec');
 
-  map['w/concept.md'] = 'sha256:' + '9'.repeat(64); // someone edits the concept after it passed
+  map['.sureship/work/w/concept.md'] = 'sha256:' + '9'.repeat(64); // someone edits the concept after it passed
   assert.equal(nextStep(item, ctx), 'idea');
-  assert.throws(() => assertCanStart(item, 'spec', ctx), /cannot start spec: idea is not done: w\/concept\.md changed after its check passed/);
+  assert.throws(() => assertCanStart(item, 'spec', ctx), /cannot start spec: idea is not done: \.sureship\/work\/w\/concept\.md changed after its check passed/);
 
-  delete map['w/concept.md'];
+  delete map['.sureship/work/w/concept.md'];
   assert.throws(() => assertCanStart(item, 'spec', ctx), /concept\.md is missing/);
 });
 
 test('a file stage can not be trusted without a way to read the file', () => {
   const { ctx } = files();
   const item = newItem('w', 'full', SHA);
-  markDone(item, 'idea', { file: 'w/concept.md' }, ctx);
+  markDone(item, 'idea', { file: '.sureship/work/w/concept.md' }, ctx);
   assert.throws(() => assertCanStart(item, 'spec'), /needs the project folder/);
 });
 
@@ -135,10 +135,10 @@ test('a new commit undoes review and merge, but not idea, spec or build', () => 
 test('build needs a pull request, and the pull request is the build once spec holds', () => {
   const { ctx } = files();
   const item = newItem('w', 'full', null);
-  markDone(item, 'idea', { file: 'w/concept.md' }, ctx);
+  markDone(item, 'idea', { file: '.sureship/work/w/concept.md' }, ctx);
   syncBuild(item, ctx);
   assert.equal(item.steps.build, undefined, 'no build before spec');
-  markDone(item, 'spec', { file: 'w/spec.md' }, ctx);
+  markDone(item, 'spec', { file: '.sureship/work/w/spec.md' }, ctx);
   assert.throws(() => markDone(item, 'build', {}, ctx), /only once the work has a pull request/);
   syncBuild(item, ctx);
   assert.equal(item.steps.build, undefined, 'no pull request yet');

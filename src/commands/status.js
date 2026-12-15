@@ -6,23 +6,42 @@
 import { gatherFacts } from '../github.js';
 import { reconcile, saveItem, itemPr, short } from '../state.js';
 import { listItems, describeItem } from '../work.js';
+import { projectTree, hasCommit } from '../tree.js';
 
 export async function statusRows({ root, config, gh = null }) {
   const rows = [];
-  for (const { work, item } of listItems(root)) {
+  for (const { work, item, broken } of listItems(root)) {
+    if (broken) {
+      rows.push({ id: broken.slug, title: null, path: null, owner: null, pr: null, sha: null, stage: 'unknown', waitsOn: 'its work.json to be fixed', note: broken.error });
+      continue;
+    }
     const pr = itemPr(item);
-    let note = null;
+    const notes = [];
+    let ctx = { root };
     if (gh && pr) {
       try {
         const facts = await gatherFacts(gh, config, pr);
-        reconcile(item, { pr, headSha: facts.pr.headSha, merged: facts.pr.merged, verdict: facts.verdict }, { root });
-        if (facts.pr.state === 'closed' && !facts.pr.merged) note = 'the pull request is closed without a merge';
+        reconcile(item, { pr, headSha: facts.pr.headSha, merged: facts.pr.merged, verdict: facts.verdict }, ctx);
+        if (facts.pr.state === 'closed' && !facts.pr.merged) notes.push('the pull request is closed without a merge');
+        // stage files are judged as they are at the pull request's head, when this clone has it
+        if (hasCommit(root, facts.pr.headSha)) ctx = { tree: projectTree(root, facts.pr.headSha) };
+        else if (work && item.path !== 'review-only') notes.push(`head commit ${short(facts.pr.headSha)} isn't in this clone, so files were read from the working tree`);
       } catch (e) {
-        note = `GitHub could not be read for #${pr}: ${e.message}`;
+        notes.push(`GitHub could not be read for #${pr}: ${e.message}`);
       }
     }
     saveItem(root, item);
-    const { stage, waitsOn } = describeItem(item, work, { root });
+    let stage = 'unknown';
+    let waitsOn = '';
+    try {
+      const d = describeItem(item, work, ctx);
+      stage = d.stage;
+      waitsOn = d.waitsOn;
+      if (d.note) notes.push(d.note);
+    } catch (e) {
+      waitsOn = 'a stage file Sureship can read';
+      notes.push(e.message);
+    }
     rows.push({
       id: item.id,
       title: work?.title || null,
@@ -32,7 +51,7 @@ export async function statusRows({ root, config, gh = null }) {
       sha: item.sha,
       stage,
       waitsOn,
-      note,
+      note: notes.length ? notes.join('; ') : null,
     });
   }
   return rows;
@@ -46,7 +65,7 @@ export function renderStatus(rows, { checkedGitHub, reason } = {}) {
   const lines = [`sureship status: ${rows.length} work item${rows.length === 1 ? '' : 's'} (${source})`, ''];
   for (const r of rows) {
     const head = [r.id, r.title && r.title !== r.id ? `"${r.title}"` : null].filter(Boolean).join(' ');
-    const facts = [r.path, r.pr ? `#${r.pr}` : 'no pull request', r.sha ? short(r.sha) : null, r.owner ? `owner ${r.owner}` : null].filter(Boolean).join(', ');
+    const facts = [r.path || 'path unknown', r.pr ? `#${r.pr}` : 'no pull request', r.sha ? short(r.sha) : null, r.owner ? `owner ${r.owner}` : null].filter(Boolean).join(', ');
     lines.push(`${head}  (${facts})`);
     lines.push(`  stage: ${r.stage}`);
     lines.push(`  waits on: ${r.waitsOn}`);

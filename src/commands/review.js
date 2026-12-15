@@ -34,6 +34,11 @@ export function reviewerKey(config, env = process.env) {
 
 export async function prepareReview({ root, config, gh, number, log = console.log }) {
   const pr = await gh.getPR(number);
+  // on the full path, review waits for idea, spec and build, read at the pull request's head
+  const { item, work, ctx } = itemForPr(root, number, config.path, pr.headSha);
+  moveToCommit(item, pr.headSha);
+  syncBuild(item, ctx);
+  assertCanStart(item, 'review', ctx);
   const files = await gh.listFiles(number);
   const rulesFile = join(root, config.rules);
   const context = {
@@ -57,10 +62,6 @@ export async function prepareReview({ root, config, gh, number, log = console.lo
   mkdirSync(dir, { recursive: true });
   const file = join(dir, `pr-${number}.context.json`);
   writeFileSync(file, JSON.stringify(context, null, 2) + '\n');
-  const { item, work } = itemForPr(root, number, config.path, pr.headSha);
-  moveToCommit(item, pr.headSha);
-  syncBuild(item, { root });
-  assertCanStart(item, 'review', { root }); // on the full path, review waits for idea, spec and build
   saveItem(root, item);
   log(`sureship review: context for #${number}${work ? ` (work item ${work.slug})` : ''} at ${short(pr.headSha)} written to ${file}`);
   return { context, file };
@@ -88,18 +89,18 @@ export async function submitReview({ root, config, gh, number, verdictFile, sign
   }
   assertVerdict(verdict);
 
-  const { item } = itemForPr(root, number, config.path, pr.headSha);
+  const { item, ctx } = itemForPr(root, number, config.path, pr.headSha);
   moveToCommit(item, pr.headSha);
-  syncBuild(item, { root });
-  assertCanStart(item, 'review', { root });
+  syncBuild(item, ctx);
+  assertCanStart(item, 'review', ctx);
   const round = verdict.round || 1 + item.history.filter((h) => h.step === 'review').length;
   verdict.round = round;
   verdict = signVerdict(verdict, gh.repo, key);
 
   const body = renderComment(verdict, { skip: pr.labels.includes(config.skip.label) ? skipReason(pr.body) : null });
   const comment = await gh.createComment(number, body);
-  if (verdict.decision === 'ship') markDone(item, 'review', { comment: comment?.html_url }, { root });
-  else markFailed(item, 'review', { comment: comment?.html_url }, { root });
+  if (verdict.decision === 'ship') markDone(item, 'review', { comment: comment?.html_url }, ctx);
+  else markFailed(item, 'review', { comment: comment?.html_url }, ctx);
   saveItem(root, item);
   log(`sureship review: posted the ${verdict.decision === 'ship' ? 'clean' : 'changes-needed'} review for ${short(pr.headSha)}, signed with key ${key.keyId}: ${comment?.html_url || ''}`);
   return { verdict, comment };

@@ -107,8 +107,17 @@ A stage refuses to start until every earlier stage on the path is done and still
 - **review** and **merge** hold only for the commit they were done on. A push undoes them.
 - **qa** holds while the release checklist that covers the work is unchanged.
 
+When a file stage passes its check, Sureship writes a receipt (the file and its digest) into
+the item's `work.json`, which is committed. So a teammate's clone knows the stage passed, and
+any later edit to the file shows. In this version the receipt is not signed; the concept and
+spec checks in 0.3 sign it like a verdict.
+
+The review reads the work item and its stage files **at the pull request's head commit**, not
+from whatever is checked out, so it judges what would be merged. That commit has to be in your
+clone: `git fetch origin pull/<n>/head` if it isn't.
+
 Each work item has a folder, `.sureship/work/<name>/`, committed with the code so the team
-shares it. Its `work.json` records the title, path, owner and pull request. Progress is cached
+shares it. Its `work.json` records the title, path, owner, pull request and passed stages. Progress is cached
 in `.sureship/state/<name>.json`, which stays out of git so two people's progress never
 conflicts. The cache is never the record: `status` rebuilds it from GitHub and the committed
 files. A pull request reviewed without a work folder is tracked as `pr-<n>`.

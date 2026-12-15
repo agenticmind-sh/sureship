@@ -1,17 +1,18 @@
 // Work items, their folders, `sureship status` and how review uses them.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, existsSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, existsSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { createWork, linkWork, loadWork, listWork, listItems, workForPr, itemForWork, describeItem, assertSlug, workFile } from '../src/work.js';
+import { createWork, linkWork, loadWork, listWork, listItems, workForPr, itemForWork, itemForPr, describeItem, assertSlug, workFile, recordPass } from '../src/work.js';
+import { insideProject } from '../src/tree.js';
 import { newItem, saveItem, loadItem, markDone, markFailed, moveToCommit } from '../src/state.js';
 import { statusRows, renderStatus } from '../src/commands/status.js';
 import { runWorkNew } from '../src/commands/work.js';
-import { prepareReview } from '../src/commands/review.js';
-import { config as testConfig, FakeGitHub, pr, SHA, SHA2, KEYS_SETTING } from './helpers.js';
+import { prepareReview, submitReview } from '../src/commands/review.js';
+import { config as testConfig, FakeGitHub, pr, SHA, SHA2, KEY, KEYS_SETTING } from './helpers.js';
 
 const BIN = fileURLToPath(new URL('../src/cli.js', import.meta.url));
 const NOW = new Date('2026-12-15T12:00:00Z');
@@ -151,30 +152,133 @@ test('status brings the cache up to date from GitHub before it reports', async (
   assert.equal(row.stage, 'done', 'the cache still answers');
 });
 
+function commit(root, msg = 'c') {
+  execFileSync('git', ['add', '-A'], { cwd: root });
+  execFileSync('git', ['commit', '-qm', msg, '--allow-empty'], { cwd: root });
+  return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
+}
+
 test('on the full path, status waits on the concept, then on the spec, and notices an edited file', () => {
   const root = project();
   createWork(root, { slug: 'big', path: 'full' }); // the engine knows the path; the CLI waits for 0.3
   const work = loadWork(root, 'big');
-  const item = itemForWork(root, work);
-  assert.deepEqual(describeItem(item, work, { root }), { stage: 'idea', waitsOn: '.sureship/work/big/concept.md to pass `sureship concept ready` (arrives in 0.3)' });
+  const d = describeItem(itemForWork(root, work), work, { root });
+  assert.equal(d.stage, 'idea');
+  assert.equal(d.waitsOn, '.sureship/work/big/concept.md to pass `sureship concept ready` (arrives in 0.3)');
+  assert.match(d.note, /full path needs idea, spec, qa, which this version can't run yet/);
+  assert.throws(() => recordPass(root, 'big', 'idea'), /concept\.md is missing/);
   writeFileSync(join(root, '.sureship/work/big/concept.md'), '# Concept\n');
-  markDone(item, 'idea', { file: workFile('big', 'concept.md') }, { root });
-  assert.equal(describeItem(item, work, { root }).stage, 'spec');
+  assert.throws(() => recordPass(root, 'big', 'spec'), /cannot start spec: idea is not done/, 'spec refuses before idea');
+  recordPass(root, 'big', 'idea', { now: NOW });
+  assert.equal(describeItem(itemForWork(root, loadWork(root, 'big')), work, { root }).stage, 'spec');
   writeFileSync(join(root, '.sureship/work/big/concept.md'), '# Concept, edited\n');
-  assert.deepEqual(describeItem(item, work, { root }), { stage: 'idea', waitsOn: '.sureship/work/big/concept.md changed after its check passed: check it again' });
+  assert.equal(describeItem(itemForWork(root, loadWork(root, 'big')), work, { root }).waitsOn, '.sureship/work/big/concept.md changed after its check passed: check it again');
+  assert.throws(() => recordPass(root, 'big', 'build'), /not a stage that passes on a file/);
 });
 
-test('review uses the work item for its pull request, and refuses on the full path before the earlier stages', async () => {
+test('a passed stage is committed in work.json, so a fresh clone or a deleted cache keeps it', () => {
   const root = project();
+  createWork(root, { slug: 'big', path: 'full' });
+  writeFileSync(join(root, '.sureship/work/big/concept.md'), '# Concept\n');
+  recordPass(root, 'big', 'idea', { by: 'Ana', now: NOW });
+  const receipt = loadWork(root, 'big').passed.idea;
+  assert.equal(receipt.file, '.sureship/work/big/concept.md');
+  assert.match(receipt.digest, /^sha256:[0-9a-f]{64}$/);
+  assert.equal(receipt.by, 'Ana');
+  rmSync(join(root, '.sureship/state'), { recursive: true, force: true }); // as on a teammate's machine
+  const item = itemForWork(root, loadWork(root, 'big'));
+  assert.equal(describeItem(item, loadWork(root, 'big'), { root }).stage, 'spec');
+});
+
+test('review reads the work item and its files at the pull request head, not the checkout', async () => {
+  const root = project();
+  commit(root, 'base');
+  execFileSync('git', ['checkout', '-qb', 'feature'], { cwd: root });
+  createWork(root, { slug: 'big', path: 'full', pr: 8 }); // exists only on the pull request's branch
+  const head = commit(root, 'work item');
+  execFileSync('git', ['checkout', '-q', 'main'], { cwd: root });
+  assert.equal(existsSync(join(root, '.sureship/work/big')), false, 'not in the checkout');
+  const gh = new FakeGitHub({ pr: pr({ number: 8, headSha: head }) });
+  await assert.rejects(prepareReview({ root, config: testConfig(), gh, number: 8, log: () => {} }), /cannot start review: idea is not done/);
+  assert.equal(existsSync(join(root, '.sureship/state/pr-8.context.json')), false, 'nothing written on a refusal');
+
+  const missing = new FakeGitHub({ pr: pr({ number: 8, headSha: 'd'.repeat(40) }) });
+  await assert.rejects(prepareReview({ root, config: testConfig(), gh: missing, number: 8, log: () => {} }), /not in this clone: run `git fetch origin pull\/8\/head`/);
+});
+
+test('a concept edited on the pull request branch undoes idea there, whatever the checkout holds', () => {
+  const root = project();
+  createWork(root, { slug: 'big', path: 'full', pr: 8 });
+  writeFileSync(join(root, '.sureship/work/big/concept.md'), '# Concept\n');
+  recordPass(root, 'big', 'idea');
+  const good = commit(root, 'concept');
+  writeFileSync(join(root, '.sureship/work/big/concept.md'), '# Concept, changed on the branch\n');
+  const edited = commit(root, 'edit');
+  execFileSync('git', ['checkout', '-q', good], { cwd: root });
+  const at = (sha) => itemForPr(root, 8, 'review-only', sha);
+  assert.equal(describeItem(at(good).item, at(good).work, at(good).ctx).stage, 'spec');
+  const e = at(edited);
+  assert.equal(describeItem(e.item, e.work, e.ctx).stage, 'idea');
+});
+
+test('review uses the work item for its pull request, carries over its earlier rounds, and submit refuses out of order', async () => {
+  const root = project();
+  const first = commit(root, 'base');
+  const early = newItem('pr-7', 'review-only', first); // reviewed once before it had a work item
+  markFailed(early, 'review');
+  saveItem(root, early);
   createWork(root, { slug: 'dates', path: 'review-only', pr: 7 });
-  const gh = new FakeGitHub({ pr: pr({ headSha: SHA }) });
+  const head = commit(root, 'work');
+  const gh = new FakeGitHub({ pr: pr({ headSha: head }) });
   await prepareReview({ root, config: testConfig(), gh, number: 7, log: () => {} });
-  assert.equal(loadItem(root, 'dates').sha, SHA);
-  assert.equal(loadItem(root, 'pr-7'), null, 'no second item for the same work');
+  const item = loadItem(root, 'dates');
+  assert.equal(item.sha, head);
+  assert.equal(item.history.filter((h) => h.step === 'review').length, 1, 'the round from before the link is kept');
 
   createWork(root, { slug: 'big', path: 'full', pr: 8 });
-  const gh8 = new FakeGitHub({ pr: pr({ number: 8, headSha: SHA }) });
-  await assert.rejects(prepareReview({ root, config: testConfig(), gh: gh8, number: 8, log: () => {} }), /cannot start review: idea is not done/);
+  const head8 = commit(root, 'big');
+  const vf = join(root, 'v.json');
+  writeFileSync(vf, JSON.stringify({ headSha: head8, decision: 'ship', summary: 'Looks fine to me overall.', securityPass: { status: 'ran' }, findings: [], reviewer: { kind: 'agent' } }));
+  const gh8 = new FakeGitHub({ pr: pr({ number: 8, headSha: head8 }), comments: [] });
+  await assert.rejects(submitReview({ root, config: testConfig(), gh: gh8, number: 8, verdictFile: vf, signingKey: KEY, log: () => {} }), /cannot start review: idea is not done/);
+  assert.equal(gh8.created.length, 0, 'nothing posted');
+});
+
+test('one broken work record does not block an unrelated pull request, but blocks the one it may hold', () => {
+  const root = project();
+  createWork(root, { slug: 'good', path: 'review-only', pr: 3 });
+  mkdirSync(join(root, '.sureship/work/bad'), { recursive: true });
+  writeFileSync(join(root, '.sureship/work/bad/work.json'), JSON.stringify({ schema: 'sureship/work@1', slug: 'bad', title: 'x', path: 'review-only', createdAt: 'x', pr: 9, oops: true }));
+  assert.equal(workForPr(root, 3).slug, 'good');
+  assert.equal(workForPr(root, 4), null);
+  assert.throws(() => workForPr(root, 9), /work item "bad" may hold #9, but its record can't be read/);
+  assert.throws(() => linkWork(root, 'good', 0), /is not a pull request number/);
+  const rows = listItems(root);
+  assert.deepEqual(rows.find((r) => r.broken)?.broken.slug, 'bad');
+});
+
+test('status shows a broken record as a row, and a review GitHub no longer has as undone', async () => {
+  const root = project();
+  mkdirSync(join(root, '.sureship/work/bad'), { recursive: true });
+  writeFileSync(join(root, '.sureship/work/bad/work.json'), '{');
+  const reviewed = newItem('pr-7', 'review-only', SHA);
+  markDone(reviewed, 'review');
+  saveItem(root, reviewed);
+  const gh = new FakeGitHub({ comments: [] }); // the verdict comment is gone
+  const rows = await statusRows({ root, config: testConfig(), gh });
+  assert.equal(rows.find((r) => r.id === 'bad').stage, 'unknown');
+  assert.match(rows.find((r) => r.id === 'bad').note, /not valid JSON/);
+  assert.equal(rows.find((r) => r.id === 'pr-7').stage, 'review');
+});
+
+test('stage files are read only inside the project, and never through a link', () => {
+  for (const bad of ['../x', '/etc/passwd', 'a/../../x', '']) assert.throws(() => insideProject(bad), /must be a path inside the project/, bad);
+  const root = project();
+  createWork(root, { slug: 'big', path: 'full' });
+  symlinkSync('/etc/hostname', join(root, '.sureship/work/big/concept.md'));
+  assert.throws(() => recordPass(root, 'big', 'idea'), /not a plain file/);
+  const item = newItem('big', 'full', null);
+  assert.throws(() => markDone(item, 'idea', { file: 'concept.md', digest: 'sha256:' + '1'.repeat(64) }), /must be inside \.sureship\//);
 });
 
 test('work and status through the CLI', () => {

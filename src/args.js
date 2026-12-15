@@ -22,6 +22,6 @@ export function parseArgs(argv, { boolean = [] } = {}) {
 
 export function prNumber(value) {
   const s = String(value ?? '').replace(/^#/, '').replace(/.*\/pull\//, '').replace(/\/.*$/, '');
-  if (!/^\d+$/.test(s)) throw new Error(`a pull request number is required (got "${value ?? ''}")`);
+  if (!/^[1-9]\d*$/.test(s)) throw new Error(`a pull request number is required (got "${value ?? ''}")`);
   return Number(s);
 }

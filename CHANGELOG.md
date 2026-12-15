@@ -13,8 +13,11 @@
   paths still wait for their commands.
 - **`sureship status`** (and `/sureship:status`) lists every work item, its stage and what it
   waits on. It updates the cache from GitHub first, or says when it couldn't.
-- `review prepare` and `review submit` use the work item that holds the pull request, and refuse
-  when its earlier stages aren't done.
+- `review prepare` and `review submit` use the work item that holds the pull request, read at
+  the pull request's head commit, and refuse when its earlier stages aren't done. The head
+  commit now has to be in the local clone (`git fetch origin pull/<n>/head`).
+- A file stage that passes leaves a committed receipt in `work.json`, so the pass survives a
+  fresh clone or a deleted cache.
 
 ## 0.1.0 (unreleased)
 

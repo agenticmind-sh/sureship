@@ -34,7 +34,7 @@ Usage:
       Work out the ${'sureship/verdict'} result. --post publishes it as a commit status.
   sureship merge <pr> [--dry-run] [--wait-checks <minutes>]
       Merge only if every rule holds on the reviewed commit. Refuses otherwise.
-  sureship work new <name> [--title <text>] [--pr <n>] [--owner <name>]
+  sureship work new <name> [--title <text>] [--pr <n>] [--owner <name>] [--path review-only]
       Start a work item in .sureship/work/<name>/, committed with the code.
   sureship work link <name> <pr>
       Tie a work item to its pull request.

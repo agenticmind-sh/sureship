@@ -8,7 +8,8 @@ description: Show every Sureship work item, the stage it is at and what it waits
 `sureship status` lists every work item in `.sureship/work/` and every pull request Sureship
 reviewed without one. For each it shows the stage it is at and what that stage waits on.
 With GitHub access it first brings the local progress cache up to date from each pull
-request (head commit, signed verdict, merged), so the answer is never stale.
+request (head commit, signed verdict, merged). A review whose verdict is gone from GitHub
+counts as not done.
 
 Run the CLI as the init skill describes. Below it is written as `sureship`.
 
