@@ -209,7 +209,7 @@ export function checkHouseRules(root, config) {
 export function checkSecurityAudit(root, config, env = process.env, home) {
   const mode = config?.review?.securityAudit || 'off';
   if (mode === 'off') return [result('security audit', SKIP, 'review.securityAudit is off, so reviews run no security audit with Cloudflare\'s skill')];
-  const skill = findSkill({ root, env, home });
+  const skill = findSkill({ env, home });
   if (skill.installed) return [result('security audit', OK, `Cloudflare's security-audit skill is installed at ${skill.dir} (review.securityAudit: ${mode})`)];
   const where = `not found in ${skill.looked.join(', ')}`;
   if (mode === 'require') return [result('security audit', FAIL, `review.securityAudit is require, but Cloudflare's security-audit skill is ${where}, so no review can pass`, INSTALL_HINT)];

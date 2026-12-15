@@ -19,13 +19,30 @@ import { tryGit } from '../git.js';
 import { driftOfPull } from '../drift.js';
 import { validate } from '../schema.js';
 import { withWriters } from '../github.js';
-import { findSkill, fromDiffAudit, nothingToReview, acceptances, auditProblems, INSTALL_HINT, SKILL_REPO, TOOL } from '../security.js';
+import { findSkill, fromDiffAudit, nothingToReview, acceptances, auditProblems, INSTALL_HINT, SKILL_REPO, TOOL, AUDIT_MODES } from '../security.js';
+import { CONFIG_FILE, parseConfigText } from '../config.js';
+
+/**
+ * review.securityAudit for a review: the stricter of the base branch's setting and the checked-out
+ * one, so a pull request can't turn the audit off for its own review. The check reads the base too.
+ */
+export function auditModeFor(config, base) {
+  const here = config.review.securityAudit || 'off';
+  let there = null;
+  try {
+    const text = base?.tree?.ref ? base.tree.read(CONFIG_FILE) : null;
+    if (text) there = parseConfigText(String(text), `${CONFIG_FILE} on the base branch`).review.securityAudit || 'off';
+  } catch {
+    there = null; // broken settings on the base: the check fails on its own; keep the checked-out mode
+  }
+  if (!there) return here;
+  return AUDIT_MODES.indexOf(there) > AUDIT_MODES.indexOf(here) ? there : here;
+}
 
 /** What the review needs to run the security audit, or why it can't: review.securityAudit and the skill. */
-export function auditPlan(root, config, env = process.env, home) {
-  const mode = config.review.securityAudit || 'off';
+export function auditPlan(root, config, env = process.env, home, mode = config.review.securityAudit || 'off') {
   if (mode === 'off') return { mode, installed: false, dir: null };
-  const skill = findSkill({ root, env, home });
+  const skill = findSkill({ env, home });
   if (!skill.installed && mode === 'require') {
     throw new Error(`this repo requires a security audit with Cloudflare's skill, and it isn't installed (looked in ${skill.looked.join(', ')}): ${INSTALL_HINT}`);
   }
@@ -145,7 +162,7 @@ export async function prepareReview({ root, config, gh, number, log = console.lo
   if (base.warning) known.errors.unshift(base.warning);
   const lessons = matchLessons(known.lessons, files).map(({ area, file, date, title, topic, paths, what, rule, matched }) => ({ area, file, date, title, topic, paths, what, rule, matched }));
   const drift = await driftFor(gh, pr, files);
-  const audit = auditPlan(root, config, env, home);
+  const audit = auditPlan(root, config, env, home, auditModeFor(config, base));
   const context = {
     schema: 'sureship/review-context@1',
     pr: number,
@@ -180,7 +197,7 @@ export async function prepareReview({ root, config, gh, number, log = console.lo
   return { context, file };
 }
 
-export async function submitReview({ root, config, gh, number, verdictFile, signingKey, securityFile, securityNone, log = console.log }) {
+export async function submitReview({ root, config, gh, number, verdictFile, signingKey, securityFile, securityNone, log = console.log, env = process.env, home }) {
   const key = signingKey || reviewerKey(config);
   let verdict = JSON.parse(readFileSync(verdictFile, 'utf8'));
   delete verdict.signature;
@@ -194,7 +211,8 @@ export async function submitReview({ root, config, gh, number, verdictFile, sign
     throw new Error(`the verdict is for ${short(verdict.headSha)}, but #${number} is now at ${short(pr.headSha)}: review the new commits first`);
   }
   verdict = withDrift(verdict, await driftFor(gh, pr, await gh.listFiles(number)));
-  const mode = config.review.securityAudit || 'off';
+  const mode = auditModeFor(config, baseTree(root, pr.baseRef));
+  auditPlan(root, config, env, home, mode); // under require, refuses when the skill isn't installed
   const accepted = mode === 'off' ? new Map() : acceptances(await withWriters(gh, await gh.listReviews(number)), pr).accepted;
   verdict = withAudit(verdict, { mode, securityFile, securityNone, accepted });
   if (!verdict.evidence) {

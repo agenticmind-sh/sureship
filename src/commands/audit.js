@@ -33,7 +33,8 @@ export const fullAuditSchema = {
           id: { type: 'string', minLength: 1, maxLength: 80 },
           severity: { type: 'string', enum: SEVERITIES },
           confidence: { type: 'string', enum: ['low', 'medium', 'high'] },
-          check: { type: 'object', required: ['verdict'], properties: { verdict: { type: 'string', enum: ['confirmed', 'refuted', 'unclear'] }, severity: { type: 'string', enum: SEVERITIES } } },
+          // final-report.cjs writes check: null for a finding with no second check, and its severity can be null
+          check: { type: ['object', 'null'], required: ['verdict'], properties: { verdict: { type: 'string', enum: ['confirmed', 'refuted', 'unclear'] }, severity: { type: ['string', 'null'], enum: [...SEVERITIES, null] } } },
         },
       },
     },

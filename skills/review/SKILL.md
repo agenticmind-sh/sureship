@@ -84,13 +84,13 @@ Run the CLI as the init skill describes (`node "$CLAUDE_PLUGIN_ROOT/src/cli.js"`
    isn't in the settings, stop and tell the user: never make a key, edit `reviewers.keys` or
    post a verdict by hand to get round it. A hand-posted verdict is ignored by the check.
    It checks the audit's file against Sureship's schema and puts it in the verdict as
-   `securityAudit`, with ids S1, S2... It refuses `ship` while a high or critical finding is
+   `securityAudit`, with ids like `S1-3fa9c2`. It refuses `ship` while a high or critical finding is
    open (not refuted or left unclear by the second check). Under `require`, it refuses a
    verdict with no audit.
 7. **Report** to the user in a few lines: the decision, the blockers and majors by title, and
    what happens next. For an open security finding, say that the fix is in the code, or a
    teammate who can write to the repo accepts it in a review of this commit with a line
-   `Sureship-Accept S1: <reason>`. Never write that line yourself. If `sensitiveFiles` was not empty, say that a person must approve the
+   `Sureship-Accept <id>: <reason>`, with the finding's full id. Never write that line yourself. If `sensitiveFiles` was not empty, say that a person must approve the
    pull request on this commit before it can merge.
 
 If the review has reached `maxRounds` and still asks for changes, stop and tell the user what

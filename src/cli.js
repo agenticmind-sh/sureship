@@ -167,7 +167,7 @@ function github(root) {
 async function main(argv) {
   const args = parseArgs(argv, { boolean: ['dryRun', 'force', 'post', 'help', 'offline', 'json', 'new', 'fromCode', 'questions', 'program', 'draft'] });
   const [cmd, ...rest] = args._;
-  if (args.version && cmd !== 'qa') return console.log(VERSION); // qa takes --version <v> for the release
+  if (args.version && cmd !== 'qa' && cmd !== 'audit') return console.log(VERSION); // qa and audit take --version <v> for the release
   if (!cmd || args.help || cmd === 'help') return console.log(HELP);
   if (cmd === 'keys') {
     const [sub] = rest;

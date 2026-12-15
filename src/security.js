@@ -6,12 +6,13 @@
 // checks that file against its own schema, turns it into the verdict's `securityAudit` section,
 // and the check fails while a high or critical finding is open: one the skill's second check
 // hasn't refuted or left unclear, as the skill's own gate decides. A person accepts an open
-// finding with a reason in a review: a line `Sureship-Accept S1: <reason>`.
+// finding with a reason in a review: a line `Sureship-Accept S1-3fa9c2: <reason>`.
 //
 // Before a release, `sureship audit` records a summary of a full audit beside the QA checklist.
 
 import { statSync } from 'node:fs';
 import { homedir } from 'node:os';
+import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
 
 export const SKILL = 'security-audit';
@@ -27,16 +28,16 @@ export const MAX_FINDINGS = 30;
 /** How to install the skill, for an error or doctor. */
 export const INSTALL_HINT =
   `install Cloudflare's security-audit skill from ${SKILL_REPO}: clone it, copy skills/security-audit into ` +
-  '~/.claude/skills/security-audit (or .claude/skills/security-audit in the project), then start a new session';
+  '~/.claude/skills/security-audit (or a folder you name with SURESHIP_SECURITY_AUDIT_DIR), then start a new session';
 
 /**
- * Where the skill is installed: $SURESHIP_SECURITY_AUDIT_DIR, the project's .claude/skills, or
- * ~/.claude/skills. Returns { installed, dir, looked } (looked: every folder tried).
+ * Where the skill is installed: $SURESHIP_SECURITY_AUDIT_DIR or ~/.claude/skills. Never the
+ * project's own .claude/skills: review runs on the pull request's checkout, so a pull request
+ * could put its own copy there and choose what audits it. Returns { installed, dir, looked }.
  */
-export function findSkill({ root, env = process.env, home = env.HOME || homedir() } = {}) {
+export function findSkill({ env = process.env, home = env.HOME || homedir() } = {}) {
   const looked = [];
   if (env.SURESHIP_SECURITY_AUDIT_DIR) looked.push(resolve(env.SURESHIP_SECURITY_AUDIT_DIR));
-  if (root) looked.push(join(root, '.claude', 'skills', SKILL));
   if (home) looked.push(join(home, '.claude', 'skills', SKILL));
   for (const dir of looked) {
     const has = (rel) => {
@@ -78,10 +79,12 @@ export const diffAuditSchema = {
           fix: text(4000),
           location: { type: 'string' },
           in_diff: { type: 'string' },
+          blocking: { type: 'boolean' },
           check: {
-            type: 'object',
+            type: ['object', 'null'],
             required: ['verdict'],
-            properties: { verdict: { type: 'string', enum: CHECKS }, severity: { type: 'string', enum: SEVERITIES }, reason: text(2000) },
+            // the gate writes severity null when the second check gave none, and adds `evidence`
+            properties: { verdict: { type: 'string', enum: CHECKS }, severity: { type: ['string', 'null'], enum: [...SEVERITIES, null] }, reason: { type: ['string', 'null'], maxLength: 2000 } },
           },
         },
       },
@@ -106,7 +109,9 @@ export const securityFindingSchema = {
   required: ['id', 'title', 'severity', 'confidence', 'check', 'file', 'line'],
   additionalProperties: false,
   properties: {
-    id: { type: 'string', pattern: '^S\\d{1,3}$' },
+    // S<n>-<6 hex>: its place in this review and a fingerprint of its file, category, title and
+    // severity, so an acceptance never moves to another finding when a review runs again
+    id: { type: 'string', pattern: '^S\\d{1,3}-[0-9a-f]{6}$' },
     title: { type: 'string', minLength: 1, maxLength: 400 },
     severity: { type: 'string', enum: SEVERITIES },
     confidence: { type: 'string', enum: CONFIDENCES },
@@ -138,6 +143,7 @@ export const securityAuditSchema = {
     reason: { type: 'string', maxLength: 500 },
     complete: { type: 'boolean' },
     more: { type: 'integer', min: 0 },
+    moreOpen: { type: 'integer', min: 0 },
     notReviewed: { type: 'array', items: { type: 'string', maxLength: 400 } },
     findings: { type: 'array', items: securityFindingSchema },
   },
@@ -169,10 +175,9 @@ const clean = (s, max) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, m
 export function fromDiffAudit(result, { validate }) {
   const errors = validate(result, diffAuditSchema);
   if (errors.length) throw new Error(`the security audit result is not the skill's diff-review result (gate.cjs --json):\n  - ${errors.slice(0, 10).join('\n  - ')}`);
-  const findings = result.findings.slice(0, MAX_FINDINGS).map((f, i) => {
+  const all = result.findings.map((f) => {
     const severity = f.check?.severity && f.check.verdict === 'confirmed' ? f.check.severity : f.severity;
     const out = {
-      id: `S${i + 1}`,
       title: clean(f.title, 400) || 'untitled',
       severity,
       confidence: f.confidence,
@@ -187,22 +192,38 @@ export function fromDiffAudit(result, { validate }) {
     if (f.location === 'no-such-file' || f.location === 'line-out-of-range') out.missingAtHead = true;
     return out;
   });
-  const more = Math.max(0, result.findings.length - MAX_FINDINGS) + (result.dropped || 0);
-  const section = { tool: TOOL, status: 'ran', complete: result.summary.coverage?.complete !== false, findings };
+  // open findings first, so the cut to MAX_FINDINGS never drops one that blocks
+  const ordered = [...all.filter(isOpen), ...all.filter((f) => !isOpen(f))];
+  const findings = ordered.slice(0, MAX_FINDINGS).map((f, i) => ({ id: `S${i + 1}-${findingPrint(f)}`, ...f }));
+  const cut = ordered.slice(MAX_FINDINGS);
+  // the gate's own cut: it keeps blocking findings first, so any it dropped past its limit block
+  // only when it counted more blocking findings than it kept
+  const keptBlocking = result.findings.filter((f) => f.blocking === true).length;
+  const moreOpen = cut.filter(isOpen).length + Math.max(0, result.summary.blocking - keptBlocking);
+  const more = cut.length + (result.dropped || 0);
+  // no coverage in the result means the gate had no --meta, so it can't say it read everything
+  const section = { tool: TOOL, status: 'ran', complete: result.summary.coverage ? result.summary.coverage.complete !== false : false, findings };
   if (more) section.more = more;
+  if (moreOpen) section.moreOpen = moreOpen;
   const notReviewed = (result.not_reviewed || []).slice(0, 20).map((s) => clean(s, 400));
   if (notReviewed.length) section.notReviewed = notReviewed;
   return section;
 }
 
+/** A short fingerprint of a finding: file, category, title and severity. */
+export function findingPrint(f) {
+  return createHash('sha256').update(`${f.file}\n${f.category || ''}\n${String(f.title).toLowerCase()}\n${f.severity}`).digest('hex').slice(0, 6);
+}
+
 /** The skill had nothing to review (its packet builder exits 10: only docs, tests, lockfiles...). */
 export const nothingToReview = (reason) => ({ tool: TOOL, status: 'nothing-to-review', reason: clean(reason || 'the change holds nothing the skill reviews', 500), findings: [] });
 
-export const ACCEPT_RE = /^[ \t>*-]*sureship-accept[ \t]+(S\d{1,3})[ \t]*:[ \t]*(\S.*)$/gim;
+export const ACCEPT_RE = /^[ \t>*-]*sureship-accept[ \t]+(S\d{1,3}-[0-9a-f]{6})[ \t]*:[ \t]*(\S.*)$/gim;
 
 /**
- * The open findings people accepted: `Sureship-Accept S1: <reason>` in a review on the head
- * commit by someone who can write to the repo, who isn't the pull request's author or a bot.
+ * The open findings people accepted: `Sureship-Accept S1-3fa9c2: <reason>` in a review on the head
+ * commit by someone who can write to the repo, who isn't the pull request's author or a bot. A
+ * dismissed review doesn't count.
  * Returns Map id -> { by, reason } (the first acceptance of each id), and the lines that didn't count.
  */
 export function acceptances(reviews, pr) {
@@ -211,15 +232,17 @@ export function acceptances(reviews, pr) {
   for (const r of reviews) {
     const body = String(r.body || '');
     for (const m of body.matchAll(ACCEPT_RE)) {
-      const [, id, reason] = m;
+      const [, raw, reason] = m;
+      const id = `S${raw.slice(1).toLowerCase()}`;
       const why =
+        r.state === 'DISMISSED' ? `the review was dismissed` :
         r.commitId !== pr.headSha ? `it is on an older commit` :
         r.userType === 'Bot' ? `it is from a bot` :
         r.login === pr.author ? `it is from the pull request's author` :
         r.writer !== true ? `${r.login} can't write to the repo${r.writerError ? ' (their access couldn\'t be checked)' : ''}` :
         null;
-      if (why) ignored.push(`${r.login || 'someone'}'s acceptance of ${id.toUpperCase()} doesn't count: ${why}`);
-      else if (!accepted.has(id.toUpperCase())) accepted.set(id.toUpperCase(), { by: r.login, reason: clean(reason, 500) });
+      if (why) ignored.push(`${r.login || 'someone'}'s acceptance of ${id} doesn't count: ${why}`);
+      else if (!accepted.has(id)) accepted.set(id, { by: r.login, reason: clean(reason, 500) });
     }
   }
   return { accepted, ignored };
@@ -255,9 +278,14 @@ export function auditProblems(mode, section, accepted = new Map()) {
   }
   const rest = (section.findings || []).filter((f) => !isOpen(f)).length;
   if (rest) notes.push(`security audit: ${rest} other finding${rest === 1 ? '' : 's'} (medium, low, refuted or unclear) listed in the review; they don't block`);
-  if (section.more) problems.push(`the security audit has ${section.more} more finding${section.more === 1 ? '' : 's'} than the review can carry: split the pull request`);
+  if (section.moreOpen) problems.push(`the security audit has ${section.moreOpen} more open high or critical finding${section.moreOpen === 1 ? '' : 's'} than the review can carry: split the pull request`);
+  else if (section.more) {
+    const msg = `the security audit has ${section.more} more finding${section.more === 1 ? '' : 's'} than the review can carry`;
+    if (mode === 'require') problems.push(`${msg}: split the pull request`);
+    else notes.push(`${msg}; none of them is high or critical and open`);
+  }
   if (section.complete === false) {
-    const msg = "the security audit didn't read every changed line";
+    const msg = "the security audit didn't read every changed line, or can't say it did (give the gate --meta)";
     if (mode === 'require') problems.push(`${msg}: split the pull request, or raise the skill's --max-diff-bytes`);
     else notes.push(msg);
   }
