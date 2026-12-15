@@ -21,7 +21,7 @@ import { insideProject } from '../tree.js';
 import { signers } from './concept.js';
 import { runSpecCheck } from './spec.js';
 import { runClaimsCheck } from './claims.js';
-import { branchFor, worktreeFor, excludeLocally, loadContradictions, saveContradictions, reportedContradictions, openContradictions, renderContradiction, pullBody, contradictionsFile, FIX_LIMITS, BODY_MARK, tableMatches } from '../build.js';
+import { branchFor, worktreeFor, excludeLocally, loadContradictions, saveContradictions, reportedContradictions, openContradictions, renderContradiction, pullBody, contradictionsFile, FIX_LIMITS, tableMatches, tableInBody, authorText } from '../build.js';
 
 /** A path with a build stage builds from a spec; any other path is a fix. work.json can't say otherwise. */
 const kindOf = (work) => (PATHS[work.path].includes('build') ? 'build' : 'fix');
@@ -103,7 +103,7 @@ function makeWorktree(root, slug, branch, config) {
   }
   const dir = worktreeFor(root, slug, config);
   const folder = relative(root, dirname(dir)).split('\\').join('/');
-  const inside = !folder.startsWith('..') && !isAbsolute(folder);
+  const inside = folder !== '..' && !folder.startsWith('../') && !isAbsolute(folder);
   if (inside) {
     const work = workFile('x', '').replace(/\/x\/$/, '');
     const tracked = folder && (tryGit(['ls-files', '--', folder], root) || '').trim();
@@ -324,6 +324,14 @@ export async function runBuildOpen(root, { slug, gh, offline = null, config = {}
         : `can't check pull request #${work.pr} without GitHub${offline ? ` (${offline})` : ''}`);
       return out;
     }
+    // the link commit can be written by hand too: the checks still have to hold
+    if (kind === 'build') {
+      const r = await checkReady(root, work, { gh, offline, config, env, branch: out.branch });
+      out.problems.push(...r.problems);
+      for (const c of openContradictions(reportedContradictions(root, slug), work.passed?.spec?.digest)) out.problems.push(`the code contradicts the spec: ${renderContradiction(c)}. Fix the spec, pass \`sureship spec check ${slug}\` again, then go on`);
+      if (!r.problems.length && !tableMatches(open.body, r.spec.rows, { empty: false })) out.problems.push(`#${work.pr}'s body doesn't carry the spec's verification table: a build's pull request comes from \`build open\``);
+      if (out.problems.length) return out;
+    }
     try {
       push(root, out.branch);
     } catch (e) {
@@ -363,13 +371,17 @@ export async function runBuildOpen(root, { slug, gh, offline = null, config = {}
     out.problems.push(`#${pr.number} is already open for ${out.branch}, but into ${pr.baseRef}, not ${out.base}: change its base on GitHub, or close it, then run this again`);
     return out;
   }
+  if (pr && kind === 'build' && !tableMatches(pr.body, r.spec.rows) && (tableInBody(pr.body) || []).some((row) => row.result)) {
+    out.problems.push(`#${pr.number} is already open for ${out.branch}, and its verification table has results filled in that don't match the spec's rows: put the spec's table back in its body, or close it, then run this again`);
+    return out;
+  }
   push(root, out.branch);
   const body = pullBody({ work, kind, specFile: r?.spec.file, specDigest: r?.spec.digest, anchor: r?.spec.anchor, tasks: r?.spec.tasks ?? [], rows: r?.spec.rows ?? [], summary });
   if (pr) {
     if (kind === 'build' && !tableMatches(pr.body, r.spec.rows)) {
       // opened by hand: the body gets the spec's table, the author's words kept above it
-      const own = String(pr.body ?? '').includes(BODY_MARK) ? '' : String(pr.body ?? '');
-      const fresh = pullBody({ work, kind, specFile: r.spec.file, specDigest: r.spec.digest, anchor: r.spec.anchor, tasks: r.spec.tasks, rows: r.spec.rows, summary: summary || own });
+      const own = [authorText(pr.body), summary.trim()].filter(Boolean).join('\n\n');
+      const fresh = pullBody({ work, kind, specFile: r.spec.file, specDigest: r.spec.digest, anchor: r.spec.anchor, tasks: r.spec.tasks, rows: r.spec.rows, summary: own });
       await gh.updatePullBody(pr.number, fresh);
       out.notes.push(`#${pr.number} was already open for ${out.branch}: linked it, and put the spec's verification table in its body`);
     } else out.notes.push(`#${pr.number} was already open for ${out.branch}: linked it, and left its body as it is`);

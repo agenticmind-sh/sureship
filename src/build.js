@@ -154,8 +154,8 @@ export function renderContradiction(c) {
 
 // ---- the pull request body -----------------------------------------------------
 
-/** Text from the author or the spec can't carry a marker of ours: an HTML comment is shown as text. */
-const noMarks = (s) => String(s ?? '').replace(/<!--/g, '&lt;!--');
+/** Text from the author or the spec can't carry a marker of ours: one is shown as text. */
+const noMarks = (s) => String(s ?? '').replace(/<!--(\s*)sureship:/gi, '&lt;!--$1sureship:');
 const cell = (s) => noMarks(s).replace(/\r?\n/g, ' ').replace(/\|/g, '\\|').trim();
 
 /**
@@ -196,13 +196,23 @@ export function pullBody({ work, kind, specFile = null, specDigest = null, ancho
   return out.join('\n');
 }
 
-/** The rows of the verification table in a pull request body, or null when it has none. */
-/** Whether a body's verification table is the spec's rows, with no result filled in yet. */
-export function tableMatches(body, rows) {
+/**
+ * Whether a body's verification table has the spec's rows, by id, in order. With `empty`,
+ * also that no result is filled in yet.
+ */
+export function tableMatches(body, rows, { empty = true } = {}) {
   const found = tableInBody(body);
-  return Boolean(found) && found.length === rows.length && found.every((f, i) => f.id === rows[i].id && f.result === '');
+  return Boolean(found) && found.length === rows.length && found.every((f, i) => f.id === rows[i].id && (!empty || f.result === ''));
 }
 
+/** The author's own words in a body: what comes before any marker of ours. */
+export function authorText(body) {
+  const text = String(body ?? '');
+  const at = Math.min(...[BODY_MARK, VERIFICATION_MARK].map((m) => text.indexOf(m)).filter((i) => i !== -1), text.length);
+  return text.slice(0, at).trim();
+}
+
+/** The rows of the verification table in a pull request body, or null when it has none. */
 export function tableInBody(body) {
   const text = String(body ?? '');
   const at = text.lastIndexOf(VERIFICATION_MARK); // ours comes after the author's words

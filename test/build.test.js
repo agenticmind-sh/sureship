@@ -394,13 +394,47 @@ test('a pull request opened by hand for the branch gets the spec\'s table in its
   writeFileSync(join(wt, 'src/orders/cancel.js'), 'x\n');
   commitAll(wt, 'cancel');
   const gh = new FakeGitHub();
-  gh.opened.push({ number: 5, head: 'sureship/cancel-order', baseRef: 'main', body: `My words.\n${VERIFICATION_MARK}\n| Id | What | How | Result |\n|---|---|---|---|\n| V1 | x | y | pass |` });
-  const r = await runBuildOpen(wt, { slug: SLUG, gh, config: CONFIG, env: ENV, push: pushes().push });
+  gh.opened.push({ number: 5, head: 'sureship/cancel-order', baseRef: 'main', body: `My words.\n<!-- template note -->\n${VERIFICATION_MARK}\n| Id | What | How | Result |\n|---|---|---|---|\n| V1 | x | y | pass |` });
+  // a table with results that don't fit the spec is not wiped
+  const { calls, push } = pushes();
+  const kept = await runBuildOpen(wt, { slug: SLUG, gh, config: CONFIG, env: ENV, push });
+  assert.equal(kept.ok, false);
+  assert.match(kept.problems[0], /its verification table has results filled in that don't match the spec's rows/);
+  assert.deepEqual(calls, []);
+  gh.opened[0].body = `My words.\n<!-- template note -->\n${VERIFICATION_MARK}\n| Id | What | How | Result |\n|---|---|---|---|\n| V1 | x | y |  |`;
+  const r = await runBuildOpen(wt, { slug: SLUG, gh, config: CONFIG, env: ENV, push, summary: 'Mine too.' });
   assert.equal(r.ok, true, r.problems.join('\n'));
   assert.equal(r.pr, 5);
   assert.match(r.notes.join('\n'), /put the spec's verification table in its body/);
   assert.deepEqual(tableInBody(gh.opened[0].body).map((x) => [x.id, x.result]), [['V1', ''], ['V2', '']]);
-  assert.match(gh.opened[0].body, /^My words\.$/m);
+  assert.match(gh.opened[0].body, /^My words\.\n<!-- template note -->\n\nMine too\.$/m);
+  assert.equal(gh.opened[0].body.split(VERIFICATION_MARK).length, 2);
+  assert.ok(!gh.opened[0].body.includes('| x | y |'), 'the old table is gone');
+});
+
+test('a link commit written by hand still meets the checks before build open pushes', async () => {
+  const { root } = await buildReady();
+  const { worktree: wt } = await start(root);
+  writeFileSync(join(wt, 'src/orders/cancel.js'), 'x\n');
+  commitAll(wt, 'cancel');
+  git(wt, 'update-ref', 'refs/remotes/origin/sureship/cancel-order', 'HEAD');
+  const linkByHand = (n) => {
+    const work = loadWork(wt, SLUG);
+    work.pr = n;
+    saveWork(wt, work);
+    git(wt, 'commit', '-q', '-m', `Link ${SLUG} to #${n}`, '--', `.sureship/work/${SLUG}/work.json`);
+  };
+  linkByHand(9);
+  const { calls, push } = pushes();
+  const gh = new FakeGitHub();
+  const none = await runBuildOpen(wt, { slug: SLUG, gh, config: CONFIG, env: ENV, push });
+  assert.match(none.problems[0], /linked to #9, but no pull request is open for sureship\/cancel-order/);
+  gh.opened.push({ number: 9, head: 'sureship/cancel-order', baseRef: 'main', body: 'opened by hand' });
+  const bare = await runBuildOpen(wt, { slug: SLUG, gh, config: CONFIG, env: ENV, push });
+  assert.match(bare.problems.join('\n'), /#9's body doesn't carry the spec's verification table/);
+  const clash = await runBuildOpen(wt, { slug: SLUG, gh: Object.assign(new FakeGitHub([clashing()]), { opened: gh.opened }), config: CONFIG, env: ENV, push });
+  assert.match(clash.problems.join('\n'), /clash check: migration 0042/);
+  assert.deepEqual(calls, []);
 });
 
 test('a retried build open pushes only for the pull request GitHub has open for the branch', async () => {
