@@ -27,7 +27,7 @@ export const STAGES = Object.freeze(['idea', 'spec', 'build', 'review', 'merge',
  * the stage writes (inside the work folder, unless the step records another path).
  */
 export const STAGE_INFO = Object.freeze({
-  idea: Object.freeze({ binds: 'file', file: 'concept.md', check: 'sureship concept ready', arrives: '0.3' }),
+  idea: Object.freeze({ binds: 'file', file: 'concept.md', check: 'sureship concept confirm' }),
   spec: Object.freeze({ binds: 'file', file: 'spec.md', check: 'sureship spec check', arrives: '0.3' }),
   build: Object.freeze({ binds: 'pr', check: 'a pull request for the work' }),
   review: Object.freeze({ binds: 'commit', check: 'a signed verdict' }),

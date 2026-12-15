@@ -109,8 +109,8 @@ A stage refuses to start until every earlier stage on the path is done and still
 
 When a file stage passes its check, Sureship writes a receipt (the file and its digest) into
 the item's `work.json`, which is committed. So a teammate's clone knows the stage passed, and
-any later edit to the file shows. In this version the receipt is not signed; the concept and
-spec checks in 0.3 sign it like a verdict.
+any later edit to the file shows. The receipt itself is not signed. For the concept, the
+signed record is the confirmation described below.
 
 The review reads the work item and its stage files **at the pull request's head commit**, not
 from whatever is checked out, so it judges what would be merged. If your clone doesn't have
@@ -140,8 +140,47 @@ writes the rule file only as a plain file inside the project, never through a li
 house-rule sections to an existing file, it puts the missing ones above the sections already
 there, so their order can differ from the template's; the order doesn't matter to the check.
 
+### The concept
+
+The idea stage writes `.sureship/work/<name>/concept.md`: a front matter block with its
+`status` (exploring, questions, ready, confirmed) and nine sections, Problem, What exists,
+Options, Decisions, Invariants, Questions ledger, Traps, Breakdown and Parked.
+`sureship work new <name> --path full` starts one with every section in place, and the idea
+skill (`/sureship:idea`) fills it in with you, one question at a time.
+
+`sureship concept ready <name>` passes only when nothing is left open, and then writes
+`status: ready`. It refuses:
+
+- a missing, repeated or (for Problem, Invariants and Breakdown) empty section, a heading
+  that looks like a section but isn't one, a code block or comment that never closes, and
+  unknown front matter;
+- an open question: a list item in the questions ledger with no `Answer:` line, or one whose
+  answer is still a placeholder such as TBD (move a question that can wait to Parked);
+- an invariant with no id (`I1:`, `I2:`...), an id used twice, or no `Gate:` line naming the
+  test or check that proves it. Write "None." when nothing must stay true.
+
+```
+## Invariants
+
+- I1: A paid order is never charged twice.
+  Gate: test/payments.test.js, "charges once"
+```
+
+`sureship concept confirm <name>` is a person's act, like confirming the house rules: it
+refuses where nobody is at the terminal. It writes `status: confirmed` and
+`confirmation.json` next to the concept: who confirmed it, the commit it was written against
+and the sha256 digest of the file, signed with the reviewer key for this repository, with a
+prefix of its own so a confirmation can never pass as a verdict. It refuses before asking
+when there is no reviewer key, when that key isn't in `reviewers.keys`, when the repository
+has no commit or no GitHub remote, or when the house rules aren't confirmed. On the full path
+it also passes the idea stage.
+
+Editing the concept changes its digest, so it is no longer confirmed and the idea stage stops
+holding: run `concept ready` again and have a person confirm it again. Setting
+`status: confirmed` by hand confirms nothing, because there is no signed record that matches.
+
 Only `review-only` runs end to end in this version. The engine already enforces the full
-chain, and the idea, spec and build commands arrive in 0.3.
+chain; the idea stage runs now, and the spec and build commands arrive later in 0.3.
 
 ## Lessons
 

@@ -308,7 +308,14 @@ function stageWait(stage, item, work, ctx) {
   const soon = info.arrives ? ` (arrives in ${info.arrives})` : '';
   let waitsOn;
   switch (stage) {
-    case 'idea':
+    case 'idea': {
+      const file = slug ? workFile(slug, info.file) : info.file;
+      const name = slug ?? '<name>';
+      waitsOn = s?.status === 'done'
+        ? `${held.reason.replace(/^\w+ is not done: /, '')}: run \`sureship concept ready ${name}\` and have a person confirm it again`
+        : `${file} to pass \`sureship concept ready ${name}\`, then a person to run \`sureship concept confirm ${name}\``;
+      break;
+    }
     case 'spec': {
       const file = slug ? workFile(slug, info.file) : info.file;
       waitsOn = s?.status === 'done' ? `${held.reason.replace(/^\w+ is not done: /, '')}: check it again` : `${file} to pass \`${info.check}\`${soon}`;

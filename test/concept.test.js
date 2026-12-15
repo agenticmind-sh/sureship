@@ -1,0 +1,383 @@
+// M8, concept and idea: the concept file, `concept ready` and its refusals, and the signed
+// confirmation a person makes, which editing the concept undoes.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, existsSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import {
+  blankConcept,
+  checkConceptReady,
+  setConceptStatus,
+  parseConcept,
+  invariantsOf,
+  questionsOf,
+  confirmationSchema,
+  conceptFrontSchema,
+  CONCEPT_SECTION_NAMES,
+} from '../src/concept.js';
+import { runConceptReady, runConceptConfirm, conceptConfirmation, conceptFile } from '../src/commands/concept.js';
+import { runWorkNew } from '../src/commands/work.js';
+import { firstConcept } from '../src/interview.js';
+import { loadWork, itemForWork } from '../src/work.js';
+import { stepHolds, assertCanStart } from '../src/state.js';
+import { validate } from '../src/schema.js';
+import { signVerdict, verifyVerdict } from '../src/signing.js';
+import { renderRulesFile } from '../src/rules.js';
+import { KEY, OTHER_KEY, config as testConfig, confirmedRules, REPO } from './helpers.js';
+
+const BIN = fileURLToPath(new URL('../src/cli.js', import.meta.url));
+const NOW = new Date('2026-12-15T12:00:00.000Z');
+const PEM = KEY.key.export({ format: 'pem', type: 'pkcs8' });
+const ENV = { SURESHIP_SIGNING_KEY: PEM, GITHUB_REPOSITORY: REPO, HOME: tmpdir() };
+
+const fakeAsk = (answers) => {
+  const asked = [];
+  return { asked, ask: async (prompt) => { asked.push(prompt); return answers.shift(); } };
+};
+
+/** A concept with every section filled in and nothing open. */
+function readyConcept({ status = 'exploring', invariants, questions } = {}) {
+  return `---
+status: ${status}
+---
+
+# Cancel an order
+
+## Problem
+
+Buyers can't cancel an order themselves, so support does it by hand.
+
+## What exists
+
+src/orders/ has place and ship; nothing cancels.
+
+## Options
+
+1. A cancel button for the buyer.
+2. A form to support.
+
+## Decisions
+
+1. A cancel button, until the order ships (Zach, simplest for buyers).
+
+## Invariants
+
+${invariants ?? `- I1: A shipped order is never cancelled.
+  Gate: test/orders.test.js, "refuses to cancel a shipped order"
+- I2: A cancelled order is refunded once. Gate: test/refunds.test.js`}
+
+## Questions ledger
+
+${questions ?? `- Who can cancel an order?
+  Answer: the buyer, until it ships.
+- Do we email the shop?
+  Answer: none, the shop sees it on the dashboard.`}
+
+## Traps
+
+Refunding twice if the button is pressed twice.
+
+## Breakdown
+
+1. The cancel endpoint and its test.
+2. The button.
+
+## Parked
+
+- Partial cancels.
+`;
+}
+
+function project({ rules = confirmedRules(), remote = true, commit = true } = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'sureship-concept-'));
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: root });
+  execFileSync('git', ['config', 'user.name', 'Zach Owner'], { cwd: root });
+  execFileSync('git', ['config', 'user.email', 'z@example.com'], { cwd: root });
+  if (remote) execFileSync('git', ['remote', 'add', 'origin', `https://github.com/${REPO}.git`], { cwd: root });
+  mkdirSync(join(root, '.sureship'), { recursive: true });
+  if (rules != null) writeFileSync(join(root, '.sureship/rules.md'), rules);
+  writeFileSync(join(root, 'README.md'), '# shop\n');
+  if (commit) {
+    execFileSync('git', ['add', '-A'], { cwd: root });
+    execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: root });
+  }
+  return root;
+}
+
+function withConcept(root, text, { slug = 'cancel-order', path = 'full' } = {}) {
+  runWorkNew(root, testConfig(), { slug, path, title: 'Cancel an order', log: () => {} });
+  writeFileSync(join(root, conceptFile(slug)), text);
+  return slug;
+}
+
+const read = (root, slug = 'cancel-order') => readFileSync(join(root, conceptFile(slug)), 'utf8');
+
+// ---- the file ------------------------------------------------------------------
+
+test('a filled concept is ready; the blank one and the first concept from init are not', () => {
+  const r = checkConceptReady(readyConcept());
+  assert.deepEqual(r.problems, []);
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.invariants.map((i) => [i.id, i.gate]), [['I1', 'test/orders.test.js, "refuses to cancel a shipped order"'], ['I2', 'test/refunds.test.js']]);
+  assert.deepEqual(r.questions.map((q) => q.answer), ['the buyer, until it ships.', 'none, the shop sees it on the dashboard.']);
+  const blank = checkConceptReady(blankConcept('New thing'));
+  assert.deepEqual(blank.problems, [
+    'Problem: the section is empty (what is wrong or missing, and for whom)',
+    'Invariants: the section is empty: list what must always stay true, each with `Gate:`, or write "None." if nothing must',
+    'Breakdown: the section is empty (the pieces of work, in order)',
+  ]);
+  // the concept `init --new` writes has the same sections, and only lacks what a person decides
+  const first = checkConceptReady(firstConcept({ building: 'A booking page.', users: 'patients' }));
+  assert.deepEqual(Object.keys(first.parsed.sections), CONCEPT_SECTION_NAMES);
+  assert.deepEqual(first.problems.map((p) => p.split(':')[0]), ['Invariants', 'Breakdown']);
+  assert.deepEqual(validate(first.parsed.front, conceptFrontSchema), []);
+});
+
+test('ready refuses an open question, in any of the ways it can be left open', () => {
+  const open = (questions) => checkConceptReady(readyConcept({ questions })).problems;
+  assert.deepEqual(open('- Who can cancel?'), ['Questions ledger: an open question: "Who can cancel?": answer it on a line starting `Answer:`, or move it to Parked']);
+  assert.equal(open('- Who can cancel?\n  Answer:').length, 1);
+  assert.equal(open('- Who can cancel?\n  Answer: TBD').length, 1);
+  assert.ok(open('- Who can cancel?\n  Answer: (to fill in)').some((x) => /open question/.test(x)));
+  assert.equal(open('- Who can cancel? Answer: ?').length, 1);
+  assert.equal(open('1. Who can cancel?\n2. Who refunds?\n   Answer: the shop').length, 1);
+  // answered on the same line, in bold, or after a blank line inside the item
+  assert.deepEqual(open('- Who can cancel? Answer: the buyer'), []);
+  assert.deepEqual(open('- Who can cancel?\n  **Answer:** the buyer'), []);
+  assert.deepEqual(open('- Who can cancel?\n\n  Answer: the buyer'), []);
+  // a question hidden in a comment, or shown as code, is not in the ledger
+  assert.deepEqual(open('<!-- - Who can cancel? -->'), []);
+  assert.deepEqual(open('```\n- Who can cancel?\n```'), []);
+  assert.deepEqual(open(''), []);
+});
+
+test('ready refuses an invariant with no gate, no id or a repeated id', () => {
+  const problems = (invariants) => checkConceptReady(readyConcept({ invariants })).problems;
+  assert.deepEqual(problems('- I1: A shipped order is never cancelled.'), ['Invariants: I1 has no gate: add a `Gate:` line naming the test or check that proves it']);
+  assert.equal(problems('- I1: Never cancelled.\n  Gate: none').length, 1);
+  assert.equal(problems('- I1: Never cancelled. Gate: tbd').length, 1);
+  assert.deepEqual(problems('- A shipped order is never cancelled.\n  Gate: test/orders.test.js'), [
+    'Invariants: "A shipped order is never cancelled." has no id: start it with I1:, I2: and so on, so the spec can map it to a gate',
+  ]);
+  assert.deepEqual(problems('- I1: One.\n  Gate: a\n- I1: Two.\n  Gate: b'), ['Invariants: I1 is used twice; give each invariant its own id']);
+  assert.deepEqual(problems('Nothing here is a list.'), ['Invariants: write each invariant as a list item (`- I1: ...` with a `Gate:` line), or "None." if nothing must stay true']);
+  assert.deepEqual(problems(''), ['Invariants: the section is empty: list what must always stay true, each with `Gate:`, or write "None." if nothing must']);
+  // "None." is a decision, and passes with a note
+  const none = checkConceptReady(readyConcept({ invariants: 'None.' }));
+  assert.equal(none.ok, true);
+  assert.match(none.notes[0], /Invariants: none listed/);
+  assert.deepEqual(invariantsOf('- **I3:** Bold id\n  Gate: x').map((i) => i.id), ['I3']);
+  assert.deepEqual(questionsOf('Prose first.\n\n- Q?\n  Answer: yes').map((q) => q.answer), ['yes']);
+});
+
+test('ready refuses a broken file: front matter, sections, fences, comments and look-alike headings', () => {
+  const base = readyConcept();
+  const p = (text) => checkConceptReady(text).problems;
+  assert.match(p(base.replace(/^---\nstatus: exploring\n---\n/, ''))[0], /must start with a front matter block/);
+  assert.match(p(base.replace('---\n\n# Cancel', '\n# Cancel'))[0], /never closes with `---`/);
+  assert.deepEqual(p(base.replace('status: exploring', 'status: done')), ['front matter: status "done" is not one of exploring, questions, ready, confirmed']);
+  assert.deepEqual(p(base.replace('status: exploring', 'status: exploring\nowner: zach')), ['front matter: "owner" is not a known field (only status)']);
+  assert.deepEqual(p(base.replace('status: exploring', '')), ['front matter: `status` is missing (one of exploring, questions, ready, confirmed)']);
+  assert.deepEqual(p(base.replace('## Traps\n', '')), ['Traps: the section is missing (## Traps: what could go wrong and how it would show)']);
+  assert.deepEqual(p(`${base}\n## Problem\n\nAgain.\n`), ['Problem: the section appears more than once; keep one']);
+  assert.match(p(base.replace('## Traps', '```\n## Traps'))[0], /code block that opens on line \d+ is never closed/);
+  assert.match(p(base.replace('## Parked\n', '## Parked\n\n<!-- later'))[0], /HTML comment that opens on line \d+ is never closed/);
+  assert.deepEqual(p(base.replace('## Traps', '# Traps')), [
+    'line 37 ("# Traps") looks like a concept heading but isn\'t one: write it as `## Traps` or reword it',
+    'Traps: the section is missing (## Traps: what could go wrong and how it would show)',
+  ]);
+  assert.match(p(base.replace('Buyers can\'t cancel', '(to fill in) Buyers can\'t cancel'))[0], /^Problem: still has a line to fill in/);
+  assert.match(checkConceptReady(null, { file: 'x/concept.md' }).problems[0], /x\/concept\.md is missing/);
+  // headings inside a fenced example don't count as sections
+  const fenced = base.replace('## Parked\n', '## Parked\n\n```md\n## Problem\n```\n');
+  assert.deepEqual(p(fenced), []);
+});
+
+test('setting the status keeps the rest of the file and its line endings', () => {
+  const crlf = readyConcept().replace(/\n/g, '\r\n');
+  const next = setConceptStatus(crlf, 'ready');
+  assert.equal(next, crlf.replace('status: exploring', 'status: ready'));
+  assert.equal(parseConcept(next).front.status, 'ready');
+  assert.throws(() => setConceptStatus(crlf, 'done'), /"done" is not a concept status/);
+  assert.throws(() => setConceptStatus('# no front matter', 'ready'), /no front matter block/);
+});
+
+// ---- the commands --------------------------------------------------------------
+
+test('concept ready writes status: ready only when it passes', () => {
+  const root = project();
+  const slug = withConcept(root, readyConcept({ questions: '- Who can cancel?' }));
+  const refused = runConceptReady(root, { slug, log: null });
+  assert.equal(refused.ok, false);
+  assert.match(refused.problems[0], /open question/);
+  assert.match(read(root), /^---\nstatus: exploring\n/);
+  writeFileSync(join(root, conceptFile(slug)), readyConcept());
+  const r = runConceptReady(root, { slug, log: null });
+  assert.equal(r.ok, true);
+  assert.equal(r.changed, true);
+  assert.match(read(root), /^---\nstatus: ready\n/);
+  assert.equal(runConceptReady(root, { slug, log: null }).changed, false);
+  assert.throws(() => runConceptReady(root, { slug: 'nope', log: null }), /no work item "nope"/);
+});
+
+test('only a person at a terminal confirms, and only a ready concept', async () => {
+  const root = project();
+  const slug = withConcept(root, readyConcept());
+  const config = testConfig();
+  await assert.rejects(runConceptConfirm(root, { slug, config, env: ENV, interactive: false, ask: async () => 'yes' }), /a person confirms the concept: run `sureship concept confirm cancel-order` yourself in a terminal/);
+  const none = fakeAsk([]);
+  await assert.rejects(runConceptConfirm(root, { slug, config, env: ENV, interactive: true, ask: none.ask, log: () => {} }), /says `status: exploring`: run `sureship concept ready cancel-order` first/);
+  writeFileSync(join(root, conceptFile(slug)), readyConcept({ status: 'ready', invariants: '- I1: never cancelled' }));
+  await assert.rejects(runConceptConfirm(root, { slug, config, env: ENV, interactive: true, ask: none.ask, log: () => {} }), /not ready to confirm:\n {2}- Invariants: I1 has no gate/);
+  assert.equal(none.asked.length, 0, 'nobody is asked about a concept that is not ready');
+  writeFileSync(join(root, conceptFile(slug)), readyConcept({ status: 'ready' }));
+  await assert.rejects(runConceptConfirm(root, { slug, config, env: ENV, interactive: true, ask: fakeAsk(['Ana', 'no']).ask, log: () => {} }), /nothing was confirmed/);
+  await assert.rejects(runConceptConfirm(root, { slug, config, env: ENV, interactive: true, ask: fakeAsk(['Ana\nEvil', 'yes']).ask, log: () => {} }), /one line/);
+  assert.equal(existsSync(join(root, '.sureship/work/cancel-order/confirmation.json')), false);
+  assert.match(read(root), /^---\nstatus: ready\n/);
+});
+
+test('confirm refuses before asking: no reviewer key, a key the settings do not list, no commit, no repository, unconfirmed rules', async () => {
+  const cases = [
+    [{ env: { GITHUB_REPOSITORY: REPO, HOME: mkdtempSync(join(tmpdir(), 'home-')) } }, /signed with the reviewer key, and there is none here/],
+    [{ env: { ...ENV, SURESHIP_SIGNING_KEY: OTHER_KEY.key.export({ format: 'pem', type: 'pkcs8' }) } }, new RegExp(`reviewer key here \\(${OTHER_KEY.keyId}\\) is not in reviewers.keys`)],
+    [{ project: { commit: false } }, /this repository has no commit yet/],
+    [{ project: { remote: false }, env: { SURESHIP_SIGNING_KEY: PEM, HOME: tmpdir() } }, /cannot tell which it is: add an origin remote/],
+    [{ project: { rules: renderRulesFile({ Stack: 'x' }, '## Rules\n') } }, /cannot start idea: the house rules in \.sureship\/rules\.md are not ready/],
+  ];
+  for (const [c, expected] of cases) {
+    const root = project(c.project);
+    const slug = withConcept(root, readyConcept({ status: 'ready' }));
+    const none = fakeAsk([]);
+    await assert.rejects(runConceptConfirm(root, { slug, config: testConfig(), env: c.env ?? ENV, interactive: true, ask: none.ask, log: () => {} }), expected);
+    assert.equal(none.asked.length, 0);
+    assert.match(read(root), /^---\nstatus: ready\n/);
+  }
+});
+
+test('confirm signs who, the commit and the digest, passes idea, and an edit makes it unconfirmed again', async () => {
+  const root = project();
+  const slug = withConcept(root, readyConcept());
+  runConceptReady(root, { slug, log: null });
+  const config = testConfig();
+  const { ask, asked } = fakeAsk(['', 'yes']);
+  const logs = [];
+  const r = await runConceptConfirm(root, { slug, config, env: ENV, interactive: true, ask, now: NOW, log: (l) => logs.push(l) });
+  assert.match(asked[0], /Type your name to confirm this concept \(Enter for Zach Owner\)/);
+  assert.match(read(root), /^---\nstatus: confirmed\n/);
+  const rec = JSON.parse(readFileSync(join(root, r.recFile), 'utf8'));
+  assert.deepEqual(validate(rec, confirmationSchema), []);
+  assert.equal(rec.by, 'Zach Owner');
+  assert.equal(rec.commit, execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim());
+  assert.equal(rec.at, NOW.toISOString());
+  assert.equal(rec.signature.keyId, KEY.keyId);
+  assert.match(logs.join('\n'), /confirmed by Zach Owner on [0-9a-f]{7}\. Commit/);
+  // the signature counts for this repository and these keys, and only as a concept confirmation
+  const keys = config.reviewers.keys;
+  assert.equal(conceptConfirmation(root, slug, { keys, repo: REPO }).confirmed, true);
+  assert.match(conceptConfirmation(root, slug, { keys, repo: 'o/other' }).reason, /does not count: its signature does not match/);
+  assert.equal(verifyVerdict(rec, REPO, keys).ok, false, 'a confirmation signature is not a verdict signature');
+  // the idea stage passed and holds
+  const work = loadWork(root, slug);
+  assert.equal(work.passed.idea.by, 'Zach Owner');
+  const ctx = { root };
+  assert.equal(stepHolds(itemForWork(root, work, ctx), 'idea', ctx).ok, true);
+  assert.equal(runConceptReady(root, { slug, log: null }).notes.at(-1), 'confirmed by Zach Owner and unchanged since');
+  await assert.rejects(runConceptConfirm(root, { slug, config, env: ENV, interactive: true, ask: fakeAsk([]).ask, log: () => {} }), /hasn't changed since: nothing to confirm/);
+
+  // editing the confirmed concept undoes the confirmation and the idea stage
+  writeFileSync(join(root, conceptFile(slug)), read(root).replace('Partial cancels.', 'Partial cancels, and gift orders.'));
+  const after = conceptConfirmation(root, slug, { keys, repo: REPO });
+  assert.equal(after.confirmed, false);
+  assert.match(after.reason, /changed after Zach Owner confirmed it/);
+  const held = stepHolds(itemForWork(root, loadWork(root, slug), ctx), 'idea', ctx);
+  assert.equal(held.ok, false);
+  assert.match(held.reason, /concept\.md changed after its check passed/);
+  await assert.rejects(runConceptConfirm(root, { slug, config, env: ENV, interactive: true, ask: fakeAsk([]).ask, log: () => {} }), /changed after Zach Owner confirmed it.*: run `sureship concept ready cancel-order` first/);
+  // ready again, then a new confirmation
+  const again = runConceptReady(root, { slug, log: null });
+  assert.equal(again.changed, true);
+  assert.match(read(root), /^---\nstatus: ready\n/);
+  await runConceptConfirm(root, { slug, config, env: ENV, interactive: true, ask: fakeAsk(['Ana', 'y']).ask, now: NOW, log: () => {} });
+  assert.equal(conceptConfirmation(root, slug, { keys, repo: REPO }).record.by, 'Ana');
+  assert.equal(stepHolds(itemForWork(root, loadWork(root, slug), ctx), 'idea', ctx).ok, true);
+});
+
+test('a confirmation that was edited, forged or moved does not count', async () => {
+  const root = project();
+  const slug = withConcept(root, readyConcept({ status: 'ready' }));
+  const config = testConfig();
+  const keys = config.reviewers.keys;
+  await runConceptConfirm(root, { slug, config, env: ENV, interactive: true, ask: fakeAsk(['Ana', 'yes']).ask, now: NOW, log: () => {} });
+  const recPath = join(root, '.sureship/work/cancel-order/confirmation.json');
+  const good = JSON.parse(readFileSync(recPath, 'utf8'));
+  const write = (rec) => writeFileSync(recPath, JSON.stringify(rec));
+  write({ ...good, by: 'Mallory' });
+  assert.match(conceptConfirmation(root, slug, { keys, repo: REPO }).reason, /the confirmation was edited after signing/);
+  write(signVerdict({ ...good, by: 'Mallory' }, REPO, OTHER_KEY, 'sureship/concept-confirmation@1'));
+  assert.match(conceptConfirmation(root, slug, { keys, repo: REPO }).reason, /not in reviewers\.keys/);
+  write({ ...good, extra: 1 });
+  assert.match(conceptConfirmation(root, slug, { keys, repo: REPO }).reason, /not a valid confirmation: .*extra: is not a known field/);
+  write({ ...good, file: '.sureship/work/other/concept.md' });
+  assert.match(conceptConfirmation(root, slug, { keys, repo: REPO }).reason, /confirms \.sureship\/work\/other\/concept\.md, not/);
+  writeFileSync(recPath, '{');
+  assert.match(conceptConfirmation(root, slug).reason, /is not valid JSON/);
+  write(good);
+  assert.equal(conceptConfirmation(root, slug, { keys, repo: REPO }).confirmed, true);
+  // a person who sets `status: confirmed` by hand confirms nothing: the digest no longer matches
+  const hand = withConcept(root, readyConcept({ status: 'confirmed' }), { slug: 'by-hand' });
+  assert.match(conceptConfirmation(root, hand).reason, /no person has confirmed it yet/);
+  assert.equal(runConceptReady(root, { slug: hand, log: null }).status, 'ready');
+});
+
+test('confirm and ready never write through a link', async () => {
+  const root = project();
+  const slug = withConcept(root, readyConcept({ status: 'ready' }));
+  const outside = join(mkdtempSync(join(tmpdir(), 'outside-')), 'concept.md');
+  writeFileSync(outside, readyConcept());
+  const file = join(root, conceptFile(slug));
+  execFileSync('rm', [file]);
+  symlinkSync(outside, file);
+  assert.match(runConceptReady(root, { slug, log: null }).problems[0], /not a plain file/);
+  await assert.rejects(runConceptConfirm(root, { slug, config: testConfig(), env: ENV, interactive: true, ask: fakeAsk([]).ask, log: () => {} }), /not a plain file/);
+  assert.match(readFileSync(outside, 'utf8'), /^---\nstatus: exploring\n/);
+});
+
+test('a work item on a path without the idea stage keeps the confirmation as a record only', async () => {
+  const root = project();
+  const slug = withConcept(root, readyConcept({ status: 'ready' }), { path: 'review-only' });
+  const r = await runConceptConfirm(root, { slug, config: testConfig(), env: ENV, interactive: true, ask: fakeAsk(['Ana', 'yes']).ask, now: NOW, log: () => {} });
+  assert.equal(r.ideaPassed, false);
+  assert.equal(loadWork(root, slug).passed, undefined);
+  assert.equal(conceptConfirmation(root, slug).confirmed, true);
+});
+
+test('concept ready and confirm through the CLI', () => {
+  const root = project();
+  const slug = withConcept(root, readyConcept({ questions: '- Open?' }));
+  const env = { ...process.env, GITHUB_REPOSITORY: REPO, CLAUDECODE: '', CI: '' };
+  const run = (...a) => spawnSync(process.execPath, [BIN, ...a], { cwd: root, encoding: 'utf8', env });
+  const bad = run('concept', 'ready', slug);
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /is not ready:\n {2}- Questions ledger: an open question: "Open\?"/);
+  const json = JSON.parse(run('concept', 'ready', slug, '--json').stdout);
+  assert.equal(json.ok, false);
+  writeFileSync(join(root, conceptFile(slug)), readyConcept());
+  const good = run('concept', 'ready', slug);
+  assert.equal(good.status, 0, good.stderr);
+  assert.match(good.stdout, /is ready to confirm/);
+  // no terminal here, so nobody can confirm
+  const confirm = run('concept', 'confirm', slug);
+  assert.equal(confirm.status, 1);
+  assert.match(confirm.stderr, /a person confirms the concept/);
+  assert.match(run('concept', 'nope').stderr, /use `sureship concept ready <name>`/);
+  assert.match(run('help').stdout, /sureship concept ready <name>/);
+  // a full-path work item starts with a concept, and its idea stage can't start before it passes
+  const work = loadWork(root, slug);
+  const ctx = { root };
+  assert.doesNotThrow(() => assertCanStart(itemForWork(root, work, ctx), 'idea', ctx));
+  assert.match(stepHolds(itemForWork(root, work, ctx), 'idea', ctx).reason, /idea is not done/);
+});

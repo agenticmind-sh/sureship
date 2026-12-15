@@ -78,8 +78,13 @@ test('work new uses the project path and the git user, and refuses paths not in 
   assert.equal(work.path, 'review-only');
   assert.equal(work.owner, 'Test Owner');
   assert.equal(work.title, 'dates');
-  assert.throws(() => runWorkNew(root, cfg, { slug: 'big', path: 'full', log: () => {} }), /planned but not in this version yet/);
+  assert.throws(() => runWorkNew(root, cfg, { slug: 'big', path: 'review-qa', log: () => {} }), /planned but not in this version yet/);
   assert.equal(existsSync(join(root, '.sureship/work/big')), false);
+  // the full path starts with the idea stage, and gets an empty concept to fill in
+  const full = runWorkNew(root, cfg, { slug: 'big', path: 'full', title: 'Big change', log: () => {} });
+  assert.equal(full.work.path, 'full');
+  assert.equal(full.concept, '.sureship/work/big/concept.md');
+  assert.match(readFileSync(join(root, full.concept), 'utf8'), /^---\nstatus: exploring\n---\n\n# Big change\n/);
 });
 
 test('status lists work folders and pull requests reviewed without one', () => {
@@ -165,15 +170,15 @@ test('on the full path, status waits on the concept, then on the spec, and notic
   const work = loadWork(root, 'big');
   const d = describeItem(itemForWork(root, work), work, { root });
   assert.equal(d.stage, 'idea');
-  assert.equal(d.waitsOn, '.sureship/work/big/concept.md to pass `sureship concept ready` (arrives in 0.3)');
-  assert.match(d.note, /full path needs idea, spec, qa, which this version can't run yet/);
+  assert.equal(d.waitsOn, '.sureship/work/big/concept.md to pass `sureship concept ready big`, then a person to run `sureship concept confirm big`');
+  assert.match(d.note, /full path needs spec, qa, which this version can't run yet/);
   assert.throws(() => recordPass(root, 'big', 'idea'), /concept\.md is missing/);
   writeFileSync(join(root, '.sureship/work/big/concept.md'), '# Concept\n');
   assert.throws(() => recordPass(root, 'big', 'spec'), /cannot start spec: idea is not done/, 'spec refuses before idea');
   recordPass(root, 'big', 'idea', { now: NOW });
   assert.equal(describeItem(itemForWork(root, loadWork(root, 'big')), work, { root }).stage, 'spec');
   writeFileSync(join(root, '.sureship/work/big/concept.md'), '# Concept, edited\n');
-  assert.equal(describeItem(itemForWork(root, loadWork(root, 'big')), work, { root }).waitsOn, '.sureship/work/big/concept.md changed after its check passed: check it again');
+  assert.equal(describeItem(itemForWork(root, loadWork(root, 'big')), work, { root }).waitsOn, '.sureship/work/big/concept.md changed after its check passed: run `sureship concept ready big` and have a person confirm it again');
   assert.throws(() => recordPass(root, 'big', 'build'), /not a stage that passes on a file/);
 });
 

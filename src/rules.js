@@ -51,7 +51,7 @@ const HEADING_RE = /^ {0,3}##[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/;
  * section the digest doesn't see. `unclosedComment` is the line of an HTML comment that never
  * closes, which hides everything after it from a reader.
  */
-function scan(text) {
+export function scan(text, lookAlike = SECTION_NAMES) {
   const raw = String(text);
   const eol = /\r\n/.test(raw) ? '\r\n' : '\n';
   const lines = raw.replace(/\r\n?/g, '\n').split('\n');
@@ -88,7 +88,7 @@ function scan(text) {
       const startsParagraph = i === 0 || !lines[i - 1].trim() || /^ {0,3}(#|`{3}|~{3})/.test(lines[i - 1]);
       const setext = !h1 && startsParagraph && /^ {0,3}(=+|-+)[ \t]*$/.test(lines[i + 1] ?? '') && !/^ {0,3}([-*+]|\d+[.)])[ \t]/.test(line) ? line.trim() : null;
       const text = (h1 ? h1[1] : setext ?? '').trim().toLowerCase();
-      if (text && SECTION_NAMES.some((n) => n.toLowerCase() === text)) odd.push({ line: i + 1, text: line.trim() });
+      if (text && lookAlike.some((n) => n.toLowerCase() === text)) odd.push({ line: i + 1, text: line.trim() });
     }
   }
   // an HTML comment hides the rest of the file only when `<!--` starts a line outside code
@@ -113,7 +113,7 @@ function split(text) {
 }
 
 /** A section's body as the digest sees it: no trailing spaces, no blank lines at either end. */
-function normalize(lines) {
+export function normalize(lines) {
   const out = lines.map((l) => l.replace(/\s+$/, ''));
   while (out.length && out[0] === '') out.shift();
   while (out.length && out[out.length - 1] === '') out.pop();
@@ -121,7 +121,7 @@ function normalize(lines) {
 }
 
 /** What a reader sees: the body without HTML comments. */
-function visible(body) {
+export function visible(body) {
   return body.replace(/<!--[\s\S]*?(-->|$)/g, '').trim();
 }
 

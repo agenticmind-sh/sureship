@@ -15,6 +15,7 @@ import { prepareReview, submitReview } from './commands/review.js';
 import { runKeysNew, runKeysShow } from './commands/keys.js';
 import { statusRows, renderStatus } from './commands/status.js';
 import { runWorkNew, runWorkLink } from './commands/work.js';
+import { runConceptReady, renderConceptReady, runConceptConfirm } from './commands/concept.js';
 import { runDoctor, renderDoctor } from './commands/doctor.js';
 import { runQa } from './commands/qa.js';
 import { verifyDeploy, renderVerify } from './commands/verify-deploy.js';
@@ -38,6 +39,12 @@ Usage:
       Exits 0 only when every house-rule section is filled in and a person confirmed them.
   sureship rules confirm [--by <name>]
       Confirm the house rules as they are now. Asks at a terminal; never from a script.
+  sureship concept ready <name> [--json]
+      Exits 0 only when the work item's concept has every section, no open question and a
+      gate for every invariant. Records \`status: ready\` when it passes.
+  sureship concept confirm <name> [--by <name>]
+      A person confirms the concept: who, the commit and a digest of the file, signed with
+      the reviewer key. Asks at a terminal; never from a script. Passes the idea stage.
   sureship review prepare <pr>
       Gather what a fresh reviewer needs into .sureship/state/pr-<n>.context.json.
   sureship gates [--pr <n>] [--only a,b]
@@ -62,8 +69,9 @@ Usage:
       request merged it there through a signed review. Exits 1 with the reason otherwise.
       In GitHub Actions the SHA and branch default to the run's. SURESHIP_DEPLOY_KEYS pins
       the reviewer keys the deploy trusts. Needs no checkout.
-  sureship work new <name> [--title <text>] [--pr <n>] [--owner <name>] [--path review-only]
-      Start a work item in .sureship/work/<name>/, committed with the code.
+  sureship work new <name> [--title <text>] [--pr <n>] [--owner <name>] [--path review-only|full]
+      Start a work item in .sureship/work/<name>/, committed with the code. On the full
+      path it starts with a concept to fill in.
   sureship work link <name> <pr>
       Tie a work item to its pull request.
   sureship status [--offline] [--json]
@@ -208,6 +216,26 @@ async function main(argv) {
         return 0;
       }
       throw new Error('use `sureship rules check` or `sureship rules confirm`');
+    }
+    case 'concept': {
+      const [sub, slug] = rest;
+      if (sub === 'ready') {
+        const r = runConceptReady(root, { slug, log: null });
+        if (args.json) console.log(JSON.stringify({ file: r.file, ok: r.ok, status: r.status, changed: r.changed, problems: r.problems, notes: r.notes }, null, 2));
+        else (r.ok ? console.log : console.error)(renderConceptReady(r));
+        return r.ok ? 0 : 1;
+      }
+      if (sub === 'confirm') {
+        const interactive = personAtTerminal();
+        const rl = interactive ? createInterface({ input: process.stdin, output: process.stdout }) : null;
+        try {
+          await runConceptConfirm(root, { slug, by: typeof args.by === 'string' ? args.by : undefined, interactive, ask: rl ? (p) => rl.question(p) : null });
+        } finally {
+          rl?.close();
+        }
+        return 0;
+      }
+      throw new Error('use `sureship concept ready <name>` or `sureship concept confirm <name>`');
     }
     case 'check': {
       const gh = github(root);
