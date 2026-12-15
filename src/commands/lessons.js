@@ -4,8 +4,6 @@
 // into lessons, and a mistake found on two pull requests into a draft rule for a person to
 // accept with `sureship retro accept <topic>` or keep out with `sureship retro reject <topic>`.
 
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
-import { join, dirname } from 'node:path';
 import {
   loadLessons,
   matchLessons,
@@ -23,7 +21,7 @@ import {
   DRAFTS_FILE,
 } from '../lessons.js';
 import { findVerdicts, SEVERITIES } from '../verdict.js';
-import { insideProject } from '../tree.js';
+import { insideProject, readPlainText, writePlainText } from '../tree.js';
 import { tryGit } from '../git.js';
 
 export function runLessonsMatch(root, files) {
@@ -192,7 +190,7 @@ export function addRule(text, line) {
     lines.push('', RULES_HEADING, '', 'Rules that review found broken on more than one pull request, accepted by a person.', '', line);
     return lines.join('\n') + '\n';
   }
-  let end = lines.findIndex((l, i) => i > at && /^#{1,2} /.test(l));
+  let end = lines.findIndex((l, i) => i > at && /^ {0,3}#{1,2}[ \t]/.test(l));
   if (end === -1) end = lines.length;
   while (end > at + 1 && lines[end - 1].trim() === '') end -= 1;
   lines.splice(end, 0, line);
@@ -220,12 +218,10 @@ export function runRetroDecide(root, config, { topic, decision, by, now = new Da
     if (lessonErrors.length) throw new Error(`some lessons can't be read: fix them first (\`sureship lessons check\`): ${lessonErrors.join('; ')}`);
     const newest = lessons.filter((l) => l.topic === topic).sort((a, b) => b.date.localeCompare(a.date))[0];
     if (newest) d.rule = newest.rule;
-    const path = join(root, config.rules);
-    mkdirSync(dirname(path), { recursive: true });
-    const text = existsSync(path) ? readFileSync(path, 'utf8') : '# Review rules for this project\n';
+    const text = readPlainText(root, config.rules) ?? '# Review rules for this project\n'; // never through a link
     const scope = d.paths.length ? ` Applies to ${d.paths.join(', ')}.` : '';
     const line = `- ${oneLine(d.rule, 240)}${scope} (topic ${d.topic}, seen on ${d.seenOn.map((n) => `#${n}`).join(', ')})`;
-    writeFileSync(path, addRule(text, line));
+    writePlainText(root, config.rules, addRule(text, line));
   }
   d.status = status;
   d.decided = `${now.toISOString().slice(0, 10)} by ${oneLine(who, 60)}`;

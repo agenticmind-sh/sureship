@@ -7,6 +7,8 @@ import { join } from 'node:path';
 import { assertValid } from './schema.js';
 import { PATHS, SUPPORTED_PATHS } from './state.js';
 import { parsePublicKey, keyIdOf } from './signing.js';
+import { insideProject } from './tree.js';
+import { DEFAULT_RULES_FILE } from './rules.js';
 
 export const CONFIG_FILE = '.sureship/config.json';
 export const CHECK_CONTEXT = 'sureship/verdict';
@@ -168,4 +170,10 @@ export function loadConfig(root = process.cwd()) {
     throw new Error(`No ${CONFIG_FILE} in ${root}. Run \`npx sureship init\` first.`);
   }
   return parseConfigText(readFileSync(file, 'utf8'), file);
+}
+
+/** The rule file the settings name, or the default. Broken settings are an error: they decide the file. */
+export function rulesFileOf(root) {
+  if (!existsSync(join(root, CONFIG_FILE))) return DEFAULT_RULES_FILE;
+  return insideProject(loadConfig(root).rules || DEFAULT_RULES_FILE);
 }

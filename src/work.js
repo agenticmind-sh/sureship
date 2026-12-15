@@ -11,6 +11,7 @@ import { join, dirname } from 'node:path';
 import { assertValid } from './schema.js';
 import { PATHS, STAGE_INFO, SUPPORTED_PATHS, newItem, loadItem, itemPr, nextStep, stepHolds, syncBuild, markDone, assertCanStart, saveItem, short } from './state.js';
 import { projectTree, digestOf, hasCommit } from './tree.js';
+import { rulesFileOf } from './config.js';
 import { execFileSync } from 'node:child_process';
 
 export const WORK_DIR = '.sureship/work';
@@ -206,13 +207,14 @@ export function itemForWork(root, work, ctx = { root }) {
  * Record that a stage's file passed its check: in the cache and, committed, in work.json.
  * This is what the stage checks (concept, spec, qa) call once they pass.
  */
-export function recordPass(root, slug, step, { file, by = null, now = new Date() } = {}) {
+export function recordPass(root, slug, step, { file, by = null, now = new Date(), rulesFile } = {}) {
   const info = STAGE_INFO[step];
   if (info?.binds !== 'file') throw new Error(`${step} is not a stage that passes on a file`);
   const work = loadWork(root, slug);
   if (!work) throw new Error(`no work item "${slug}"`);
   const rel = file || workFile(slug, info.file);
-  const ctx = { root };
+  // the idea stage reads the house rules from the file the settings name
+  const ctx = { root, rulesFile: rulesFile ?? (step === 'idea' ? rulesFileOf(root) : undefined) };
   const item = itemForWork(root, work, ctx);
   assertCanStart(item, step, ctx); // out of order is refused before anything is read
   const buf = projectTree(root).read(rel);

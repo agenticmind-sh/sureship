@@ -4,7 +4,7 @@ import { mkdtempSync, readdirSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PATHS, STAGES, syncBuild, newItem, nextStep, remainingSteps, assertCanStart, markDone, markFailed, moveToCommit, reconcile, saveItem, loadItem } from '../src/state.js';
-import { SHA, SHA2 } from './helpers.js';
+import { SHA, SHA2, confirmedRules } from './helpers.js';
 
 test('each path is a fixed order of steps', () => {
   assert.deepEqual(PATHS['review-only'], ['review', 'merge']);
@@ -45,7 +45,7 @@ test('steps not on the path are refused', () => {
 // Files for the file stages, with digests that tests can change to mimic an edit.
 function files(over = {}) {
   const map = { '.sureship/work/w/concept.md': 'sha256:' + '1'.repeat(64), '.sureship/work/w/spec.md': 'sha256:' + '2'.repeat(64), '.sureship/releases/r/qa.md': 'sha256:' + '3'.repeat(64), ...over };
-  return { map, ctx: { digestOf: (rel) => map[rel] ?? null } };
+  return { map, ctx: { digestOf: (rel) => map[rel] ?? null, rulesText: confirmedRules() } };
 }
 const FILE_OF = { idea: '.sureship/work/w/concept.md', spec: '.sureship/work/w/spec.md', qa: '.sureship/releases/r/qa.md' };
 
@@ -205,4 +205,15 @@ test('state saves atomically and loads back', () => {
   saveItem(root, item);
   assert.deepEqual(loadItem(root, 'pr-9'), item);
   assert.deepEqual(readdirSync(join(root, '.sureship/state')), ['pr-9.json']);
+});
+
+test('idea refuses to start until the house rules are filled in and confirmed', () => {
+  const { ctx } = files();
+  const item = newItem('w', 'full', SHA);
+  const unconfirmed = confirmedRules().replace(/^Confirmed by .*$/m, 'Not confirmed yet.');
+  assert.throws(() => assertCanStart(item, 'idea', { ...ctx, rulesText: unconfirmed }), /cannot start idea: the house rules in \.sureship\/rules\.md are not ready: not confirmed/);
+  assert.throws(() => markDone(item, 'idea', { file: FILE_OF.idea }, { ...ctx, rulesText: null }), /rules\.md is missing/);
+  assert.throws(() => assertCanStart(item, 'idea', { ...ctx, rulesText: confirmedRules().replace('PostgreSQL', 'SQLite') }), /changed after Ana confirmed them/);
+  assert.throws(() => assertCanStart(item, 'idea'), /needs the project folder to read the house rules/);
+  assert.doesNotThrow(() => assertCanStart(item, 'idea', ctx));
 });

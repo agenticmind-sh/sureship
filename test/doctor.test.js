@@ -6,7 +6,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { runInit, workflowYaml } from '../src/commands/init.js';
+import { runInit, workflowYaml, RULES_TEMPLATE } from '../src/commands/init.js';
+import { confirmedRules } from './helpers.js';
+import { createWork } from '../src/work.js';
 import { runDoctor, renderDoctor, checkWorkflow } from '../src/commands/doctor.js';
 import { GitHub } from '../src/github.js';
 import { generateSigningKey } from '../src/signing.js';
@@ -30,6 +32,7 @@ function healthy() {
   writeFileSync(join(root, 'package.json'), JSON.stringify({ scripts: { test: 'node --test' } }));
   const env = { SURESHIP_SIGNING_KEY_FILE: keyFile(), HOME: root };
   runInit(root, { env, log: () => {} });
+  writeFileSync(join(root, '.sureship/rules.md'), confirmedRules()); // a person filled in and confirmed the house rules
   return { root, env };
 }
 
@@ -74,7 +77,21 @@ test('a repo set up by init, with the check required, has nothing to fix', async
   const results = await runDoctor({ root, gh: gh(root), env });
   assert.deepEqual(results.filter((r) => r.status !== 'ok'), [], renderDoctor(results));
   assert.match(renderDoctor(results), /^sureship doctor: everything is set up/);
+  assert.match(renderDoctor(results), /ok    house rules: \.sureship\/rules\.md is filled in and confirmed by Ana on 2026-12-15/);
   assert.match(renderDoctor(results), /ok    branch main: sureship\/verdict is a required check on main/);
+});
+
+test('house rules left to fill in are only worth knowing until a work item needs the idea stage', async () => {
+  const { root, env } = healthy();
+  writeFileSync(join(root, '.sureship/rules.md'), RULES_TEMPLATE);
+  const plain = (await runDoctor({ root, env })).find((r) => r.area === 'house rules');
+  assert.equal(plain.status, 'skip');
+  assert.match(plain.reason, /Stack: still has a line to fill in.*Reviews don't need them; the idea stage will/);
+  createWork(root, { slug: 'booking', path: 'full' });
+  const full = (await runDoctor({ root, env })).find((r) => r.area === 'house rules');
+  assert.equal(full.status, 'warn');
+  assert.match(full.reason, /work item "booking" can't start the idea stage until they are confirmed/);
+  assert.match(full.fix, /sureship rules confirm/);
 });
 
 test('missing or broken settings', async () => {

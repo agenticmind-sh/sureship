@@ -10,6 +10,10 @@ import { CONFIG_FILE, CHECK_CONTEXT, parseConfigText } from '../config.js';
 import { loadSigningKey } from '../signing.js';
 import { WORKFLOW_FILE } from './init.js';
 import { runLessonsCheck } from './lessons.js';
+import { checkRules, DEFAULT_RULES_FILE } from '../rules.js';
+import { insideProject, readPlainText } from '../tree.js';
+import { PATHS } from '../state.js';
+import { listWork } from '../work.js';
 import { tryGit } from '../git.js';
 
 const OK = 'ok';
@@ -166,6 +170,40 @@ export function checkLessons(root) {
   return [result('lessons', WARN, `${n} problem${n === 1 ? '' : 's'} in .sureship/lessons/, starting with: ${r.problems[0]}`, 'run `sureship lessons check` and fix what it lists')];
 }
 
+/** What waits on the house rules: the settings' path when it has an idea stage, and work items that do. */
+function ideaWork(root, config) {
+  const out = [];
+  if (config?.path && PATHS[config.path]?.includes('idea')) out.push(`new work on the ${config.path} path`);
+  const items = listWork(root, { onError: () => {} }).filter((w) => PATHS[w.path].includes('idea'));
+  if (items.length) out.push(`work item${items.length === 1 ? '' : 's'} ${items.slice(0, 3).map((w) => `"${w.slug}"`).join(', ')}${items.length > 3 ? ` and ${items.length - 3} more` : ''}`);
+  return out;
+}
+
+/** Whether the house rules are filled in and confirmed. Only new work (idea) waits for them, so this only warns. */
+export function checkHouseRules(root, config) {
+  let file = DEFAULT_RULES_FILE;
+  try {
+    file = insideProject(config?.rules || DEFAULT_RULES_FILE);
+  } catch {
+    return [result('house rules', WARN, `the rules file "${config.rules}" is not inside the project`, 'set "rules" in the settings to a file inside the project')];
+  }
+  let text = null;
+  try {
+    text = readPlainText(root, file);
+  } catch (e) {
+    return [result('house rules', WARN, e.message, `make ${file} a plain file inside the project`)];
+  }
+  const r = checkRules(text, { file });
+  if (r.ok) return [result('house rules', OK, `${file} is filled in and confirmed by ${r.parsed.confirmation.by} on ${r.parsed.confirmation.date}`)];
+  const n = r.problems.length;
+  const fix = 'run `sureship rules check`, fill in what it lists, then a person runs `sureship rules confirm`';
+  const what = `${file}: ${r.problems[0]}${n > 1 ? ` (and ${n - 1} more)` : ''}`;
+  // only work that starts at the idea stage needs them; reviews never do
+  const waiting = ideaWork(root, config);
+  if (!waiting.length) return [result('house rules', SKIP, `${what}. Reviews don't need them; the idea stage will`, fix)];
+  return [result('house rules', WARN, `${what}. ${waiting.join(', ')} can't start the idea stage until they are confirmed`, fix)];
+}
+
 const REQUIRED = `whether ${CHECK_CONTEXT} is required on GitHub`;
 const unverified = (r, what = REQUIRED) => ({ ...r, unverified: what });
 
@@ -241,6 +279,7 @@ export async function runDoctor({ root, gh = null, ghError = null, env = process
   if (s.config) results.push(...checkKeys(s.config, env));
   results.push(...checkIgnore(root));
   results.push(...checkLessons(root));
+  if (s.config) results.push(...checkHouseRules(root, s.config));
   if (!s.config) results.push(unverified(result('github', SKIP, 'GitHub was not checked, because the settings could not be read')));
   else if (!gh) results.push(unverified(result('github', SKIP, `GitHub was not checked: ${ghError || 'no access'}`, `run doctor again with GitHub access to check that ${CHECK_CONTEXT} is required`)));
   else results.push(...(await checkGitHub(gh, s.config, s.raw, wf.file, wf.text)));

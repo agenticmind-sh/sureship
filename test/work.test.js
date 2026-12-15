@@ -8,11 +8,11 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createWork, linkWork, loadWork, listWork, listItems, workForPr, itemForWork, itemForPr, describeItem, assertSlug, workFile, recordPass } from '../src/work.js';
 import { insideProject } from '../src/tree.js';
-import { newItem, saveItem, loadItem, markDone, markFailed, moveToCommit } from '../src/state.js';
+import { newItem, saveItem, loadItem, markDone, markFailed, moveToCommit, assertCanStart } from '../src/state.js';
 import { statusRows, renderStatus } from '../src/commands/status.js';
 import { runWorkNew } from '../src/commands/work.js';
 import { prepareReview, submitReview } from '../src/commands/review.js';
-import { config as testConfig, FakeGitHub, pr, SHA, SHA2, KEY, KEYS_SETTING } from './helpers.js';
+import { config as testConfig, FakeGitHub, pr, SHA, SHA2, KEY, KEYS_SETTING, confirmedRules } from './helpers.js';
 
 const BIN = fileURLToPath(new URL('../src/cli.js', import.meta.url));
 const NOW = new Date('2026-12-15T12:00:00Z');
@@ -24,6 +24,7 @@ function project() {
   execFileSync('git', ['config', 'user.email', 't@example.com'], { cwd: root });
   mkdirSync(join(root, '.sureship'));
   writeFileSync(join(root, '.sureship/config.json'), JSON.stringify({ version: 1, reviewers: { keys: KEYS_SETTING } }));
+  writeFileSync(join(root, '.sureship/rules.md'), confirmedRules());
   return root;
 }
 
@@ -297,7 +298,42 @@ test('stage files are read only inside the project, and never through a link', (
   symlinkSync('/etc/hostname', join(root, '.sureship/work/big/concept.md'));
   assert.throws(() => recordPass(root, 'big', 'idea'), /not a plain file/);
   const item = newItem('big', 'full', null);
-  assert.throws(() => markDone(item, 'idea', { file: 'concept.md', digest: 'sha256:' + '1'.repeat(64) }), /must be inside \.sureship\//);
+  assert.throws(() => markDone(item, 'idea', { file: 'concept.md', digest: 'sha256:' + '1'.repeat(64) }, { rulesText: confirmedRules() }), /must be inside \.sureship\//);
+});
+
+test('idea refuses to start until the house rules are filled in and confirmed', () => {
+  const root = project();
+  createWork(root, { slug: 'big', path: 'full' });
+  writeFileSync(join(root, '.sureship/work/big/concept.md'), '# Concept\n');
+  const rules = join(root, '.sureship/rules.md');
+  const good = readFileSync(rules, 'utf8');
+  writeFileSync(rules, good.replace(/^Confirmed by .*$/m, 'Not confirmed yet.'));
+  assert.throws(() => recordPass(root, 'big', 'idea'), /cannot start idea: the house rules in \.sureship\/rules\.md are not ready: not confirmed/);
+  writeFileSync(rules, good.replace('PostgreSQL', 'MySQL')); // edited after it was confirmed
+  assert.throws(() => recordPass(root, 'big', 'idea'), /changed after Ana confirmed them/);
+  rmSync(rules);
+  assert.throws(() => recordPass(root, 'big', 'idea'), /rules\.md is missing/);
+  // the settings can name another rule file
+  mkdirSync(join(root, 'docs'));
+  writeFileSync(join(root, 'docs/house.md'), good);
+  assert.throws(() => recordPass(root, 'big', 'idea'), /rules\.md is missing/);
+  writeFileSync(join(root, '.sureship/config.json'), JSON.stringify({ version: 1, reviewers: { keys: KEYS_SETTING }, rules: 'docs/house.md' }));
+  recordPass(root, 'big', 'idea', { now: NOW });
+  assert.equal(loadWork(root, 'big').passed.idea.file, '.sureship/work/big/concept.md');
+  // and nothing later on the chain asks for them
+  writeFileSync(join(root, '.sureship/work/big/spec.md'), '# Spec\n');
+  assert.doesNotThrow(() => recordPass(root, 'big', 'spec'));
+});
+
+test('a review needs no house rules: review-only work runs without a rule file', () => {
+  const root = project();
+  rmSync(join(root, '.sureship/rules.md'));
+  const { work } = createWork(root, { slug: 'small-fix', path: 'review-only', now: NOW });
+  const ctx = { root };
+  const item = itemForWork(root, work, ctx);
+  assert.doesNotThrow(() => assertCanStart(item, 'review', ctx));
+  // and the idea gate reads nothing it isn't asked for: a full-path item still needs them
+  assert.throws(() => assertCanStart(newItem('big', 'full', null), 'idea', ctx), /rules\.md is missing/);
 });
 
 test('work and status through the CLI', () => {

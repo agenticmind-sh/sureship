@@ -14,7 +14,7 @@ import { saveItem, moveToCommit, markDone, markFailed, assertCanStart, syncBuild
 import { itemForPr } from '../work.js';
 import { loadSigningKey, signVerdict } from '../signing.js';
 import { loadLessons, matchLessons } from '../lessons.js';
-import { projectTree } from '../tree.js';
+import { projectTree, plainFile } from '../tree.js';
 import { tryGit } from '../git.js';
 
 /** The reviewer's signing key, checked against the settings so a verdict is never posted that the check would ignore. */
@@ -54,7 +54,6 @@ export async function prepareReview({ root, config, gh, number, log = console.lo
   syncBuild(item, ctx);
   assertCanStart(item, 'review', ctx);
   const files = await gh.listFiles(number);
-  const rulesFile = join(root, config.rules);
   // only the lessons whose paths the change touches, read from the base branch so the pull
   // request can't hide or add lessons for its own review
   const base = baseTree(root, pr.baseRef);
@@ -71,7 +70,7 @@ export async function prepareReview({ root, config, gh, number, log = console.lo
     headSha: pr.headSha,
     files,
     diffCommand: `git fetch origin ${pr.baseRef} && git diff origin/${pr.baseRef}...${pr.headSha}`,
-    rulesFile: existsSync(rulesFile) ? config.rules : null,
+    rulesFile: plainRules(root, config.rules, log),
     requiredGates: requiredGatesFor(config, files).map((g) => ({ name: g.name, run: g.run })),
     sensitiveFiles: filterFiles(files, config.risk.humanSignoff),
     lessons,
@@ -128,4 +127,14 @@ export async function submitReview({ root, config, gh, number, verdictFile, sign
   saveItem(root, item);
   log(`sureship review: posted the ${verdict.decision === 'ship' ? 'clean' : 'changes-needed'} review for ${short(pr.headSha)}, signed with key ${key.keyId}: ${comment?.html_url || ''}`);
   return { verdict, comment };
+}
+
+/** The rule file for the reviewer, only when it is a plain file inside the project, never through a link. */
+function plainRules(root, rel, log = () => {}) {
+  try {
+    return plainFile(root, rel) ? rel : null;
+  } catch (e) {
+    log(`sureship review: the project's rules were left out of the review: ${e.message}`);
+    return null;
+  }
 }

@@ -1,6 +1,6 @@
 // A small JSON-shape validator, so Sureship has no runtime dependencies.
 // A schema is a plain object: { type, required, properties, items, enum, pattern,
-// min, max, minLength, additionalProperties }. It returns a list of readable errors.
+// min, max, minLength, maxLength, additionalProperties }. It returns a list of readable errors.
 
 function typeOf(v) {
   if (Array.isArray(v)) return 'array';
@@ -31,6 +31,9 @@ export function validate(value, schema, path = '$') {
     }
     if (schema.minLength != null && value.length < schema.minLength) {
       errors.push(`${path}: must be at least ${schema.minLength} characters`);
+    }
+    if (schema.maxLength != null && value.length > schema.maxLength) {
+      errors.push(`${path}: must be at most ${schema.maxLength} characters`);
     }
   }
   if (typeof value === 'number') {

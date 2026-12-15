@@ -4,7 +4,10 @@ import { parseArgs, prNumber } from './args.js';
 import { loadConfig } from './config.js';
 import { GitHub, resolveRepo, resolveToken } from './github.js';
 import { repoRoot } from './git.js';
+import { createInterface } from 'node:readline/promises';
 import { runInit } from './commands/init.js';
+import { runInterview, questionsFor, recommended, LITE_LIMIT } from './interview.js';
+import { runRulesCheck, renderRulesCheck, runRulesConfirm, personAtTerminal } from './commands/rules.js';
 import { runCheck } from './commands/check.js';
 import { runMerge, Refused } from './commands/merge.js';
 import { runGatesCommand } from './commands/gates.js';
@@ -23,7 +26,18 @@ const HELP = `sureship ${VERSION}: ship only what's proven
 
 Usage:
   sureship init [--mode enforce|warn|off] [--base <branch>] [--dry-run] [--force]
-      Set up this repo: settings, review rules and the GitHub workflow.
+      Set up this repo: settings, the rule file and the GitHub workflow.
+  sureship init --new [--answers <file.json>] [--slug <name>] [--dry-run]
+      A new project: ask up to ten questions (more for a team product or a large system),
+      write the house rules from the answers and the first concept. --answers reads them
+      from a file instead; \`init --new --questions\` prints the questions as JSON.
+  sureship init --from-code [--dry-run]
+      A project with code: draft the house rules (stack, naming, folders, migrations, brand,
+      off-limits) from what is there, for a person to read and confirm.
+  sureship rules check [--json]
+      Exits 0 only when every house-rule section is filled in and a person confirmed them.
+  sureship rules confirm [--by <name>]
+      Confirm the house rules as they are now. Asks at a terminal; never from a script.
   sureship review prepare <pr>
       Gather what a fresh reviewer needs into .sureship/state/pr-<n>.context.json.
   sureship gates [--pr <n>] [--only a,b]
@@ -69,6 +83,28 @@ Verdicts are signed with SURESHIP_SIGNING_KEY, SURESHIP_SIGNING_KEY_FILE or
 ~/.config/sureship/signing-key.pem. Only signed verdicts count.
 `;
 
+/** The onboarding interview at a terminal. Enter takes the recommended answer. */
+async function interview() {
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    console.log('A few questions about the project. Press Enter to take the recommended answer.\n');
+    let n = 0;
+    return await runInterview({
+      ask: async (q, rec) => {
+        n += 1;
+        const lines = [`${n}. ${q.ask}`];
+        if (q.hint) lines.push(`   ${q.hint}`);
+        if (q.options) lines.push(...Object.entries(q.options).map(([k, label]) => `   ${k}: ${label}${k === rec ? ' (recommended)' : ''}`));
+        else if (rec) lines.push(`   Recommended: ${rec}`);
+        console.log(lines.join('\n'));
+        return rl.question('> ');
+      },
+    });
+  } finally {
+    rl.close();
+  }
+}
+
 function github(root) {
   const repo = resolveRepo(process.env, root);
   if (!repo) throw new Error('cannot tell which GitHub repo this is: set GITHUB_REPOSITORY=owner/name or add an origin remote');
@@ -78,7 +114,7 @@ function github(root) {
 }
 
 async function main(argv) {
-  const args = parseArgs(argv, { boolean: ['dryRun', 'force', 'post', 'help', 'offline', 'json'] });
+  const args = parseArgs(argv, { boolean: ['dryRun', 'force', 'post', 'help', 'offline', 'json', 'new', 'fromCode', 'questions'] });
   const [cmd, ...rest] = args._;
   if (args.version && cmd !== 'qa') return console.log(VERSION); // qa takes --version <v> for the release
   if (!cmd || args.help || cmd === 'help') return console.log(HELP);
@@ -128,8 +164,50 @@ async function main(argv) {
 
   switch (cmd) {
     case 'init': {
-      runInit(root, { mode: args.mode, base: args.base, dryRun: Boolean(args.dryRun), force: Boolean(args.force) });
+      const str = (v, name) => {
+        if (v === undefined) return undefined;
+        if (typeof v !== 'string') throw new Error(`--${name} needs a value`);
+        return v;
+      };
+      let answers = null;
+      if (args.new) {
+        const file = str(args.answers, 'answers');
+        const given = file ? JSON.parse(readFileSync(file, 'utf8')) : {};
+        if (!given || typeof given !== 'object' || Array.isArray(given)) throw new Error(`${file} must hold a JSON object of answers (see \`sureship init --new --questions\`)`);
+        if (args.questions) {
+          const size = typeof given.size === 'string' ? given.size : 'side';
+          const qs = questionsFor(size).map((q) => ({ key: q.key, ask: q.ask, hint: q.hint, options: q.options, recommended: recommended(q, given), required: Boolean(q.required) }));
+          console.log(JSON.stringify({ track: size, limit: size === 'side' ? LITE_LIMIT : null, questions: qs }, null, 2));
+          return 0;
+        }
+        if (file) answers = (await runInterview({ given })).answers;
+        else if (personAtTerminal()) answers = (await interview()).answers;
+        else throw new Error('init --new asks questions: run it in a terminal, or pass --answers <file.json> (see `sureship init --new --questions`)');
+      } else if (args.answers !== undefined || args.questions) {
+        throw new Error('--answers and --questions go with --new');
+      }
+      runInit(root, { mode: args.mode, base: args.base, dryRun: Boolean(args.dryRun), force: Boolean(args.force), answers, fromCode: Boolean(args.fromCode), slug: str(args.slug, 'slug') });
       return 0;
+    }
+    case 'rules': {
+      const [sub] = rest;
+      if (sub === 'check') {
+        const r = runRulesCheck(root);
+        if (args.json) console.log(JSON.stringify({ file: r.file, ok: r.ok, filled: r.filled, confirmed: r.confirmed, confirmation: r.parsed?.confirmation ?? null, problems: r.problems, notes: r.notes }, null, 2));
+        else (r.ok ? console.log : console.error)(renderRulesCheck(r));
+        return r.ok ? 0 : 1;
+      }
+      if (sub === 'confirm') {
+        const interactive = personAtTerminal();
+        const rl = interactive ? createInterface({ input: process.stdin, output: process.stdout }) : null;
+        try {
+          await runRulesConfirm(root, { by: typeof args.by === 'string' ? args.by : undefined, interactive, ask: rl ? (p) => rl.question(p) : null });
+        } finally {
+          rl?.close();
+        }
+        return 0;
+      }
+      throw new Error('use `sureship rules check` or `sureship rules confirm`');
     }
     case 'check': {
       const gh = github(root);

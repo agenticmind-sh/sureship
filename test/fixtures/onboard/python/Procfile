@@ -1,0 +1,1 @@
+web: uvicorn clinic_booking.app:app

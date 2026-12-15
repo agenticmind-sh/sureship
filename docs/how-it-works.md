@@ -123,6 +123,23 @@ in `.sureship/state/<name>.json`, which stays out of git so two people's progres
 conflicts. The cache is never the record: `status` rebuilds it from GitHub and the committed
 files. A pull request reviewed without a work folder is tracked as `pr-<n>`.
 
+**idea** also waits for the house rules: the six sections at the top of the rule file
+(Stack, Naming, Folders, Migrations, Brand, Off-limits) must be filled in and confirmed by a
+person with `sureship rules confirm`, and still match what they confirmed. The confirmation
+line carries a sha256 digest of those six sections only, so a review rule added later, or one
+accepted from lessons, doesn't undo it. Like an unsigned receipt, the line is a record a person
+writes, not a signature: anyone who can edit the file could write one by hand. `rules confirm`
+refuses to run where no person is at the terminal (a script, CI or Claude Code's shell), and
+the init skill never writes the line.
+
+A section is a `## ` heading outside a code block, as any markdown reader sees it. A heading
+that reads like a house-rule section but isn't one (`# Stack`, `### Stack`, an underlined
+`Stack`), a section that appears twice, or a code block that is never closed fails the check,
+so nothing a reader would take for a house rule sits outside the digest. Sureship reads and
+writes the rule file only as a plain file inside the project, never through a link. When `init` adds
+house-rule sections to an existing file, it puts the missing ones above the sections already
+there, so their order can differ from the template's; the order doesn't matter to the check.
+
 Only `review-only` runs end to end in this version. The engine already enforces the full
 chain, and the idea, spec and build commands arrive in 0.3.
 

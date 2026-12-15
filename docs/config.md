@@ -35,7 +35,7 @@ turn the check off for itself.
 | `path` | `review-only` | Steps in order. 0.1 runs `review-only` (review, then merge) |
 | `baseBranches` | `["main"]` | Pull requests into these branches are guarded. Others pass with a note |
 | `mergeMethod` | `squash` | `merge`, `squash` or `rebase`, used by `merge` |
-| `rules` | `.sureship/rules.md` | Your project's review rules |
+| `rules` | `.sureship/rules.md` | The house rules and your project's review rules |
 | `skip.allowed` | `true` | Whether the skip label may be used |
 | `skip.label` | `sureship:skip` | The label that skips the check, with a `Sureship-Skip-Reason:` line |
 | `reviewers.keys` | `[]` | Public keys of the reviewers. Only verdicts signed with one of them count. With none, nothing can pass in `enforce` mode |

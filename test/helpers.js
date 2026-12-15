@@ -2,6 +2,7 @@
 import { normalizeConfig } from '../src/config.js';
 import { renderComment } from '../src/verdict.js';
 import { generateSigningKey, signingKeyFrom, signVerdict } from '../src/signing.js';
+import { confirmRulesText, renderRulesFile } from '../src/rules.js';
 
 export const SHA = 'a'.repeat(40);
 export const SHA2 = 'b'.repeat(40);
@@ -128,4 +129,17 @@ export class FakeGitHub {
     if (this.mergeResult !== 'not-merged') this.pr = { ...this.pr, state: 'closed', merged: true, mergeCommitSha: 'c'.repeat(40) };
     return { merged: true };
   }
+}
+
+/** A rule file whose house rules are filled in and confirmed by a person. */
+export function confirmedRules(by = 'Ana') {
+  const bodies = {
+    Stack: '- TypeScript on Node.js 22\n- Database: PostgreSQL',
+    Naming: 'Files in kebab-case; functions in camelCase.',
+    Folders: 'src/ for code; test/ for tests.',
+    Migrations: 'Numbered SQL files in migrations/.',
+    Brand: 'None yet. Make one with a design tool, then record its colours, logo files and fonts here.',
+    'Off-limits': '- Secrets and .env files',
+  };
+  return confirmRulesText(renderRulesFile(bodies, '## Rules\n'), { by, date: '2026-12-15' });
 }
