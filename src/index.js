@@ -13,3 +13,4 @@ export { runMerge, Refused, readChecks } from './commands/merge.js';
 export { runInit, planInit, workflowYaml } from './commands/init.js';
 export { statusRows, renderStatus } from './commands/status.js';
 export { runRetro, runRetroDecide, runLessonsMatch, runLessonsCheck, topicOf } from './commands/lessons.js';
+export { runDoctor, renderDoctor, checkSettings, checkKeys, checkWorkflow, checkGitHub } from './commands/doctor.js';

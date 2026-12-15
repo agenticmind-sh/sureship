@@ -27,6 +27,14 @@
   request into lessons. A mistake found on two pull requests becomes a draft rule in
   `drafts.md`, which a person accepts into the review rules with `sureship retro accept
   <topic>` or keeps out with `sureship retro reject <topic>`.
+- **`sureship doctor`** (and `/sureship:doctor`) checks the setup and changes nothing: the
+  settings, and that the same settings and workflow are on each guarded branch; the reviewer
+  keys and this machine's signing key (listed, readable, not readable by other users); the
+  workflow (runs the action on `pull_request_target`, can post statuses, checks out no code);
+  that `sureship/verdict` is a required check, from branch protection or rulesets; that the
+  progress cache is ignored; and that the lessons can be read. Each problem has one plain
+  reason and the fix. It exits 1 when there is a problem, and 2 when it found none but could
+  not verify on GitHub that the check is required.
 - Review findings can carry a topic in `tags`. The review skill asks for one, reusing a
   lesson's topic for the same mistake.
 
