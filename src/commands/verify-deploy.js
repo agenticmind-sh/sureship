@@ -15,6 +15,7 @@ import { oneLine } from '../lessons.js';
 
 export const SHA_ARG = /^[0-9a-f]{7,40}$/i;
 const MAX_WALK = 250;
+const MAX_UNSEEN = 100;
 
 /**
  * The labels a pull request had when it merged, replayed from its label history. With no
@@ -50,9 +51,14 @@ export function pinnedKeysFrom(texts) {
 /** The commit the base branch was at just before the pull request merged. */
 async function baseBefore(gh, commit, pr) {
   if (commit.parents.length >= 2) return commit.parents[0]; // a merge commit
-  // squash: one commit on top of the base; rebase: one per pull request commit
-  const subject = commit.message.split('\n')[0];
-  const steps = !pr.commits || pr.commits <= 1 || subject.endsWith(`(#${pr.number})`) ? 1 : pr.commits;
+  // squash: one commit on top of the base; rebase: one per pull request commit, the last of
+  // which keeps the message and author date of the pull request's own last commit
+  let steps = 1;
+  if (pr.commits > 1) {
+    const own = await gh.pullCommits(pr.number);
+    const last = own[own.length - 1];
+    if (last && last.message === commit.message && last.authorDate && last.authorDate === commit.authorDate) steps = pr.commits;
+  }
   if (steps > MAX_WALK) return null;
   let at = commit;
   for (let i = 0; i < steps; i++) {
@@ -91,14 +97,14 @@ export async function verifyDeploy(gh, ref, { branch, pinnedKeys = [] } = {}) {
   if (!commit) return no(`${gh.repo} has no commit ${ref}`);
   sha = commit.sha;
 
-  // 1. the branch: guarded by its settings now, and the commit is on it
-  const now = await loadBaseConfig(gh, branch);
-  if (!now.config) return no(now.error);
+  // 1. the branch: guarded by its settings now, and the commit is on it (both read at one tip)
+  const tip = await gh.getCommit(`heads/${branch}`);
+  if (!tip) return no(`there is no branch ${branch}`);
+  const now = await loadBaseConfig(gh, tip.sha);
+  if (!now.config) return no(now.error.replace(` on ${tip.sha}`, ` on ${branch}`));
   if (now.config.mode === 'off') return no("Sureship is off in this repo's settings, so nothing checked the merge");
   if (!now.config.baseBranches.includes(branch)) return no(`${branch} is not a branch Sureship guards (${now.config.baseBranches.join(', ')})`);
-  const on = await gh.onBranch(branch, sha);
-  if (on === null) return no(`there is no branch ${branch}`);
-  if (!on) return no(`${short(sha)} is not on ${branch}`);
+  if (!(await gh.onBranch(tip.sha, sha))) return no(`${short(sha)} is not on ${branch}`);
   checks.push(`${short(sha)} is on ${branch}, a branch Sureship guards`);
 
   // 2. the pull request that merged this exact commit into this branch
@@ -112,7 +118,7 @@ export async function verifyDeploy(gh, ref, { branch, pinnedKeys = [] } = {}) {
     else lookedBack = found;
   }
   if (!mergedAs.length) {
-    const inside = pulls[0];
+    const inside = pulls.find((p) => p.baseRef === branch);
     if (inside) return no(`${short(sha)} is a commit inside #${inside.number}, not the commit it merged as (${short(inside.mergeCommitSha)}): deploy that one`);
     const more = lookedBack?.limitHit ? ` (or it merged long ago: Sureship looked through the ${lookedBack.searched} latest closed pull requests into ${branch})` : '';
     return no(`no pull request merged ${short(sha)}: it was pushed straight to the branch${more}`);
@@ -132,7 +138,24 @@ export async function verifyDeploy(gh, ref, { branch, pinnedKeys = [] } = {}) {
   if (before.config.mode === 'off') return no(`Sureship was off in this repo's settings when #${pr.number} merged, so nothing checked the merge`);
   if (!before.config.baseBranches.includes(branch)) return no(`${branch} was not a branch Sureship guarded when #${pr.number} merged`);
 
-  // 4. no skip label when it merged
+  // 4. everything the branch gained between the review and the merge came in by a pull
+  // request merged into it, not by a straight push the reviewer never saw
+  const unseen = await gh.commitsBetween(pr.headSha, baseSha);
+  if (!unseen) return no(`could not compare the reviewed commit ${short(pr.headSha)} with ${branch} before the merge`);
+  if (unseen.total > unseen.commits.length || unseen.total > MAX_UNSEEN) {
+    return no(`${branch} gained ${unseen.total} commits that the review of #${pr.number} didn't include; Sureship checks up to ${MAX_UNSEEN}: review it again on top of ${branch}`);
+  }
+  const inSet = new Map(unseen.commits.map((c) => [c.sha, c]));
+  for (let at = inSet.get(baseSha); at; at = inSet.get(at.parents[0])) {
+    const by = (await gh.commitPulls(at.sha)).filter((p) => p.mergedAt && p.baseRef === branch);
+    const viaPull = by.length ? by[0] : (await gh.findMergedPull(branch, at.sha)).pr;
+    if (!viaPull) return no(`${short(at.sha)} reached ${branch} before #${pr.number} merged without a pull request, so its code shipped unreviewed`);
+    if (viaPull.labels?.includes(now.config.skip.label) || viaPull.labels?.includes(before.config.skip.label)) {
+      return no(`#${viaPull.number}, merged into ${branch} before #${pr.number}, carries the "${now.config.skip.label}" label, so its code was never proven`);
+    }
+  }
+
+  // 5. no skip label when it merged
   const labels = labelsAt(await gh.labelEvents(pr.number), mergedAt, pr.labels);
   for (const cfg of [before.config, now.config]) {
     if (labels.has(cfg.skip.label)) {
@@ -141,9 +164,10 @@ export async function verifyDeploy(gh, ref, { branch, pinnedKeys = [] } = {}) {
     }
   }
 
-  // 5. a signed clean review from before the merge, under every set of keys that counts
-  const [files, comments, reviews] = await Promise.all([gh.listFiles(pr.number), gh.listComments(pr.number), gh.listReviews(pr.number)]);
+  // 6. a signed clean review and a person's sign-off, both from before the merge, under every set of keys that counts
+  const [files, comments, allReviews] = await Promise.all([gh.listFiles(pr.number), gh.listComments(pr.number), gh.listReviews(pr.number)]);
   const merged = Date.parse(mergedAt);
+  const reviews = allReviews.filter((r) => r.submittedAt && Date.parse(r.submittedAt) <= merged);
   const early = comments.filter((c) => Date.parse(c.updated_at || c.created_at) <= merged);
   const views = [
     { label: 'the settings before the merge', config: before.config },

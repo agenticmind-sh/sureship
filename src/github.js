@@ -110,7 +110,7 @@ export class GitHub {
 
   async listReviews(number) {
     const reviews = await this.paginate(this.r(`/pulls/${number}/reviews`));
-    return reviews.map((r) => ({ login: r.user?.login, userType: r.user?.type, state: r.state, commitId: r.commit_id }));
+    return reviews.map((r) => ({ login: r.user?.login, userType: r.user?.type, state: r.state, commitId: r.commit_id, submittedAt: r.submitted_at || null }));
   }
 
   /** admin, maintain, write, triage, read or none. */
@@ -146,7 +146,7 @@ export class GitHub {
       throw e;
     }
     if (!c?.sha) return null;
-    return { sha: c.sha, parents: (c.parents || []).map((p) => p.sha), message: c.commit?.message || '' };
+    return { sha: c.sha, parents: (c.parents || []).map((p) => p.sha), message: c.commit?.message || '', authorDate: c.commit?.author?.date || null };
   }
 
   /**
@@ -164,6 +164,22 @@ export class GitHub {
       if (list.length < 100) return { pr: null, searched, limitHit: false };
     }
     return { pr: null, searched, limitHit: true };
+  }
+
+  /**
+   * The commits reachable from `head` but not from `base`, as { total, commits: [{ sha, parents }] },
+   * or null when either is unknown. GitHub lists at most 250.
+   */
+  async commitsBetween(base, head) {
+    const c = await this.request('GET', this.r(`/compare/${base}...${head}?per_page=250`), undefined, { allow404: true });
+    if (!c) return null;
+    return { total: c.total_commits ?? c.ahead_by ?? 0, commits: (c.commits || []).map((x) => ({ sha: x.sha, parents: (x.parents || []).map((p) => p.sha) })) };
+  }
+
+  /** A pull request's own commits, oldest first, as [{ sha, message, authorDate }] (GitHub lists at most 250). */
+  async pullCommits(number) {
+    const list = await this.paginate(this.r(`/pulls/${number}/commits`), undefined, 3);
+    return list.map((c) => ({ sha: c.sha, message: c.commit?.message || '', authorDate: c.commit?.author?.date || null }));
   }
 
   /** Whether a commit is on a branch: true, false, or null when the branch doesn't exist. */

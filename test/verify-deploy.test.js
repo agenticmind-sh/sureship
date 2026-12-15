@@ -17,7 +17,7 @@ const BASE = '9'.repeat(40);
 
 /** A repo where #7 was reviewed at SHA and squash-merged into main as MERGED, on top of BASE. */
 class DeployGitHub extends FakeGitHub {
-  constructor({ prOver = {}, pulls, events = [], onMain = [MERGED, DIRECT, INSIDE], branches = ['main'], configs = {}, closed = [], commits, ...rest } = {}) {
+  constructor({ prOver = {}, pulls, events = [], onMain = [MERGED, DIRECT, INSIDE], branches = ['main'], configs = {}, closed = [], commits, unseen = { total: 0, commits: [] }, own = [], ...rest } = {}) {
     super({ pr: pr({ state: 'closed', merged: true, mergeCommitSha: MERGED, mergedAt: MERGED_AT, commits: 1, ...prOver }), ...rest });
     this.pulls = pulls ?? {
       [MERGED]: [{ ...this.pr }],
@@ -28,6 +28,8 @@ class DeployGitHub extends FakeGitHub {
     this.branches = branches;
     this.configs = configs;
     this.closed = closed;
+    this.unseen = unseen;
+    this.own = own;
     this.commits = commits ?? {
       [MERGED]: { sha: MERGED, parents: [BASE], message: 'Format dates in local time (#7)' },
       [DIRECT]: { sha: DIRECT, parents: [MERGED], message: 'quick fix' },
@@ -35,6 +37,8 @@ class DeployGitHub extends FakeGitHub {
     };
   }
   async getCommit(ref) {
+    // a branch tip is named after its branch here, so settings read at it are keyed by name
+    if (ref.startsWith('heads/')) return this.branches.includes(ref.slice(6)) ? { sha: ref.slice(6), parents: [], message: '' } : null;
     const sha = Object.keys(this.commits).find((s) => s.startsWith(ref.toLowerCase()));
     return sha ? this.commits[sha] : null;
   }
@@ -52,6 +56,12 @@ class DeployGitHub extends FakeGitHub {
   async onBranch(branch, sha) {
     if (!this.branches.includes(branch)) return null;
     return this.onMain.includes(sha);
+  }
+  async commitsBetween() {
+    return this.unseen;
+  }
+  async pullCommits() {
+    return this.own;
   }
   async labelEvents() {
     return this.events;
@@ -109,16 +119,62 @@ test('settings changed by the pull request itself do not count: a key it added s
   const B1 = '1'.repeat(40);
   const B2 = '2'.repeat(40);
   const commits = {
-    [MERGED]: { sha: MERGED, parents: [B2], message: 'third' },
+    [MERGED]: { sha: MERGED, parents: [B2], message: 'third', authorDate: '2026-12-14T09:00:00Z' },
     [B2]: { sha: B2, parents: [B1], message: 'second' },
     [B1]: { sha: B1, parents: [BASE], message: 'first' },
   };
-  const rebased = new DeployGitHub({ prOver: { commits: 3 }, commits, configs: { [B1]: noKeysBefore, [B2]: noKeysBefore } });
+  const own = [{ message: 'first' }, { message: 'second' }, { message: 'third', authorDate: '2026-12-14T09:00:00Z' }];
+  const rebased = new DeployGitHub({ prOver: { commits: 3 }, commits, own, configs: { [B1]: noKeysBefore, [B2]: noKeysBefore } });
   assert.equal((await run(rebased)).ok, true, 'the commits of the pull request itself are skipped');
   assert.ok(rebased.calls.includes(`getFile .sureship/config.json@${BASE}`));
   // a merge commit reads its first parent
   const mergeCommit = new DeployGitHub({ commits: { [MERGED]: { sha: MERGED, parents: [BASE, SHA], message: 'Merge pull request #7 from dev/fix' } }, prOver: { commits: 4 } });
   assert.equal((await run(mergeCommit)).ok, true);
+});
+
+test('a squash with an edited title is read as a squash, not a rebase', async () => {
+  const gh = new DeployGitHub({
+    prOver: { commits: 3 },
+    commits: { [MERGED]: { sha: MERGED, parents: [BASE], message: 'feat: local dates', authorDate: '2026-12-15T11:59:00Z' } },
+    own: [{ message: 'a' }, { message: 'b' }, { message: 'c', authorDate: '2026-12-14T09:00:00Z' }],
+  });
+  const r = await run(gh);
+  assert.equal(r.ok, true, r.reasons.join('; '));
+  assert.ok(gh.calls.includes(`getFile .sureship/config.json@${BASE}`), 'the settings one commit back');
+});
+
+test('code pushed straight to the branch before a good merge stops the deploy of that merge', async () => {
+  const ZERO = '0'.repeat(40);
+  const unseen = { total: 1, commits: [{ sha: BASE, parents: [ZERO] }] };
+  const pushed = await run(new DeployGitHub({ unseen }));
+  assert.equal(pushed.ok, false);
+  assert.match(pushed.reasons[0], /9999999 reached main before #7 merged without a pull request, so its code shipped unreviewed/);
+
+  const other = { ...pr({ number: 5, baseRef: 'main', merged: true, mergeCommitSha: BASE }), mergedAt: '2026-12-15T09:00:00Z' };
+  const viaPull = new DeployGitHub({ unseen });
+  viaPull.pulls[BASE] = [other];
+  assert.equal((await run(viaPull)).ok, true, 'a change merged by its own pull request in between is fine');
+
+  const skipped = new DeployGitHub({ unseen });
+  skipped.pulls[BASE] = [{ ...other, labels: ['sureship:skip'] }];
+  assert.match((await run(skipped)).reasons[0], /#5, merged into main before #7, carries the "sureship:skip" label/);
+
+  const far = await run(new DeployGitHub({ unseen: { total: 300, commits: [] } }));
+  assert.match(far.reasons[0], /main gained 300 commits that the review of #7 didn't include/);
+});
+
+test('a person\'s sign-off on sensitive paths counts only from before the merge', async () => {
+  const signoff = (at) => [{ login: 'sam', userType: 'User', state: 'APPROVED', commitId: SHA, submittedAt: at }];
+  const files = ['db/migrations/001.sql'];
+  const late = await run(new DeployGitHub({ files, reviews: signoff('2026-12-15T13:00:00Z') }));
+  assert.match(late.reasons[0], /sensitive paths .* need an approving review from a person/);
+  assert.equal((await run(new DeployGitHub({ files, reviews: signoff('2026-12-15T11:00:00Z') }))).ok, true);
+});
+
+test('a commit inside a pull request into another branch is reported as not merged here', async () => {
+  const gh = new DeployGitHub();
+  gh.pulls[INSIDE] = [{ ...gh.pr, baseRef: 'develop' }];
+  assert.match((await run(gh, INSIDE)).reasons[0], /no pull request merged eeeeeee/);
 });
 
 test('keys pinned in the deploy job must have signed the review', async () => {
@@ -177,7 +233,8 @@ test('fails without a signed clean review for the merged head from before the me
 });
 
 test('fails on a branch Sureship does not guard, a missing branch, or a commit not on it', async () => {
-  assert.match((await run(new DeployGitHub(), MERGED, { branch: 'staging' })).reasons[0], /staging is not a branch Sureship guards \(main\)/);
+  assert.match((await run(new DeployGitHub({ branches: ['main', 'staging'] }), MERGED, { branch: 'staging' })).reasons[0], /staging is not a branch Sureship guards \(main\)/);
+  assert.match((await run(new DeployGitHub(), MERGED, { branch: 'staging' })).reasons[0], /there is no branch staging/);
   const twoBranches = JSON.stringify({ version: 1, baseBranches: ['main', 'prod'], reviewers: { keys: KEYS_SETTING } });
   assert.match((await run(new DeployGitHub({ configText: twoBranches }), MERGED, { branch: 'prod' })).reasons[0], /there is no branch prod/);
   assert.match((await run(new DeployGitHub({ configText: twoBranches, branches: ['main', 'prod'] }), MERGED, { branch: 'prod' })).reasons[0], /#7 merged into main, not into prod/);
@@ -246,7 +303,7 @@ test('the REST calls: commit, compare and label events', async () => {
     return json(404, {});
   };
   const gh = new GitHub({ token: 't', repo: 'o/r', fetch });
-  assert.deepEqual(await gh.getCommit('abc1234'), { sha: MERGED, parents: [BASE], message: 'x (#7)' });
+  assert.deepEqual(await gh.getCommit('abc1234'), { sha: MERGED, parents: [BASE], message: 'x (#7)', authorDate: null });
   assert.equal(await gh.getCommit('nope'), null);
   const found = await gh.findMergedPull('prod', MERGED);
   assert.equal(found.pr.number, 8);

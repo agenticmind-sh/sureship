@@ -195,7 +195,16 @@ passed on that commit, and a person's sign-off on sensitive paths. Warn mode doe
 and with Sureship off, now or then, nothing passes. The skip label fails it if the label was on
 when the pull request merged, read from the label history, so taking it off afterwards doesn't
 help and putting it on afterwards changes nothing. Only a signed review whose comment was
-posted, and last changed, before the merge counts, by GitHub's own clock.
+posted, and last changed, before the merge counts, by GitHub's own clock, and so does a
+person's sign-off. A verdict comment deleted after the merge can't be seen, so an earlier
+clean one still counts.
+
+The review saw the pull request's head, not what the branch gained since. So every commit on
+the branch between the reviewed head and the merge has to have come in through a pull request
+merged into that branch, without the skip label; a commit pushed straight in between stops
+the deploy of the next merge too. Sureship checks up to 100 such commits and asks for a new
+review on top of the branch beyond that. On a branch other than the default, a pull request
+merged there by rebase isn't recognised in between, so it stops the deploy as well.
 
 Anyone who can push straight to the guarded branch can also change the settings this check
 reads. To keep the reviewer keys out of their reach, list the public keys in the deploy job's
