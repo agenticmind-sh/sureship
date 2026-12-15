@@ -1,0 +1,146 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { evaluate, skipReason, clip, report } from '../src/gate.js';
+import { config, verdict, pr, SHA, SHA2 } from './helpers.js';
+
+const facts = (over = {}) => ({ pr: pr(), files: ['src/date.js'], verdict: verdict(), ignored: [], reviews: [], ...over });
+
+test('a clean verdict on the head with passing gates is a success', () => {
+  const r = evaluate(config(), facts());
+  assert.equal(r.state, 'success');
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.problems, []);
+});
+
+test('no verdict fails in enforce mode', () => {
+  const r = evaluate(config(), facts({ verdict: null }));
+  assert.equal(r.state, 'failure');
+  assert.match(r.description, /no Sureship review for commit aaaaaaa/);
+});
+
+test('a verdict for an older commit does not count', () => {
+  const r = evaluate(config(), facts({ pr: pr({ headSha: SHA2 }) }));
+  assert.equal(r.state, 'failure');
+  assert.match(r.problems[0], /review is for commit aaaaaaa, but the pull request is now at bbbbbbb/);
+});
+
+test('a changes verdict fails and notes when the round limit is reached', () => {
+  const v = verdict({ decision: 'changes', round: 3, findings: [{ severity: 'major', title: 'No test', file: 'a.js', line: 1, repro: 'x' }] });
+  const r = evaluate(config(), facts({ verdict: v }));
+  assert.equal(r.state, 'failure');
+  assert.match(r.problems[0], /asked for changes: 0 blocker, 1 major/);
+  assert.match(r.notes.join(), /round 3 of 3: a person should look/);
+});
+
+test('skipped is never green: a required gate with no result or a failure blocks', () => {
+  let r = evaluate(config(), facts({ verdict: verdict({ evidence: [] }) }));
+  assert.match(r.problems[0], /required gate "test" has no result/);
+  r = evaluate(config(), facts({ verdict: verdict({ evidence: [{ gate: 'test', sha: SHA, status: 'fail' }] }) }));
+  assert.match(r.problems[0], /required gate "test" did not pass \(fail\)/);
+  r = evaluate(config(), facts({ verdict: verdict({ evidence: [{ gate: 'test', sha: SHA, status: 'not-needed' }] }) }));
+  assert.match(r.problems[0], /did not pass \(not-needed\)/);
+});
+
+test('gates are required only for the paths a change touches', () => {
+  // go-test is required for .go files only
+  let r = evaluate(config(), facts({ files: ['cmd/main.go'] }));
+  assert.match(r.problems.join(), /required gate "go-test" has no result/);
+  r = evaluate(config(), facts({ files: ['README.md'] }));
+  assert.equal(r.state, 'success');
+});
+
+test('a flaky pass counts, with a note', () => {
+  const r = evaluate(config(), facts({ verdict: verdict({ evidence: [{ gate: 'test', sha: SHA, status: 'flaky' }] }) }));
+  assert.equal(r.state, 'success');
+  assert.match(r.notes.join(), /passed only on retry/);
+});
+
+test('optional gates never block', () => {
+  const r = evaluate(config(), facts({ verdict: verdict({ evidence: [{ gate: 'test', sha: SHA, status: 'pass' }, { gate: 'lint', sha: SHA, status: 'fail' }] }) }));
+  assert.equal(r.state, 'success');
+});
+
+test('a skipped security pass blocks unless the repo allows it', () => {
+  const v = verdict({ securityPass: { status: 'skipped', note: 'no time' } });
+  assert.match(evaluate(config(), facts({ verdict: v })).problems[0], /security pass was skipped/);
+  assert.equal(evaluate(config({ review: { requireSecurityPass: false } }), facts({ verdict: v })).state, 'success');
+  assert.equal(evaluate(config(), facts({ verdict: verdict({ securityPass: { status: 'not-applicable' } }) })).state, 'success');
+});
+
+test('drafts do not pass', () => {
+  assert.match(evaluate(config(), facts({ pr: pr({ draft: true }) })).problems[0], /draft/);
+});
+
+test('sensitive paths need an approving review from a person on the head commit', () => {
+  const files = ['db/migrations/0042_add_index.sql'];
+  let r = evaluate(config(), facts({ files }));
+  assert.match(r.problems[0], /sensitive paths \(db\/migrations\/0042_add_index.sql\) need an approving review/);
+  const approve = (o) => ({ login: 'lead', state: 'APPROVED', commitId: SHA, userType: 'User', ...o });
+  assert.equal(evaluate(config(), facts({ files, reviews: [approve()] })).state, 'success');
+  assert.equal(evaluate(config(), facts({ files, reviews: [approve({ commitId: SHA2 })] })).state, 'failure', 'approval on an old commit');
+  assert.equal(evaluate(config(), facts({ files, reviews: [approve({ userType: 'Bot' })] })).state, 'failure', 'bots do not sign off');
+  assert.equal(evaluate(config(), facts({ files, reviews: [approve({ login: 'dev' })] })).state, 'failure', 'authors do not sign off their own change');
+  assert.equal(evaluate(config(), facts({ files, reviews: [approve({ state: 'COMMENTED' })] })).state, 'failure');
+});
+
+test('warn mode reports problems but does not block', () => {
+  const r = evaluate(config({ mode: 'warn' }), facts({ verdict: null }));
+  assert.equal(r.state, 'success');
+  assert.equal(r.ok, false);
+  assert.match(r.description, /^Warn only, 1 problem: no Sureship review/);
+});
+
+test('off mode always passes', () => {
+  const r = evaluate(config({ mode: 'off' }), facts({ verdict: null }));
+  assert.equal(r.state, 'success');
+  assert.match(r.description, /off in this repo's settings/);
+});
+
+test('the skip label passes with its reason, and the reason is required', () => {
+  const labelled = (body) => facts({ verdict: null, pr: pr({ labels: ['sureship:skip'], body }) });
+  let r = evaluate(config(), labelled('Fixes prod.\n\nSureship-Skip-Reason: hotfix for the outage, reviewed on a call'));
+  assert.equal(r.state, 'success');
+  assert.equal(r.skipped, 'hotfix for the outage, reviewed on a call');
+  assert.match(r.description, /^Skipped by label: hotfix/);
+  r = evaluate(config(), labelled('no reason here'));
+  assert.equal(r.state, 'failure');
+  assert.match(r.problems[0], /needs a reason/);
+});
+
+test('the skip label is refused when the repo turns skipping off', () => {
+  const r = evaluate(config({ skip: { allowed: false } }), facts({ pr: pr({ labels: ['sureship:skip'], body: 'Sureship-Skip-Reason: x' }) }));
+  assert.equal(r.state, 'failure');
+  assert.match(r.problems[0], /skipping is turned off/);
+});
+
+test('strict mode ignores warn, off and the skip label', () => {
+  const skipFacts = facts({ verdict: null, pr: pr({ labels: ['sureship:skip'], body: 'Sureship-Skip-Reason: x' }) });
+  assert.equal(evaluate(config({ mode: 'off' }), skipFacts, { strict: true }).state, 'failure');
+  assert.equal(evaluate(config({ mode: 'warn' }), skipFacts, { strict: true }).state, 'failure');
+});
+
+test('pull requests into branches Sureship does not guard pass with a note', () => {
+  const r = evaluate(config(), facts({ verdict: null, pr: pr({ baseRef: 'feature/x' }) }));
+  assert.equal(r.state, 'success');
+  assert.equal(r.notGuarded, true);
+});
+
+test('skipReason reads the line in many shapes', () => {
+  assert.equal(skipReason('Sureship-Skip-Reason: a'), 'a');
+  assert.equal(skipReason('x\n- sureship-skip-reason:   b c  \ny'), 'b c');
+  assert.equal(skipReason('> Sureship-Skip-Reason: quoted'), 'quoted');
+  assert.equal(skipReason('Sureship-Skip-Reason:   '), null);
+  assert.equal(skipReason(null), null);
+});
+
+test('descriptions fit GitHub’s 140 characters', () => {
+  assert.equal(clip('x'.repeat(200)).length, 140);
+  const r = evaluate(config(), facts({ verdict: null, files: ['a/migrations/' + 'x'.repeat(200) + '.sql'] }));
+  assert.ok(r.description.length <= 140);
+});
+
+test('report lists what blocks the merge', () => {
+  const md = report(7, evaluate(config(), facts({ verdict: null })));
+  assert.match(md, /### ❌ sureship\/verdict for #7/);
+  assert.match(md, /What blocks the merge/);
+});

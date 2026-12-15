@@ -1,0 +1,38 @@
+{
+  "name": "sureship",
+  "version": "0.1.0",
+  "description": "Ship only what's proven. A review and merge gate for coding agents, enforced by a required GitHub check.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "bin": {
+    "sureship": "bin/sureship.js"
+  },
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "action.yml",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/agenticmind-sh/sureship.git"
+  },
+  "homepage": "https://agenticmind-sh.github.io/sureship",
+  "keywords": [
+    "claude-code",
+    "code-review",
+    "merge-gate",
+    "github",
+    "ai-agents"
+  ]
+}

@@ -1,0 +1,116 @@
+#!/usr/bin/env node
+import { readFileSync } from 'node:fs';
+import { parseArgs, prNumber } from '../src/args.js';
+import { loadConfig } from '../src/config.js';
+import { GitHub, resolveRepo, resolveToken } from '../src/github.js';
+import { repoRoot } from '../src/git.js';
+import { runInit } from '../src/commands/init.js';
+import { runCheck } from '../src/commands/check.js';
+import { runShip, Refused } from '../src/commands/ship.js';
+import { runGatesCommand } from '../src/commands/gates.js';
+import { prepareReview, submitReview } from '../src/commands/review.js';
+
+const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+
+const HELP = `sureship ${VERSION}: ship only what's proven
+
+Usage:
+  sureship init [--mode enforce|warn|off] [--base <branch>] [--dry-run] [--force]
+      Set up this repo: settings, review rules and the GitHub workflow.
+  sureship review prepare <pr>
+      Gather what a fresh reviewer needs into .sureship/state/pr-<n>.context.json.
+  sureship gates [--pr <n>] [--only a,b]
+      Run the gates this change needs on the current commit and record the evidence.
+  sureship review submit <pr> --verdict <file.json>
+      Check the verdict, attach the evidence and post the review on the pull request.
+  sureship check <pr> [--post]
+      Work out the ${'sureship/verdict'} result. --post publishes it as a commit status.
+  sureship ship <pr> [--dry-run] [--wait-checks <minutes>]
+      Merge only if every rule holds on the reviewed commit. Refuses otherwise.
+
+GitHub access uses GITHUB_TOKEN, GH_TOKEN or \`gh auth token\`, through the REST API.
+`;
+
+function github(root) {
+  const repo = resolveRepo(process.env, root);
+  if (!repo) throw new Error('cannot tell which GitHub repo this is: set GITHUB_REPOSITORY=owner/name or add an origin remote');
+  const token = resolveToken();
+  if (!token) throw new Error('no GitHub token: set GITHUB_TOKEN or sign in with `gh auth login`');
+  return new GitHub({ token, repo, apiUrl: process.env.GITHUB_API_URL || undefined });
+}
+
+async function main(argv) {
+  const args = parseArgs(argv, { boolean: ['dryRun', 'force', 'post', 'help', 'version'] });
+  const [cmd, ...rest] = args._;
+  if (args.version) return console.log(VERSION);
+  if (!cmd || args.help || cmd === 'help') return console.log(HELP);
+  const root = repoRoot();
+
+  switch (cmd) {
+    case 'init': {
+      runInit(root, { mode: args.mode, base: args.base, dryRun: Boolean(args.dryRun), force: Boolean(args.force) });
+      return 0;
+    }
+    case 'check': {
+      const gh = github(root);
+      const { result, markdown, posted } = await runCheck(gh, prNumber(rest[0]), { post: Boolean(args.post) });
+      if (!result) return 0;
+      console.log(markdown);
+      if (posted) console.log(`\nPosted ${result.state} to the pull request's head commit.`);
+      return result.state === 'success' ? 0 : 1;
+    }
+    case 'ship': {
+      const gh = github(root);
+      try {
+        await runShip(gh, prNumber(rest[0]), { dryRun: Boolean(args.dryRun), waitChecks: Number(args.waitChecks || 0) });
+        return 0;
+      } catch (e) {
+        if (e instanceof Refused) {
+          console.error(`sureship ship: REFUSED: ${e.message}`);
+          return 2;
+        }
+        throw e;
+      }
+    }
+    case 'gates': {
+      const config = loadConfig(root);
+      const number = args.pr ? prNumber(args.pr) : null;
+      const gh = number ? github(root) : null;
+      const only = typeof args.only === 'string' ? args.only.split(',') : undefined;
+      const { failed, file } = await runGatesCommand({ root, config, gh, number, base: args.base, only });
+      console.log(`evidence: ${file}`);
+      if (failed.length) {
+        console.error(`required gate(s) did not pass: ${failed.map((f) => f.gate).join(', ')}`);
+        return 1;
+      }
+      return 0;
+    }
+    case 'review': {
+      const [sub, n] = rest;
+      const config = loadConfig(root);
+      const gh = github(root);
+      if (sub === 'prepare') {
+        await prepareReview({ root, config, gh, number: prNumber(n) });
+        return 0;
+      }
+      if (sub === 'submit') {
+        if (!args.verdict || args.verdict === true) throw new Error('--verdict <file.json> is required');
+        await submitReview({ root, config, gh, number: prNumber(n), verdictFile: args.verdict });
+        return 0;
+      }
+      throw new Error('use `sureship review prepare <pr>` or `sureship review submit <pr> --verdict <file>`');
+    }
+    default:
+      console.error(`unknown command "${cmd}"\n`);
+      console.log(HELP);
+      return 64;
+  }
+}
+
+main(process.argv.slice(2)).then(
+  (code) => process.exit(code ?? 0),
+  (e) => {
+    console.error(`sureship: ${e.message}`);
+    process.exit(1);
+  },
+);

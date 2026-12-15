@@ -1,0 +1,11 @@
+{
+  "name": "sureship",
+  "owner": { "name": "agenticmind-sh" },
+  "plugins": [
+    {
+      "name": "sureship",
+      "source": "./",
+      "description": "Ship only what's proven: an independent review and a merge gate for pull requests."
+    }
+  ]
+}

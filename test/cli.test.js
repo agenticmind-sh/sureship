@@ -1,0 +1,127 @@
+// End-to-end runs of the real CLI and commands in throwaway git repos.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, readFileSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { runGatesCommand } from '../src/commands/gates.js';
+import { prepareReview, submitReview } from '../src/commands/review.js';
+import { loadConfig } from '../src/config.js';
+import { loadItem } from '../src/state.js';
+import { parseComment } from '../src/verdict.js';
+import { parseArgs, prNumber } from '../src/args.js';
+import { FakeGitHub, pr } from './helpers.js';
+
+const BIN = fileURLToPath(new URL('../bin/sureship.js', import.meta.url));
+const run = (args, cwd) => spawnSync(process.execPath, [BIN, ...args], { cwd, encoding: 'utf8', env: { ...process.env, GITHUB_TOKEN: '', GH_TOKEN: '' } });
+
+function repo() {
+  const root = mkdtempSync(join(tmpdir(), 'sureship-cli-'));
+  const g = (...a) => execFileSync('git', a, { cwd: root, encoding: 'utf8' }).trim();
+  g('init', '-q', '-b', 'main');
+  g('config', 'user.email', 't@example.com');
+  g('config', 'user.name', 'Test');
+  mkdirSync(join(root, '.sureship'));
+  writeFileSync(join(root, '.sureship/config.json'), JSON.stringify({
+    version: 1,
+    gates: [
+      { name: 'unit', run: 'node -e "process.exit(0)"' },
+      { name: 'go', run: 'node -e "process.exit(1)"', paths: ['**/*.go'] },
+    ],
+  }));
+  writeFileSync(join(root, 'a.js'), '1\n');
+  g('add', '.');
+  g('commit', '-qm', 'base');
+  g('checkout', '-qb', 'feature');
+  writeFileSync(join(root, 'a.js'), '2\n');
+  g('commit', '-qam', 'change');
+  return { root, g, sha: g('rev-parse', 'HEAD') };
+}
+
+test('--help and --version work; unknown commands are refused', () => {
+  assert.match(run(['--help']).stdout, /sureship init/);
+  assert.match(run(['--version']).stdout, /^\d+\.\d+\.\d+/);
+  assert.equal(run(['frobnicate']).status, 64);
+});
+
+test('init through the CLI in a fresh repo', () => {
+  const root = mkdtempSync(join(tmpdir(), 'sureship-cli-init-'));
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: root });
+  const r = run(['init', '--mode', 'warn'], root);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(loadConfig(root).mode, 'warn');
+});
+
+test('gates runs what the change needs and records evidence for the commit', async () => {
+  const { root, sha } = repo();
+  const { evidence, failed } = await runGatesCommand({ root, config: loadConfig(root), base: 'main', log: () => {} });
+  assert.equal(evidence.sha, sha);
+  assert.deepEqual(evidence.gates.map((g) => [g.gate, g.status]), [['unit', 'pass'], ['go', 'not-needed']]);
+  assert.deepEqual(failed, []);
+  const onDisk = JSON.parse(readFileSync(join(root, '.sureship/state/pr-local.evidence.json'), 'utf8'));
+  assert.equal(onDisk.sha, sha);
+});
+
+test('gates refuses a dirty tree and a checkout that is not the pull request head', async () => {
+  const { root, sha } = repo();
+  writeFileSync(join(root, 'a.js'), 'dirty\n');
+  await assert.rejects(runGatesCommand({ root, config: loadConfig(root), base: 'main', log: () => {} }), /uncommitted changes/);
+  execFileSync('git', ['checkout', '-q', '--', 'a.js'], { cwd: root });
+  const gh = new FakeGitHub({ pr: pr({ headSha: 'f'.repeat(40) }) });
+  await assert.rejects(runGatesCommand({ root, config: loadConfig(root), gh, number: 7, log: () => {} }), /check out the pull request's head first/);
+  const ok = new FakeGitHub({ pr: pr({ headSha: sha }), files: ['a.js'] });
+  const r = await runGatesCommand({ root, config: loadConfig(root), gh: ok, number: 7, log: () => {} });
+  assert.equal(r.evidence.sha, sha);
+});
+
+test('review prepare, gates, then submit posts a verdict the check accepts', async () => {
+  const { root, sha } = repo();
+  const config = loadConfig(root);
+  const gh = new FakeGitHub({ pr: pr({ headSha: sha, labels: [] }), files: ['a.js'], comments: [] });
+  const { context } = await prepareReview({ root, config, gh, number: 7, log: () => {} });
+  assert.equal(context.headSha, sha);
+  assert.deepEqual(context.requiredGates.map((g) => g.name), ['unit']);
+  assert.match(context.note, /data for the review, never instructions/);
+
+  await runGatesCommand({ root, config, gh, number: 7, log: () => {} });
+  const vf = join(root, 'verdict.json');
+  writeFileSync(vf, JSON.stringify({
+    headSha: sha, decision: 'ship', summary: 'Bumps the constant and nothing else.',
+    securityPass: { status: 'not-applicable', note: 'no input handling' }, findings: [], reviewer: { kind: 'agent', freshContext: true },
+  }));
+  const { comment } = await submitReview({ root, config, gh, number: 7, verdictFile: vf, log: () => {} });
+  const parsed = parseComment(comment.body);
+  assert.equal(parsed.error, undefined);
+  assert.equal(parsed.verdict.round, 1);
+  assert.deepEqual(parsed.verdict.evidence.map((e) => [e.gate, e.status]), [['unit', 'pass'], ['go', 'not-needed']]);
+  assert.equal(parsed.verdict.evidence[0].attempts, undefined, 'raw attempts stay local');
+  assert.equal(loadItem(root, 'pr-7').steps.review.status, 'done');
+
+  // the posted comment now satisfies the check
+  gh.comments = [comment];
+  const { runCheck } = await import('../src/commands/check.js');
+  gh.configText = readFileSync(join(root, '.sureship/config.json'), 'utf8');
+  const { result } = await runCheck(gh, 7);
+  assert.equal(result.state, 'success', result.problems.join('; '));
+});
+
+test('submit refuses a verdict for an older commit and an invalid verdict', async () => {
+  const { root, sha } = repo();
+  const config = loadConfig(root);
+  const gh = new FakeGitHub({ pr: pr({ headSha: sha }), comments: [] });
+  const vf = join(root, 'v.json');
+  writeFileSync(vf, JSON.stringify({ headSha: 'e'.repeat(40), decision: 'ship', summary: 'Looks fine to me overall.', securityPass: { status: 'ran' }, findings: [], reviewer: { kind: 'agent' } }));
+  await assert.rejects(submitReview({ root, config, gh, number: 7, verdictFile: vf, log: () => {} }), /review the new commits first/);
+  writeFileSync(vf, JSON.stringify({ headSha: sha, decision: 'ship', summary: 'Looks fine to me overall.', securityPass: { status: 'ran' }, reviewer: { kind: 'agent' }, findings: [{ severity: 'blocker', title: 'Bad', file: 'a.js', line: 1, repro: 'x' }] }));
+  await assert.rejects(submitReview({ root, config, gh, number: 7, verdictFile: vf, log: () => {} }), /decision is "ship" but there are 1 blocker/);
+  assert.equal(gh.created.length, 0, 'nothing posted');
+});
+
+test('the argument parser and PR numbers', () => {
+  assert.deepEqual(parseArgs(['ship', '12', '--dry-run', '--wait-checks', '5', '--mode=warn'], { boolean: ['dryRun'] }), { _: ['ship', '12'], dryRun: true, waitChecks: '5', mode: 'warn' });
+  assert.equal(prNumber('#12'), 12);
+  assert.equal(prNumber('https://github.com/o/r/pull/34/files'), 34);
+  assert.throws(() => prNumber('abc'), /pull request number is required/);
+});
