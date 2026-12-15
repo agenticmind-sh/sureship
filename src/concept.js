@@ -119,7 +119,7 @@ const ITEM_RE = /^ {0,3}(?:[-*+]|\d{1,9}[.)])(?:[ \t]+(.*)|[ \t]*)$/;
  * parent's own. Each item: { text, lines, own, nested: [{ text, lines }] }.
  */
 export function listItems(body) {
-  const lines = visibleLines(body).map(expandLead);
+  const lines = visibleLines(body, { breaks: true }).map(expandLead);
   const items = [];
   let cur = null;
   let sub = null;
@@ -134,17 +134,24 @@ export function listItems(body) {
     else to.lines.push(text);
   };
   for (const line of lines) {
-    const m = ANY_ITEM_RE.exec(line);
+    if (line === HTML_BLOCK) {
+      cur = null; // a comment block ends the list item above it
+      sub = null;
+      blank = false;
+      continue;
+    }
+    const quote = /^ *>[ \t>]*(.*)$/.exec(line);
+    const m = ANY_ITEM_RE.exec(line) ?? (quote ? ANY_ITEM_RE.exec(quote[1]) : null);
     // any list marker indented past the top level, however deep, is a nested item: the check
     // is stricter than a markdown reader here, so nothing nested can pass as the item's own
-    if (m && cur && (leading(line) >= cur.indent || leading(line) > 3)) {
+    if (m && cur && (quote || leading(line) >= cur.indent || leading(line) > 3)) {
       sub = head(m, line);
       cur.nested.push(sub);
       cur.lines.push(line.trim());
       blank = false;
       continue;
     }
-    if (m && leading(line) <= 3) {
+    if (m && !quote && leading(line) <= 3) {
       cur = { ...head(m, line), own: null, nested: [] };
       cur.own = [cur.lines[0]];
       sub = null;
@@ -156,8 +163,8 @@ export function listItems(body) {
       blank = true;
       continue;
     }
-    // a quote is a block of its own, never part of the item above it
-    if (cur && !/^ {0,3}>/.test(line) && (!blank || /^ {2,}/.test(line))) {
+    // a quote at the margin is a block of its own, never part of the item above it
+    if (cur && !(quote && leading(line) < cur.indent) && (!blank || /^ {2,}/.test(line))) {
       const text = line.trim();
       if (sub && leading(line) >= sub.indent) push(sub, text);
       else {
@@ -209,12 +216,15 @@ function outsideItems(body) {
   const loose = [];
   let inItem = false;
   let blank = false;
-  for (const line of visibleLines(body)) {
-    if (ITEM_RE.test(line)) {
+  for (const line of visibleLines(body, { breaks: true })) {
+    if (line === HTML_BLOCK) {
+      inItem = false;
+      blank = false;
+    } else if (ITEM_RE.test(line)) {
       inItem = true;
       blank = false;
     } else if (!line.trim()) blank = true;
-    else if (/^ {0,3}>/.test(line)) {
+    else if (/^ {0,1}>/.test(line) || (!inItem && /^ {0,3}>/.test(line))) {
       inItem = false;
       blank = false;
       loose.push(line.trim());
@@ -234,10 +244,17 @@ function outsideItems(body) {
 }
 
 /** The body as a reader sees it, line by line: no fenced code. Comments are already gone. */
-function visibleLines(body) {
+function visibleLines(body, { breaks = false } = {}) {
   const sc = scan(body ?? '', []);
-  return sc.lines.filter((_, i) => !sc.inFence[i]);
+  return sc.lines.filter((l, i) => !sc.inFence[i] && (breaks || l !== HTML_BLOCK));
 }
+
+/**
+ * What a line hidden by a comment block (one that starts its line at column 0) becomes: a
+ * reader sees nothing there, yet the block ends any list item or paragraph above it, so the
+ * list reading keeps it as a break while every other reading drops it.
+ */
+export const HTML_BLOCK = '\u0001';
 
 const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 
@@ -260,6 +277,7 @@ export function stripComments(text) {
   let tick = null; // { line, len }: a backtick run with no close on its own line, so a code span may run on
   let ambiguous = null; // { line, why }
   let commentBlock = false; // the open comment starts its line, so it runs past blank lines
+  let blockFrom = null; // the line a column-0 comment block started on
   for (let i = 0; i < lines.length; i++) {
     let line = lines[i];
     if (!line.trim()) tick = null; // a code span never crosses a blank line
@@ -319,6 +337,7 @@ export function stripComments(text) {
         // its line at column 0: a reader then hides everything up to -->. Anywhere else (mid-line,
         // in a list item or a quote, indented) a reader may end it sooner and see what follows.
         commentBlock = k === 0 && !kept;
+        if (commentBlock) blockFrom = i;
         comment = i + 1;
         k += 4;
         if (line.startsWith('>', k) || line.startsWith('->', k)) {
@@ -331,6 +350,13 @@ export function stripComments(text) {
       k += 1;
     }
     if (comment === i + 1 && !commentBlock) ambiguous ??= { line: i + 1, why: 'multiline' };
+    if (blockFrom != null) {
+      // a reader treats every line of the block, to the end of the line that closes it, as
+      // hidden HTML that ends the list item or paragraph above it
+      out.push(HTML_BLOCK);
+      if (comment == null) blockFrom = null;
+      continue;
+    }
     out.push(kept);
   }
   return { text: out.join(eol), unclosed: comment, ambiguous };
@@ -418,7 +444,7 @@ export function parseConcept(text) {
     // heading or a rule. Its text is the heading, whatever the indentation of its lines.
     let j = i - 1;
     const run = [];
-    while (j >= 0 && !(fm.end != null && j <= fm.end) && !sc.inFence[j] && sc.lines[j].trim() && !/^ {0,3}(#{1,6}([ \t]|$)|(=+|-+|\*+|_+)[ \t]*$)/.test(sc.lines[j])) {
+    while (j >= 0 && !(fm.end != null && j <= fm.end) && !sc.inFence[j] && sc.lines[j].trim() && sc.lines[j] !== HTML_BLOCK && !/^ {0,3}(#{1,6}([ \t]|$)|(=+|-+|\*+|_+)[ \t]*$)/.test(sc.lines[j])) {
       run.unshift(sc.lines[j]);
       j -= 1;
     }

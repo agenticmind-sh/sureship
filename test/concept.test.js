@@ -567,6 +567,13 @@ test('ready refuses markdown that hides text from the check', () => {
   const t0 = Date.now();
   questionsOf(`- Who?\n  Answer: me.\n${'  more text\n'.repeat(20000)}`);
   assert.ok(Date.now() - t0 < 2000);
+  // a comment block at column 0 ends the item above it, so nothing after it lends an answer
+  assert.match(qs('- Why?\n<!-- note\nmore -->\n  Answer: me.'), /an open question: "Why\?"/);
+  assert.match(qs('- Why?\n<!-- note -->\n  Answer: me.'), /an open question: "Why\?"/);
+  assert.match(inv('- I1: A.\n<!-- note -->\n  Gate: x'), /Invariants: I1 has no gate/);
+  // a quote inside an item is fine, a quoted list item is not
+  assert.deepEqual(qs('- Who?\n  > note\n\n  Answer: x'), '');
+  assert.match(qs('- Who?\n  Answer: me.\n    > - Why?'), /"Why\?" is a list item nested/);
   // a quote is never part of the item above it
   assert.match(qs('- Who?\n  Answer: me.\n> - Why?'), /"> - Why\?" is not a list item/);
   // a one-line comment in a list item is fine wherever it is indented
