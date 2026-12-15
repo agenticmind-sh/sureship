@@ -248,22 +248,36 @@ is cheap and deterministic, so a later stage can run it again. `--json` prints w
 ### The clash check
 
 `sureship claims check <name>` compares the claims in a work item's spec (or every phase of
-its program) with the claims in the specs on every open pull request. It reads only the specs
-a pull request changes, at its head commit, so a spec that is already on the base branch is not
-counted against every pull request, and it skips the work item's own folder.
+its program) with two other sets of claims:
+
+- the specs already on the base branch, which hold the claims of merged work and the later
+  phases of a program whose first phase merged;
+- the specs that each open pull request changes, read at its head commit. A pull request that
+  changes a spec holds the newer claims, so that spec is read from the pull request, not the
+  base branch.
+
+The work item's own folder is skipped only in its own pull request. Another pull request with
+a work item of the same name is compared, with a note.
 
 - A migration number, a port or a feature flag can be taken once: a second claim is refused.
-  Migration `0042` and `42` are one number; flags and named migrations ignore case.
-- A file can often be changed by two people at once, so a shared file is a warning, not a
-  refusal, naming both owners: the work item and the pull request with its author.
-- Without GitHub the check refuses rather than pass blind. A claim line on the other side
-  that can't be read is noted, and the rest are compared.
-- `--post` puts one comment on each other pull request involved, and updates it on later runs
-  instead of adding another. Nothing is written without it.
+  Migration `0042`, `0042_add_refunds` and `42` are one number; flags ignore case, and `-`
+  and `_` match.
+- A file can often be changed by two people at once, so a shared file in another open pull
+  request is a warning, not a refusal, naming both owners: the work item and the pull request
+  with its author. A file named in a spec on the base branch is not counted: that work is in
+  the code.
+- Without GitHub the check refuses rather than pass blind. So does a GitHub error on the base
+  branch or on any pull request, with the reason; the rest are still compared. A claim line on
+  the other side that can't be read is noted. A spec over 512 KB is refused, and a program is
+  read up to 50 phases, with a note past that.
+- Titles and names from other pull requests are cleaned of control and direction characters
+  before they are printed.
+- `--post` puts one comment on each other pull request involved, and updates its own comment on
+  later runs instead of adding another, saying when the clash is resolved. It never edits a
+  comment another account wrote, and it posts nothing while the check itself has a problem.
+  Nothing is written without it.
 
-It compares with open pull requests only, not with claims already merged: a number that is
-merged is in the code, where the spec's own code checks look. The build stage (M11) runs this
-check again before it starts.
+The build stage (M11) runs this check again before it starts.
 
 Only `review-only` runs end to end in this version. The engine already enforces the full
 chain; the idea and spec stages run now, and the build commands arrive later in 0.3.

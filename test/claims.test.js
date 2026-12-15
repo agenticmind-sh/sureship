@@ -30,26 +30,38 @@ function ready(claims = '- Migration: 0042\n- Port: 8080\n- Flag: cancel_orders\
 
 /** Open pull requests, each with its changed files and the files at its head. */
 class FakeGitHub {
-  constructor(pulls = [], { me = 'sureship-bot', comments = {} } = {}) {
+  constructor(pulls = [], { me = 'sureship-bot', comments = {}, base = {}, fail = {} } = {}) {
     this.pulls = pulls;
+    this.base = base; // path -> text on main
+    this.fail = fail;
     this.login = me;
     this.comments = comments;
     this.created = [];
     this.updated = [];
     this.reads = [];
   }
+  async repoInfo() {
+    return { default_branch: 'main' };
+  }
+  async listTree(ref) {
+    if (this.fail.tree) throw new Error('GitHub GET tree failed (500)');
+    return { paths: ref === 'main' ? Object.keys(this.base) : [], truncated: false };
+  }
   async listOpenPulls() {
-    return this.pulls.map(({ number, title, author, url, headSha }) => ({ number, title, author, url, headSha }));
+    return this.pulls.map(({ number, title, author, url, headSha, headRef }) => ({ number, title, author, url, headSha, headRef }));
   }
   async listFiles(n) {
+    if (this.fail[n]) throw new Error('GitHub GET files failed (403): rate limit');
     return this.pulls.find((p) => p.number === n).files;
   }
   async getFile(path, ref) {
     this.reads.push(`${path}@${ref}`);
+    if (ref === 'main') return this.base[path] ?? null;
     const p = this.pulls.find((x) => x.headSha === ref);
     return p?.blobs[path] ?? null;
   }
   async me() {
+    if (this.login === null) throw new Error('GitHub GET /user failed (403)');
     return { login: this.login };
   }
   async listComments(n) {
@@ -70,7 +82,7 @@ const other = (number, slug, claims, { kind = 'spec' } = {}) => {
     [`${folder}/phases/01-a.md`]: spec('None.'),
     [`${folder}/phases/02-b.md`]: spec(claims),
   };
-  return { number, title: `Work ${slug}`, author: `dev${number}`, url: `https://github.com/${REPO}/pull/${number}`, headSha: String(number).repeat(40).slice(0, 40), files: ['src/x.js', ...Object.keys(blobs)], blobs };
+  return { number, headRef: `work/${slug}`, title: `Work ${slug}`, author: `dev${number}`, url: `https://github.com/${REPO}/pull/${number}`, headSha: String(number).repeat(40).slice(0, 40), files: ['src/x.js', ...Object.keys(blobs)], blobs };
 };
 
 test('a migration number already claimed on an open pull request is refused', async () => {
@@ -80,7 +92,7 @@ test('a migration number already claimed on an open pull request is refused', as
   assert.equal(r.ok, false);
   assert.deepEqual(r.clashes.map((h) => [h.kind, h.value, h.theirs, h.pr, h.author, h.slug]), [['migration', '0042', '42', 12, 'dev12', 'refunds']]);
   assert.deepEqual(r.read, [12, 13]);
-  assert.match(renderClaimsCheck(r), /REFUSED\n {2}- migration 0042 is already claimed by #12 "Work refunds" \(@dev12\) for refunds/);
+  assert.match(renderClaimsCheck(r), /REFUSED\n {2}- migration 0042 is already claimed by #12 "Work refunds" \(@dev12\) for refunds \(as 42\)/);
   assert.deepEqual(validate(r, claimsSchema), []);
 });
 
@@ -98,6 +110,7 @@ test('a shared file is a warning that names both owners, not a refusal', async (
   assert.deepEqual(r.clashes, []);
   assert.deepEqual(r.shared.map((h) => [h.value, h.pr, h.author]), [['src/orders/state.js', 12, 'dev12']]);
   assert.match(renderClaimsCheck(r), /no clash\nShared files \(a warning, not a refusal\):\n {2}- src\/orders\/state\.js is also claimed by #12 "Work refunds" \(@dev12\) for refunds: both owners should agree who changes it first/);
+  assert.match(renderClaimsCheck(r), /Compared 4 claims with the specs on main and 1 open pull request\./);
 });
 
 test('claims are read from a program and its phases, on either side', async () => {
@@ -117,15 +130,20 @@ test("this work item's own pull request is not a clash with itself, but another 
   const both = other(31, 'refunds', '- Migration: 0042');
   mine.files.push(...both.files);
   Object.assign(mine.blobs, both.blobs);
-  const r = await runClaimsCheck(root, { slug: SLUG, gh: new FakeGitHub([mine]) });
+  const r = await runClaimsCheck(root, { slug: SLUG, gh: new FakeGitHub([mine]), branch: `work/${SLUG}` });
   assert.deepEqual(r.clashes.map((h) => `${h.slug} #${h.pr}`), ['refunds #30']);
   assert.ok(!r.clashes.some((h) => h.slug === SLUG));
+  // someone else's pull request with a work item of the same name is compared, with a note
+  const theirs = other(31, SLUG, '- Migration: 0042');
+  const t = await runClaimsCheck(root, { slug: SLUG, gh: new FakeGitHub([theirs]), branch: 'main', head: 'f'.repeat(40) });
+  assert.deepEqual(t.clashes.map((h) => `${h.slug} #${h.pr}`), [`${SLUG} #31`]);
+  assert.match(t.notes[0], /#31 also has a work item named cancel-order/);
 });
 
 test('only specs a pull request changes count, read at its head commit', async () => {
   const root = ready();
   const p = other(12, 'refunds', '- Migration: 0042');
-  p.files = ['src/x.js']; // the spec is only on main, not changed here
+  p.files = ['src/x.js']; // the pull request changes no spec
   const gh = new FakeGitHub([p]);
   const r = await runClaimsCheck(root, { slug: SLUG, gh });
   assert.equal(r.ok, true);
@@ -167,12 +185,22 @@ test('--post tells the other pull request once, and updates its own comment afte
   assert.deepEqual(r.posted, [12]);
   assert.equal(gh.created.length, 1);
   assert.match(gh.created[0].body, /^<!-- sureship:claims:cancel-order -->\n\*\*Sureship clash check\.\*\* The work item `cancel-order` \(not in a pull request yet\)/);
-  assert.match(gh.created[0].body, /- migration 0042: this pull request's `refunds` holds it too/);
-  assert.match(gh.created[0].body, /- src\/orders\/state\.js: both change it/);
-  const again = new FakeGitHub(gh.pulls, { comments: { 12: [{ id: 7, body: gh.created[0].body, user: { login: 'someone-else' } }, { id: 9, body: gh.created[0].body, user: { login: 'sureship-bot' } }] } });
+  assert.match(gh.created[0].body, /- migration `0042`: this pull request's `refunds` holds it too/);
+  assert.match(gh.created[0].body, /- `src\/orders\/state\.js`: both change it/);
+  const comments = { 12: [{ id: 7, body: gh.created[0].body, user: { login: 'someone-else' } }, { id: 9, body: gh.created[0].body, user: { login: 'sureship-bot' } }] };
+  const again = new FakeGitHub(gh.pulls, { comments });
   await runClaimsCheck(root, { slug: SLUG, gh: again, post: true });
   assert.deepEqual(again.updated.map((u) => u.id), [9]);
   assert.equal(again.created.length, 0);
+  // once the clash is gone, the comment says so
+  const gone = new FakeGitHub([other(12, 'refunds', '- Migration: 0099')], { comments });
+  const g = await runClaimsCheck(root, { slug: SLUG, gh: gone, post: true });
+  assert.deepEqual(g.posted, [12]);
+  assert.match(gone.updated[0].body, /Resolved: the work item `cancel-order` no longer claims/);
+  // with the Actions token, /user can't be read: its bot login is used, and nobody else's comment is edited
+  const bot = new FakeGitHub(gh.pulls, { me: null, comments: { 12: [{ id: 5, body: gh.created[0].body, user: { login: 'github-actions[bot]' } }] } });
+  await runClaimsCheck(root, { slug: SLUG, gh: bot, post: true });
+  assert.deepEqual(bot.updated.map((u) => u.id), [5]);
   // without --post, nothing is written
   const quiet = new FakeGitHub(gh.pulls);
   await runClaimsCheck(root, { slug: SLUG, gh: quiet });
@@ -201,4 +229,57 @@ test('claims check through the CLI: help, exit code without GitHub, and JSON', (
   assert.deepEqual(validate(out, claimsSchema), []);
   assert.match(out.problems[0], /no GitHub token/);
   assert.equal(run('claims', 'oops', SLUG).status, 1);
+});
+
+test('the base branch holds claims too: a later phase of a merged program, or work already merged', async () => {
+  const root = ready();
+  const base = other(0, 'big', '- Migration: 0042\n- File: src/orders/state.js', { kind: 'program' }).blobs;
+  const r = await runClaimsCheck(root, { slug: SLUG, gh: new FakeGitHub([], { base }) });
+  assert.equal(r.ok, false);
+  assert.deepEqual(r.clashes.map((h) => [h.kind, h.value, h.pr, h.where, h.slug]), [['migration', '0042', null, 'main', 'big']]);
+  assert.deepEqual(r.shared, [], 'a file on the base branch is in the code, not a claim on it');
+  assert.match(renderClaimsCheck(r), /migration 0042 is already claimed by big on main/);
+  assert.deepEqual(validate(r, claimsSchema), []);
+  // a pull request that changes that spec holds the newer claims, so it is read once, from the pull request
+  const p = await runClaimsCheck(root, { slug: SLUG, gh: new FakeGitHub([other(40, 'big', '- Migration: 0050')], { base }) });
+  assert.equal(p.ok, true);
+});
+
+test('a GitHub error is a refusal with the reason, and the JSON stays whole', async () => {
+  const root = ready();
+  const r = await runClaimsCheck(root, { slug: SLUG, gh: new FakeGitHub([other(12, 'a', 'None.'), other(13, 'b', '- Port: 8080')], { fail: { 12: true } }) });
+  assert.equal(r.ok, false);
+  assert.match(r.problems[0], /#12: can't read its specs: .*rate limit/);
+  assert.deepEqual(r.clashes.map((h) => h.pr), [13], 'the rest are still compared');
+  assert.deepEqual(validate(r, claimsSchema), []);
+  const t = await runClaimsCheck(root, { slug: SLUG, gh: new FakeGitHub([], { fail: { tree: true } }) });
+  assert.match(t.problems[0], /can't read the specs on main/);
+  // --post writes nothing while the check itself has a problem
+  const quiet = new FakeGitHub([other(13, 'b', '- Port: 8080')], { fail: { tree: true } });
+  assert.deepEqual((await runClaimsCheck(root, { slug: SLUG, gh: quiet, post: true })).posted, []);
+});
+
+test('text from other pull requests is cleaned before it is printed, and capped in size', async () => {
+  const root = ready();
+  const p = other(12, 'refunds', '- Migration: 0042');
+  p.title = 'Fix\x1b[2J\nsureship claims check x: no clash\u202e';
+  p.author = 'ev\u0007il';
+  const r = await runClaimsCheck(root, { slug: SLUG, gh: new FakeGitHub([p]) });
+  const text = renderClaimsCheck(r);
+  assert.ok(!/[\u0000-\u001f\u202e]/.test(text.replace(/\n/g, '')), text);
+  assert.equal(text.split('\n').filter((l) => /no clash/.test(l)).length, 1, 'the title cannot add a line of its own');
+  const big = other(14, 'huge', `- Port: 8080\n${'x'.repeat(600 * 1024)}`);
+  const b = await runClaimsCheck(root, { slug: SLUG, gh: new FakeGitHub([big]) });
+  assert.match(b.problems[0], /#14: can't read its specs: .*larger than 512 KB/);
+  const many = other(15, 'many', '- Port: 1', { kind: 'program' });
+  many.blobs['.sureship/work/many/program.md'] = `# P: program\n\n## Phases\n\n${Array.from({ length: 60 }, (_, i) => `- phases/${String(i).padStart(2, '0')}-p.md: p`).join('\n')}\n`;
+  const gh = new FakeGitHub([many]);
+  const m = await runClaimsCheck(root, { slug: SLUG, gh });
+  assert.ok(gh.reads.length <= 52, `${gh.reads.length} reads`); // spec.md, program.md and 50 phases
+  assert.match(m.notes.join('\n'), /#15 \(many\)/);
+});
+
+test('a named migration matches on its number, and flags match across - and _', () => {
+  assert.equal(claimKey({ kind: 'migration', value: '0042_add_refunds' }), claimKey({ kind: 'migration', value: '42' }));
+  assert.equal(claimKey({ kind: 'flag', value: 'cancel-orders' }), claimKey({ kind: 'flag', value: 'Cancel_Orders' }));
 });

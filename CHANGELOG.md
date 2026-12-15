@@ -3,8 +3,9 @@
 ## Unreleased
 
 - **The clash check.** `sureship claims check <name>` compares the spec's claims with the
-  specs on every open pull request: a migration number, port or feature flag already claimed
-  is refused, and a shared file is a warning naming both owners. `--post` tells the other
+  specs on the base branch and on every open pull request: a migration number, port or
+  feature flag already claimed is refused, and a file shared with an open pull request is a
+  warning naming both owners. `--post` tells the other
   pull request in a comment, kept up to date. `--json` prints `claimsSchema`.
 - **The spec stage.** `sureship spec new <name>` starts `.sureship/work/<name>/spec.md`,
   anchored at the current commit, once the concept is confirmed; `--program` starts

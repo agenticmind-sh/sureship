@@ -1,25 +1,35 @@
 // `sureship claims check <name>`: does this work item's spec claim a migration number, port or
-// feature flag that a spec on an open pull request already holds (refused), or a file that one
-// also claims (a warning that names both owners)? `--post` also tells the other pull request.
+// feature flag that another spec already holds (refused), or a file that a spec on an open pull
+// request also claims (a warning that names both owners)? `--post` also tells the other pull
+// request.
+//
+// Two places hold claims: the specs on the base branch, which are taken for good once a number
+// is there (a later phase of a program, or work already merged), and the specs that open pull
+// requests change, read at their head. What comes from other branches is untrusted text: it is
+// size-capped, and cleaned before it is printed.
 
 import { projectTree } from '../tree.js';
 import { loadWork } from '../work.js';
-import { claimsOfWork, specSlugsIn, compareClaims } from '../claims.js';
+import { tryGit, defaultBranch } from '../git.js';
+import { claimsOfWork, specSlugsIn, compareClaims, plain, MAX_PHASES, MAX_SPEC_BYTES } from '../claims.js';
 
 const MARK = (slug) => `<!-- sureship:claims:${slug} -->`;
 
 /**
- * Returns { slug, ok, file, claims, clashes, shared, read (pull request numbers), notes,
- * problems, posted }. `gh` is the GitHub client, or null with `offline` saying why.
+ * Returns { slug, ok, file, claims, clashes, shared, read (pull request numbers), base, notes,
+ * problems, posted }. `gh` is the GitHub client, or null with `offline` saying why. `head` and
+ * `branch` say which pull request is this checkout's own.
  */
-export async function runClaimsCheck(root, { slug, gh, offline = null, post = false } = {}) {
+export async function runClaimsCheck(root, { slug, gh, offline = null, post = false, head, branch } = {}) {
   if (!loadWork(root, slug)) throw new Error(`no work item "${slug}": start one with \`sureship work new ${slug} --path full\``);
+  head ??= tryGit(['rev-parse', '--verify', 'HEAD'], root);
+  branch ??= tryGit(['symbolic-ref', '--quiet', '--short', 'HEAD'], root);
   const tree = projectTree(root);
   const local = (rel) => {
     const b = tree.read(rel);
     return b == null ? null : b.toString('utf8');
   };
-  const out = { slug, ok: false, file: null, claims: [], clashes: [], shared: [], read: [], notes: [], problems: [], posted: [] };
+  const out = { slug, ok: false, file: null, claims: [], clashes: [], shared: [], read: [], base: null, notes: [], problems: [], posted: [] };
   let own;
   try {
     own = await claimsOfWork(local, slug);
@@ -38,44 +48,101 @@ export async function runClaimsCheck(root, { slug, gh, offline = null, post = fa
     out.problems.push(`can't read the open pull requests${offline ? ` (${offline})` : ''}, so nothing was compared: the clash check needs GitHub`);
     return out;
   }
+  const remote = (ref) => async (rel) => {
+    const text = await gh.getFile(rel, ref);
+    if (text != null && text.length > MAX_SPEC_BYTES) throw new Error(`${rel} is larger than ${MAX_SPEC_BYTES / 1024} KB`);
+    return text;
+  };
+  const read = async (ref, s, where) => {
+    const c = await claimsOfWork(remote(ref), s, { maxPhases: MAX_PHASES });
+    if (c?.problems.length) out.notes.push(`${where} (${s}): ${c.problems.length} claim line${c.problems.length === 1 ? '' : 's'} can't be read, so only the rest were compared`);
+    return c;
+  };
+
+  // the base branch: numbers held by work that is merged or still to be built (later phases)
   const others = [];
+  try {
+    out.base = (await gh.repoInfo())?.default_branch || defaultBranch(root);
+    const t = await gh.listTree(out.base);
+    if (t.truncated) out.notes.push(`${out.base} has too many files for GitHub to list in one call, so some specs on it may not have been read`);
+    for (const s of specSlugsIn(t.paths).filter((x) => x !== slug)) {
+      const c = await read(out.base, s, out.base);
+      if (c) others.push({ pr: null, where: out.base, slug: s, claims: c.claims });
+    }
+  } catch (e) {
+    out.problems.push(`can't read the specs on ${out.base ?? 'the base branch'}: ${e.message}`);
+  }
+
+  // open pull requests: the specs each one changes, at its head
   const mine = [];
-  for (const pr of await gh.listOpenPulls()) {
-    const slugs = specSlugsIn(await gh.listFiles(pr.number));
-    if (slugs.includes(slug)) mine.push(pr.number);
-    out.read.push(pr.number);
-    for (const s of slugs.filter((x) => x !== slug)) {
-      const c = await claimsOfWork(async (rel) => gh.getFile(rel, pr.headSha), s);
-      if (!c) continue;
-      if (c.problems.length) out.notes.push(`#${pr.number} (${s}): ${c.problems.length} claim line${c.problems.length === 1 ? '' : 's'} can't be read, so only the rest were compared`);
-      others.push({ pr: pr.number, title: pr.title ?? '', author: pr.author ?? null, url: pr.url ?? null, slug: s, claims: c.claims });
+  const fromPrs = [];
+  let prs = [];
+  try {
+    prs = await gh.listOpenPulls();
+  } catch (e) {
+    out.problems.push(`can't list the open pull requests: ${e.message}`);
+  }
+  for (const pr of prs) {
+    try {
+      const slugs = specSlugsIn(await gh.listFiles(pr.number));
+      const ours = (head && pr.headSha === head) || (branch && pr.headRef === branch);
+      out.read.push(pr.number);
+      if (ours && slugs.includes(slug)) mine.push(pr.number);
+      for (const s of slugs.filter((x) => !(ours && x === slug))) {
+        if (s === slug) out.notes.push(`#${pr.number} also has a work item named ${slug}: its claims are compared like anyone else's; one of you should rename`);
+        const c = await read(pr.headSha, s, `#${pr.number}`);
+        if (!c) {
+          out.notes.push(`#${pr.number} (${s}): its spec can't be read at its head (deleted, or on a fork GitHub can't serve), so it wasn't compared`);
+          continue;
+        }
+        fromPrs.push({ pr: pr.number, where: `#${pr.number}`, title: plain(pr.title), author: pr.author ? plain(pr.author, 40) : null, url: pr.url ?? null, slug: s, claims: c.claims });
+      }
+    } catch (e) {
+      out.problems.push(`#${pr.number}: can't read its specs: ${e.message}`);
     }
   }
-  const cmp = compareClaims(own.claims, others);
+  // a pull request that changes a spec on the base branch holds the newer claims
+  const changed = new Set(fromPrs.map((o) => o.slug));
+  const all = [...others.filter((o) => !changed.has(o.slug)), ...fromPrs];
+  const cmp = compareClaims(own.claims, all);
   out.clashes = cmp.clashes;
   out.shared = cmp.shared;
   out.ok = !out.problems.length && !out.clashes.length;
-  if (post && (cmp.clashes.length || cmp.shared.length)) out.posted = await postWarnings(gh, slug, cmp, mine);
+  if (post && !out.problems.length) out.posted = await postWarnings(gh, slug, cmp, mine, out.read);
   return out;
 }
 
-const label = (h) => (h.kind === 'file' ? h.value : `${h.kind} ${h.value}`);
+const label = (h) => (h.kind === 'file' ? `\`${h.value}\`` : `${h.kind} \`${h.value}\``);
 
-/** One comment per other pull request, kept up to date rather than repeated. */
-async function postWarnings(gh, slug, { clashes, shared }, mine) {
+/** One comment per other pull request, kept up to date (and marked resolved) rather than repeated. */
+async function postWarnings(gh, slug, { clashes, shared }, mine, read) {
   const byPr = new Map();
-  for (const h of [...clashes, ...shared]) byPr.set(h.pr, [...(byPr.get(h.pr) ?? []), h]);
-  const me = (await gh.me())?.login ?? null;
+  for (const h of [...clashes, ...shared]) if (h.pr != null) byPr.set(h.pr, [...(byPr.get(h.pr) ?? []), h]);
+  let me;
+  try {
+    me = (await gh.me())?.login;
+  } catch {
+    me = null;
+  }
+  me ||= 'github-actions[bot]'; // the Actions token can't read /user
   const where = mine.length ? `in ${mine.map((n) => `#${n}`).join(', ')}` : 'not in a pull request yet';
   const posted = [];
-  for (const [pr, hits] of byPr) {
-    const lines = hits.map((h) =>
-      h.kind === 'file'
-        ? `- ${label(h)}: both change it. Two changes to one file can be fine; agree on an order.`
-        : `- ${label(h)}: this pull request's \`${h.slug}\` holds it too. Only one can take it; the other picks a new one.`,
-    );
-    const body = `${MARK(slug)}\n**Sureship clash check.** The work item \`${slug}\` (${where}) claims what this pull request's spec claims:\n\n${lines.join('\n')}\n\nRun \`sureship claims check <name>\` after either spec changes.`;
-    const old = (await gh.listComments(pr)).find((c) => String(c.body ?? '').startsWith(MARK(slug)) && (!me || c.user?.login === me));
+  for (const pr of read) {
+    const hits = byPr.get(pr);
+    const old = (await gh.listComments(pr)).find((c) => String(c.body ?? '').startsWith(MARK(slug)) && c.user?.login === me);
+    if (!hits && !old) continue;
+    let body;
+    if (hits) {
+      const lines = hits.map((h) =>
+        h.kind === 'file'
+          ? `- ${label(h)}: both change it. Two changes to one file can be fine; agree on an order.`
+          : `- ${label(h)}: this pull request's \`${h.slug}\` holds it too. Only one can take it; the other picks a new one.`,
+      );
+      body = `${MARK(slug)}\n**Sureship clash check.** The work item \`${slug}\` (${where}) claims what this pull request's spec claims:\n\n${lines.join('\n')}\n\nRun \`sureship claims check <name>\` after either spec changes.`;
+    } else {
+      body = `${MARK(slug)}\n**Sureship clash check.** Resolved: the work item \`${slug}\` no longer claims anything this pull request's spec claims.`;
+      if (old.body === body) continue;
+    }
     if (old) await gh.updateComment(old.id, body);
     else await gh.createComment(pr, body);
     posted.push(pr);
@@ -84,18 +151,17 @@ async function postWarnings(gh, slug, { clashes, shared }, mine) {
 }
 
 export function renderClaimsCheck(r) {
-  const who = (h) => `#${h.pr}${h.title ? ` "${h.title}"` : ''}${h.author ? ` (@${h.author})` : ''}`;
+  const who = (h) => (h.pr == null ? `${h.slug} on ${plain(h.where, 60)}` : `#${h.pr}${h.title ? ` "${plain(h.title)}"` : ''}${h.author ? ` (@${plain(h.author, 40)})` : ''} for ${h.slug}`);
   const lines = [];
-  const head = r.ok ? 'no clash' : 'REFUSED';
-  lines.push(`sureship claims check ${r.slug}: ${head}`);
-  for (const p of r.problems) lines.push(`  - ${p}`);
-  for (const h of r.clashes) lines.push(`  - ${label(h)} is already claimed by ${who(h)} for ${h.slug}: pick another, or agree that one of you gives it up`);
+  lines.push(`sureship claims check ${r.slug}: ${r.ok ? 'no clash' : 'REFUSED'}`);
+  for (const p of r.problems) lines.push(`  - ${plain(p, 300)}`);
+  for (const h of r.clashes) lines.push(`  - ${h.kind} ${h.value} is already claimed by ${who(h)}${h.theirs !== h.value ? ` (as ${plain(h.theirs, 60)})` : ''}: pick another, or agree that one of you gives it up`);
   if (r.shared.length) {
     lines.push('Shared files (a warning, not a refusal):');
-    for (const h of r.shared) lines.push(`  - ${h.value} is also claimed by ${who(h)} for ${h.slug}: both owners should agree who changes it first`);
+    for (const h of r.shared) lines.push(`  - ${h.value} is also claimed by ${who(h)}: both owners should agree who changes it first`);
   }
-  for (const n of r.notes) lines.push(`Note: ${n}`);
-  if (r.file) lines.push(`Compared ${r.claims.length} claim${r.claims.length === 1 ? '' : 's'} with ${r.read.length} open pull request${r.read.length === 1 ? '' : 's'}.`);
+  for (const n of r.notes) lines.push(`Note: ${plain(n, 300)}`);
+  if (r.file) lines.push(`Compared ${r.claims.length} claim${r.claims.length === 1 ? '' : 's'} with ${r.base ? `the specs on ${r.base} and ` : ''}${r.read.length} open pull request${r.read.length === 1 ? '' : 's'}.`);
   if (r.posted.length) lines.push(`Told ${r.posted.map((n) => `#${n}`).join(', ')} in a comment.`);
   return lines.join('\n');
 }
