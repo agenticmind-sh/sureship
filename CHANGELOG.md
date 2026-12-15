@@ -12,6 +12,9 @@
   its build's pull request, needs an approving review from a teammate; new setting
   `review.planSignoff`. Test files a task's gate names may change. `review submit` carries the
   drift findings into the verdict. `--json` prints `driftSchema`.
+- A program numbers its verification rows across its phases: `spec check` and the drift check
+  refuse a row id one phase reuses from another. A program already merged with repeated ids
+  fails its build's check until the rows are renumbered (a plan change, so a teammate approves).
 - A blank line inside a spec's Verification table is refused, as the docs said; it wasn't.
 - A person's sign-off (sensitive paths, a change to the plan) counts only from someone who can
   write to the repo. A pull request whose file list GitHub cuts short fails the check.

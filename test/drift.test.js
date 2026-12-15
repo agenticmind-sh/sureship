@@ -460,3 +460,28 @@ test('once an item has a plan, a new file beside it is a change of course, in it
   assert.ok(b.problems.includes(`${ITEM} has both spec.md and program.md: keep one`), b.problems.join('\n'));
   assert.equal(b.signoff.length, 1);
 });
+
+test('landing a first spec records its pass in work.json, which asks nobody; any other work.json change does', async () => {
+  const land = (headWork) => {
+    const gh = specced({ files: [`${ITEM}/spec.md`, `${ITEM}/work.json`] });
+    gh.pr = pr({ headRef: 'feature/spec' });
+    delete gh.blobs.main[`${ITEM}/spec.md`];
+    gh.blobs.main[`${ITEM}/work.json`] = work({ passed: { idea: { file: `${ITEM}/concept.md`, digest: 'a', at: 'x', by: null } } });
+    gh.blobs[SHA][`${ITEM}/work.json`] = headWork;
+    return gh;
+  };
+  const idea = { file: `${ITEM}/concept.md`, digest: 'a', at: 'x', by: null };
+  const spec = { file: `${ITEM}/spec.md`, digest: 'b', at: 'y', by: null };
+  assert.deepEqual((await runDrift(land(work({ passed: { idea, spec } })), 7)).signoff, []);
+  const outside = [`the pull request changes ${ITEM}, the record of a work item built from a spec, outside its build's pull request`];
+  // a changed earlier receipt, or another field, is a change to the record
+  assert.deepEqual((await runDrift(land(work({ passed: { idea: { ...idea, digest: 'z' }, spec } })), 7)).signoff, outside);
+  assert.deepEqual((await runDrift(land(work({ path: 'review-only', passed: { idea, spec } })), 7)).signoff, outside);
+});
+
+test('a spec that uses a row id twice gets its own message, not the phases\' one', async () => {
+  const twice = specText(ANCHOR, { Verification: '| Id | What is checked | How |\n|----|-----------------|-----|\n| V1 | a | b |\n| V1 | c | d |' });
+  const gh = specced({ head: { [`${ITEM}/spec.md`]: twice }, base: { [`${ITEM}/spec.md`]: twice } });
+  assert.doesNotMatch((await runDrift(gh, 7)).problems.join('\n'), /earlier phase/);
+  assert.deepEqual(gateFiles('mvn test src/main/FooTest.java Tests/a.cs'), ['src/main/FooTest.java', 'Tests/a.cs']);
+});

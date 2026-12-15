@@ -31,7 +31,7 @@ function parseJson(text) {
 
 /** A test file by its name or folder: test/a.js, src/a.test.js, a_spec.rb, test_a.py. */
 const TEST_DIR = new Set(['test', 'tests', '__tests__', 'spec', 'specs', 'e2e']);
-const isTest = (t) => t.split('/').slice(0, -1).some((x) => TEST_DIR.has(x)) || /[._-](test|spec)\.[A-Za-z0-9]{1,6}$/.test(t) || /(^|\/)test_[^/]+\.[A-Za-z0-9]{1,6}$/.test(t);
+const isTest = (t) => t.split('/').slice(0, -1).some((x) => TEST_DIR.has(x.toLowerCase())) || /[._-](test|spec)\.[A-Za-z0-9]{1,6}$/i.test(t) || /(^|\/)test_[^/]+\.[A-Za-z0-9]{1,6}$/i.test(t) || /[a-z0-9](Test|Tests)\.[A-Za-z0-9]{1,6}$/.test(t);
 
 /**
  * The test files a task's `Gate:` line names, such as `test/orders.test.js` in
@@ -52,6 +52,16 @@ export function gateFiles(gate) {
   return out;
 }
 
+/** Whether a work.json at the head differs from the base's only by stage receipts the base doesn't have. */
+function onlyNewReceipts(was, now) {
+  if (!was || !now || typeof was !== 'object' || typeof now !== 'object') return false;
+  const passedWas = was.passed && typeof was.passed === 'object' ? was.passed : {};
+  const passedNow = now.passed && typeof now.passed === 'object' ? now.passed : {};
+  for (const [k, v] of Object.entries(passedWas)) if (JSON.stringify(passedNow[k]) !== JSON.stringify(v)) return false;
+  const rest = (w) => JSON.stringify(Object.fromEntries(Object.entries(w).filter(([k]) => k !== 'passed').sort(([a], [b]) => (a < b ? -1 : 1))));
+  return rest(was) === rest(now);
+}
+
 /** Whether a work item is on a path with a spec stage. */
 const specced = (w) => Boolean(w && typeof w.path === 'string' && Object.hasOwn(PATHS, w.path) && PATHS[w.path].includes('spec'));
 
@@ -70,8 +80,9 @@ async function readSpec(read, slug) {
       out.paths.push(...t.paths);
       out.gateFiles.push(...gateFiles(t.gate));
     }
+    const earlier = new Set(out.rows.map((x) => x.id)); // rows from the phases before this one
     for (const r of table.rows) {
-      if (out.rows.some((x) => x.id === r.id)) out.problems.push(`${rel}: verification row ${r.id} is already in an earlier phase: number the rows across the whole program`);
+      if (earlier.has(r.id)) out.problems.push(`${rel}: verification row ${r.id} is already in an earlier phase: number the rows across the whole program`);
       else out.rows.push({ id: r.id, cells: r.cells });
     }
     for (const p of [...tasks.problems, ...table.problems]) out.problems.push(`${rel}: ${p}`);
@@ -173,7 +184,12 @@ export async function readPull(gh, pr, files, opts = {}) {
       const touched = files.filter((f) => f.startsWith(`${folder}/`)).sort();
       let existing = touched.length > MAX_TOUCHED;
       if (touched.length && !existing) existing = (await base(`${folder}/${SPEC_FILE}`)) != null || (await base(`${folder}/${PROGRAM_FILE}`)) != null;
-      for (const f of touched.slice(0, MAX_TOUCHED)) if (!existing && (await base(f)) != null) existing = true;
+      for (const f of touched.slice(0, MAX_TOUCHED)) {
+        if (existing) break;
+        const was = await base(f);
+        // a stage check that passes records a new receipt in work.json: landing the plan's first version
+        existing = was != null && !(f === rel && onlyNewReceipts(parseJson(was), atHead));
+      }
       if (existing) signoff.push(`the pull request changes ${folder}, the record of a work item built from a spec, outside its build's pull request`);
     }
   }
