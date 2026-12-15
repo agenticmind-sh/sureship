@@ -136,9 +136,13 @@ function codeBlockProblems(sections) {
   const out = [];
   for (const name of NO_CODE) {
     const body = sections[name];
-    if (body != null && body.split(/\r?\n/).some((l) => FENCE_LINE.test(l))) {
+    if (body == null) continue;
+    const lines = body.split(/\r?\n/);
+    if (lines.some((l) => FENCE_LINE.test(l))) {
       out.push(`${name}: has a code block, which the check doesn't read: write what it holds as plain lines, or move it to Review guidance`);
     }
+    const heading = visibleLines(body).find((l) => /^ {0,3}#{3,6}(\s|$)/.test(l));
+    if (heading) out.push(`${name}: "${brief(heading.trim())}" is a heading, which a reader sees as its own part of the page and the check doesn't: remove it, or write it as a plain line`);
   }
   return out;
 }
@@ -149,7 +153,9 @@ function preludeProblems(parsed) {
   let titles = 0;
   for (const l of parsed.prelude ?? []) {
     if (!l.code && (!l.text.trim() || l.text === HTML_BLOCK)) continue;
-    if (!l.code && /^# \S/.test(l.text) && ++titles === 1) continue;
+    const text = l.text.replace(/^\ufeff/, '');
+    if (!l.code && (!text.trim() || text === HTML_BLOCK)) continue;
+    if (!l.code && /^# \S/.test(text) && ++titles === 1) continue;
     out.push(`line ${l.line}: "${brief(l.text.trim())}" comes before the first section, where the check doesn't read it: move it under a section (only the \`# \` title goes above them)`);
     break;
   }
@@ -228,7 +234,9 @@ export function pathEntry(raw) {
   if (!p) return { problem: 'an empty path' };
   if (/[*?[\]{}]/.test(p)) return { problem: `"${p}" is a pattern; name each file or folder` };
   if (/\s/.test(p)) return { problem: `"${p}" has a space; separate paths with commas` };
-  if (/[\\`"'<>|:\u0000-\u001f\u007f]/.test(p)) return { problem: `"${p}" has a character a plain project path doesn't (\\ \` " ' < > | :)` };
+  if (/[\\`"'<>|:&\u0000-\u001f\u007f]/.test(p)) return { problem: `"${p}" has a character a plain project path doesn't (\\ \` " ' < > | : &)` };
+  if (/[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]/.test(p)) return { problem: `"${p}" has an invisible character; type the path again` };
+  if (p === '.' || p === './') return { problem: 'a path of "." names the whole project; name each file or folder' };
   if (p.startsWith('~')) return { problem: `"${p}" starts with ~; name a path inside the project` };
   if (p.split('/').some((part) => part.toLowerCase() === '.git')) return { problem: `"${p}" is inside .git, which no task changes` };
   let rel;
@@ -241,27 +249,38 @@ export function pathEntry(raw) {
   return { path: rel.replace(/\/$/, ''), isNew, dir: /\/$/.test(p) };
 }
 
-const LABEL_ANY = /(?<![A-Za-z])(paths?|gate)(?:\*\*|__)?[ \t]*:/gi;
-const LABEL_START = /^(?:[-*+][ \t]+)?(?:\*\*|__)?(paths?|gate)(?:\*\*|__)?[ \t]*:/i;
+const DECO = '(?:\\*\\*|__)?';
+/** A `Path:` or `Gate:` label that starts a line (after list markers or a quote mark). */
+const LABEL_START = new RegExp(`^(?:[-*+>][ \\t]+)*${DECO}(paths?|gate)${DECO}[ \\t]*:`, 'i');
+/** One written inline, after a sentence has ended, as the first line may hold it. */
+const LABEL_INLINE = new RegExp(`[?.!)][ \\t]+(?:[\u2014\u2013-][ \\t]+)?${DECO}(paths?|gate)${DECO}[ \\t]*:`, 'gi');
 
 /**
- * One `Path:` and one `Gate:` per task, wherever they are written, and nothing after them but
- * each other: a second path line, or a line that runs on after one, would never be checked.
+ * One `Path:` and one `Gate:` per task, each on one line, and nothing after them but each
+ * other: a second path line, or a line that runs on after one, would never be checked. Labels
+ * count where the check reads them: at the start of a line, or after a sentence has ended, so
+ * "the gate: it must fail" in prose is not a label.
  */
 function labelProblems(item, where) {
   const out = [];
   let paths = 0;
   let gates = 0;
-  for (const m of item.text.matchAll(LABEL_ANY)) m[1].toLowerCase() === 'gate' ? gates++ : paths++;
+  const lines = item.text.split('\n');
+  let first = -1;
+  lines.forEach((raw, i) => {
+    const l = raw.trim();
+    const found = [];
+    const s = LABEL_START.exec(l);
+    if (s) found.push(s[1]);
+    for (const m of l.matchAll(LABEL_INLINE)) found.push(m[1]);
+    for (const f of found) f.toLowerCase() === 'gate' ? gates++ : paths++;
+    if (first < 0 && (s || (i === 0 && found.length))) first = i;
+  });
   if (paths > 1) out.push(`${where} has more than one \`Path:\` line: put every path on one line, separated by commas`);
   if (gates > 1) out.push(`${where} has more than one \`Gate:\` line: name every check on one line`);
-  const own = item.own;
-  let start = own.findIndex((l, i) => i > 0 && LABEL_START.test(l.trim()));
-  if (LABEL_ANY.test(own[0] ?? '')) start = 0;
-  LABEL_ANY.lastIndex = 0;
-  if (start >= 0) {
-    const after = own.slice(start + 1).find((l) => l.trim() && l !== HTML_BLOCK && !LABEL_START.test(l.trim()));
-    if (after) out.push(`${where}: "${brief(after.trim())}" runs on after its \`Path:\` or \`Gate:\` line, so the check can't tell what it belongs to: say what the task does above those lines`);
+  if (first >= 0) {
+    const after = lines.slice(first + 1).find((l) => l.trim() && l !== HTML_BLOCK && !LABEL_START.test(l.trim()));
+    if (after) out.push(`${where}: "${brief(after.trim())}" runs on after its \`Path:\` or \`Gate:\` line, so the check can't tell what it belongs to: write each of those on one line, and say what the task does above them`);
   }
   return out;
 }
@@ -291,7 +310,11 @@ export function tasksOf(body) {
         else paths.push(e);
       }
     }
+    // what is left once the invariant ids are taken out must name a test or check
+    const rest = String(gate ?? '').replace(INVARIANT_REF, ' ').replace(/\*\*|__|[(),;&]|\band\b/gi, ' ').replace(/\s+/g, ' ').trim();
+    const weak = !blankValue(gate) && (!rest.replace(/[.\s]/g, '') || blankValue(rest));
     if (blankValue(gate)) problems.push(`${where} has no \`Gate:\` line naming the test or check that shows it is done`);
+    else if (weak) problems.push(`${where}: its gate ("${brief(gate)}") doesn't name a test or check yet: say what is run and what it shows, with the invariant ids it covers`);
     return { text: item.text, paths, gate: blankValue(gate) ? null : gate };
   });
   if (!items.length && !problems.length) problems.push('Tasks: no tasks: list each task with `Path:` and `Gate:`');
@@ -467,12 +490,18 @@ export function checkSpecText(text, { invariants = [], everyInvariant = true } =
   return { ok: !problems.length, problems, anchor: anchor.sha, tasks: tasks.tasks, rows: table.rows, claims: claims.claims, gatesFor };
 }
 
+/** Invariant ids a gate names: `I3`, not a file name like `test/I3.test.js` or `I3a`. */
+const INVARIANT_REF = /(?<![A-Za-z0-9_\/.-])I\d{1,4}(?![A-Za-z0-9_-])(?!\.[A-Za-z0-9])/g;
+function invariantRefs(text) {
+  return String(text ?? '').match(INVARIANT_REF) || [];
+}
+
 /** Every concept invariant needs a task whose gate names it (`I1`), and a gate names only real ones. */
 function mapInvariants(tasks, invariants, problems) {
   const ids = new Set(invariants);
   const gatesFor = Object.fromEntries(invariants.map((id) => [id, []]));
   tasks.forEach((t, n) => {
-    for (const ref of new Set((t.gate ?? '').match(/(?<![A-Za-z0-9])I\d{1,4}(?![A-Za-z0-9])/g) || [])) {
+    for (const ref of new Set(invariantRefs(t.gate) || [])) {
       if (ids.has(ref)) gatesFor[ref].push(n + 1);
       else problems.push(`Tasks: task ${n + 1}'s gate names ${ref}, which is not an invariant in the concept`);
     }
@@ -500,6 +529,16 @@ export function resolveCommit(root, sha) {
   return full && full.startsWith(sha) ? full : null;
 }
 
+/** The nearest folder above a path that is a submodule, or null. */
+function submoduleAbove(path, kindAt) {
+  for (let d = dirname(path); d !== '.' && d !== '/'; d = dirname(d)) {
+    const k = kindAt(d);
+    if (k === 'submodule') return d;
+    if (k) return null;
+  }
+  return null;
+}
+
 /**
  * Problems with the anchor and every task path, read at the anchor commit, in task order:
  * `created` holds the paths earlier tasks (or phases) make, so a later task can change them.
@@ -520,7 +559,9 @@ function codeProblems(root, r, { label = '', created = new Map() } = {}) {
     for (const p of t.paths) {
       const kind = kindAt(p.path);
       const made = created.get(p.path);
-      if (kind === 'link') problems.push(`${where}: ${p.path} is a link at ${short}; name the file it points to`);
+      const sub = kind || made ? null : submoduleAbove(p.path, kindAt);
+      if (sub) problems.push(`${where}: ${p.path} is inside ${sub}, a submodule at ${short}, which a task here doesn't change: change it in that repository`);
+      else if (kind === 'link') problems.push(`${where}: ${p.path} is a link at ${short}; name the file it points to`);
       else if (p.isNew) {
         if (kind) problems.push(`${where}: ${p.path} is marked new, but it already exists at ${short}`);
         else if (made) problems.push(`${where}: ${p.path} is marked new, but ${made.by} already makes it: name it without \`new\` here`);

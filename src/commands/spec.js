@@ -6,6 +6,8 @@
 // The spec starts only from a confirmed concept: a spec written before a person agreed on what
 // to build is a guess.
 
+import { readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { writePlainText, pathKind, projectTree } from '../tree.js';
 import { tryGit } from '../git.js';
 import { PATHS } from '../state.js';
@@ -125,8 +127,14 @@ export function runSpecCheck(root, { slug, config, env = process.env, by, now = 
       return null;
     }
   };
-  const tree = projectTree(root);
-  const listPhases = () => [...tree.files(`${folder}/phases`), ...tree.dirs(`${folder}/phases`).map((d) => `${d}/`)];
+  // everything in phases/, links included: a phase there that program.md doesn't list is never read
+  const listPhases = () => {
+    try {
+      return readdirSync(join(root, folder, 'phases'), { withFileTypes: true }).map((e) => (e.isDirectory() ? `${e.name}/` : e.name));
+    } catch {
+      return [];
+    }
+  };
   const r = checkSpecFiles({ root, read, folder, conceptText: concept.text, listPhases });
   const problems = [...new Set([...readProblems, ...r.problems])];
   const notes = [];

@@ -477,7 +477,7 @@ test('a task has one Path line and one Gate line, and nothing runs on after them
   assert.deepEqual(p(`1. T.\n   Path: src/a.js\n   - Path: src/b.js\n   ${ok}`), [two]);
   assert.deepEqual(p(`1. T. Path: src/b.js\n   Path: src/a.js\n   ${ok}`)[0], 'Tasks: task 1 ("T. Path: src/b.js") has more than one `Path:` line: put every path on one line, separated by commas');
   assert.deepEqual(p(`1. T.\n   Path: src/a.js\n   ${ok}\n   Gate: other`), ['Tasks: task 1 ("T.") has more than one `Gate:` line: name every check on one line']);
-  assert.deepEqual(p(`1. T.\n   Path: src/a.js\n   ../../etc/passwd\n   ${ok}`), ['Tasks: task 1 ("T."): "../../etc/passwd" runs on after its `Path:` or `Gate:` line, so the check can\'t tell what it belongs to: say what the task does above those lines']);
+  assert.deepEqual(p(`1. T.\n   Path: src/a.js\n   ../../etc/passwd\n   ${ok}`), ['Tasks: task 1 ("T."): "../../etc/passwd" runs on after its `Path:` or `Gate:` line, so the check can\'t tell what it belongs to: write each of those on one line, and say what the task does above them']);
   // what the task does can run over several lines, above its Path and Gate
   assert.deepEqual(p(`1. T.\n   It does this,\n   and that.\n   Path: src/a.js\n   ${ok}`), []);
   assert.deepEqual(p(`1.\n2. T.\n   Path: a\n   ${ok}`), ['Tasks: task 1 is empty: say what the task does on its first line']);
@@ -623,4 +623,76 @@ test('a program: phases share its anchor, claims are unique across phases, and e
   rmSync(join(root, `.sureship/work/${SLUG}/phases/03-extra.md`));
   writeSpec(root, PROGRAM('1234567'), 'program.md');
   assert.ok(check(root).problems.includes('Anchor commit: 1234567 is not a commit in this repository'));
+});
+
+// ---- what a second review found ----------------------------------------------------
+
+test('a line after a nested Path or Gate item runs on too, wherever it is indented', () => {
+  const p = (body) => problemsOf(specText('abc1234', { Tasks: body }));
+  const runOn = 'Tasks: task 1 ("T."): "src/b.js" runs on after its `Path:` or `Gate:` line, so the check can\'t tell what it belongs to: write each of those on one line, and say what the task does above them';
+  assert.deepEqual(p('- T.\n  - Path: src/a.js\n  src/b.js\n  - Gate: t (I1) (I2)'), [runOn]);
+  assert.deepEqual(p('- T.\n  - Path: src/a.js\nsrc/b.js\n  - Gate: t (I1) (I2)'), [runOn]);
+  assert.deepEqual(p('- T.\n  - Path: src/a.js\n  - Gate: t (I1) (I2)'), []);
+});
+
+test('label words in prose are not labels, and a label is counted where the check reads one', () => {
+  const p = (body) => problemsOf(specText('abc1234', { Tasks: body }));
+  // "path:" and "gate:" inside a sentence are words, not a second label
+  assert.deepEqual(p('- T: the file path: stays, and the gate: still runs.\n  Path: src/orders/state.js\n  Gate: t (I1) (I2)'), []);
+  // a label after a sentence ends is read, so a second one there is still refused
+  assert.match(p('- T. Gate: x\n  Path: src/orders/state.js\n  Gate: t (I1) (I2)')[0], /more than one `Gate:` line/);
+});
+
+test('headings are refused where the check reads every line', () => {
+  for (const name of ['Tasks', 'Claims']) {
+    const problems = problemsOf(specText('abc1234', { [name]: `${SECTIONS('abc1234')[name]}\n\n### More\n\n- Port: 9000` }));
+    assert.ok(problems.some((x) => x.startsWith(`${name}: "### More" is a heading`)), `${name}: ${problems}`);
+  }
+  assert.deepEqual(problemsOf(specText('abc1234', { 'Review guidance': 'Look.\n\n### Details\n\nMore.' })), []);
+});
+
+test('paths refuse entities, invisible characters and the whole project', () => {
+  assert.match(pathEntry('src/a&amp;.js').problem, /has a character/);
+  assert.match(pathEntry('src/a​.js').problem, /invisible character/);
+  assert.match(pathEntry('new .').problem, /names the whole project/);
+  assert.match(pathEntry('./').problem, /names the whole project/);
+  assert.match(problemsOf(specText('abc1234', { Claims: '- File: src/x&#46;js' }))[0] ?? '', /has a character/);
+});
+
+test('a gate names a test or check, not only invariant ids or a placeholder', () => {
+  const p = (gate) => problemsOf(specText('abc1234', { Tasks: `- T.\n  Path: src/orders/state.js\n  Gate: ${gate}` }));
+  for (const g of ['I1, I2', '(I1) (I2)', '**I1** and I2', 'TBD (I1) (I2)', 'n/a I1 I2']) {
+    assert.match(p(g).join('\n'), /its gate \(".*"\) doesn't name a test or check yet/, g);
+  }
+  assert.deepEqual(p('node --test test/orders.test.js (I1, I2)'), []);
+  assert.deepEqual(p('open /orders and see the Cancel button (I1) (I2)'), [], 'a gate may start with a word that is also a placeholder');
+});
+
+test('a file name that looks like an invariant id is not one', () => {
+  const r = checkSpecText(specText('abc1234', { Tasks: '- T.\n  Path: src/orders/state.js\n  Gate: test/I3.test.js, I3-check.sh, I3_x (I1) (I2)' }), { invariants: ['I1', 'I2'] });
+  assert.deepEqual(r.problems, []);
+  assert.match(problemsOf(specText('abc1234', { Tasks: '- T.\n  Path: src/orders/state.js\n  Gate: t (I1) (I2) (I3).' }))[0], /names I3, which is not an invariant/);
+});
+
+test('a byte order mark before the title is not text before the first section', () => {
+  assert.deepEqual(problemsOf(`﻿${specText('abc1234')}`), []);
+});
+
+test('a path inside a submodule, and a link in phases/, get their own answers', async () => {
+  const { root, anchor } = await ready();
+  git(root, 'update-index', '--add', '--cacheinfo', `160000,${anchor},vendor/lib`);
+  git(root, 'commit', '-qm', 'submodule');
+  const at = git(root, 'rev-parse', 'HEAD').trim();
+  writeSpec(root, specText(at, { Tasks: '- T.\n  Path: new vendor/lib/x.js, vendor/lib/y.js\n  Gate: t (I1) (I2)', Claims: 'None.' }));
+  assert.deepEqual(check(root).problems, [
+    `Tasks: task 1: vendor/lib/x.js is inside vendor/lib, a submodule at ${at.slice(0, 7)}, which a task here doesn't change: change it in that repository`,
+    `Tasks: task 1: vendor/lib/y.js is inside vendor/lib, a submodule at ${at.slice(0, 7)}, which a task here doesn't change: change it in that repository`,
+  ]);
+  rmSync(join(root, `.sureship/work/${SLUG}/spec.md`));
+  writeSpec(root, PROGRAM(at), 'program.md');
+  writeSpec(root, specText(at, { Tasks: '- H.\n  Path: src/orders/state.js\n  Gate: t (I1)', Claims: 'None.' }), 'phases/01-api.md');
+  writeSpec(root, specText(at, { Tasks: '- B.\n  Path: src/orders/state.js\n  Gate: t (I2)', Claims: 'None.' }), 'phases/02-ui.md');
+  assert.deepEqual(check(root).problems, []);
+  symlinkSync('01-api.md', join(root, `.sureship/work/${SLUG}/phases/03-link.md`));
+  assert.ok(check(root).problems.includes('Phases: phases/03-link.md is in the folder but not listed in program.md, so the check doesn\'t read it: list it, or remove it'));
 });
