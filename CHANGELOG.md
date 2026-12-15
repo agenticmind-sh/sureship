@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **The spec stage.** `sureship spec new <name>` starts `.sureship/work/<name>/spec.md`,
+  anchored at the current commit, once the concept is confirmed; `--program` starts
+  `program.md` with one spec per phase in `phases/` for work bigger than one pull request.
+  `sureship spec check <name>` refuses a missing or empty section, a code check with no
+  finding, anything still undecided, a task with no path or gate, a path that doesn't match
+  the code at the anchor commit, a concept invariant that no gate names, and a verification
+  row that isn't a full table row. When it passes, it passes the spec stage, tied to the
+  exact file and, for a program, every phase. `--json` prints the spec's tasks, gates,
+  verification rows and claims in a fixed shape. The new `/sureship:spec` skill writes the
+  spec with you from the concept, the house rules, the lessons and the code.
 - **The concept and the idea stage.** A work item on the full path starts with
   `.sureship/work/<name>/concept.md`: front matter with its status and nine sections, from the
   problem to what is parked. `sureship concept ready <name>` refuses a missing or empty

@@ -173,7 +173,7 @@ test('on the full path, status waits on the concept, then on the spec, and notic
   const d = describeItem(itemForWork(root, work), work, { root });
   assert.equal(d.stage, 'idea');
   assert.equal(d.waitsOn, '.sureship/work/big/concept.md to pass `sureship concept ready big`, then a person to run `sureship concept confirm big`');
-  assert.match(d.note, /full path needs spec, qa, which this version can't run yet/);
+  assert.match(d.note, /full path needs qa, which this version can't run yet/);
   assert.throws(() => recordPass(root, 'big', 'idea'), /concept\.md is missing/);
   writeFileSync(join(root, '.sureship/work/big/concept.md'), '# Concept\n');
   assert.throws(() => recordPass(root, 'big', 'spec'), /cannot start spec: idea is not done/, 'spec refuses before idea');

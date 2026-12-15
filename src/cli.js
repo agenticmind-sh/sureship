@@ -16,6 +16,9 @@ import { runKeysNew, runKeysShow } from './commands/keys.js';
 import { statusRows, renderStatus } from './commands/status.js';
 import { runWorkNew, runWorkLink } from './commands/work.js';
 import { runConceptReady, renderConceptReady, runConceptConfirm } from './commands/concept.js';
+import { runSpecNew, runSpecCheck, renderSpecCheck } from './commands/spec.js';
+import { specReport, specSchema } from './spec.js';
+import { assertValid } from './schema.js';
 import { runDoctor, renderDoctor } from './commands/doctor.js';
 import { runQa } from './commands/qa.js';
 import { verifyDeploy, renderVerify } from './commands/verify-deploy.js';
@@ -45,6 +48,13 @@ Usage:
   sureship concept confirm <name> [--by <name>]
       A person confirms the concept: who, the commit and a digest of the file, signed with
       the reviewer key. Asks at a terminal; never from a script. Passes the idea stage.
+  sureship spec new <name> [--program]
+      Start the work item's spec.md (or program.md with phases/ for work bigger than one
+      pull request), anchored at the current commit. Needs a confirmed concept.
+  sureship spec check <name> [--json]
+      Exits 0 only when the spec has every section, its four code checks, a path and a gate
+      for every task, a gate for every concept invariant, and paths that match the code at
+      its anchor commit. Passes the spec stage.
   sureship review prepare <pr>
       Gather what a fresh reviewer needs into .sureship/state/pr-<n>.context.json.
   sureship gates [--pr <n>] [--only a,b]
@@ -122,7 +132,7 @@ function github(root) {
 }
 
 async function main(argv) {
-  const args = parseArgs(argv, { boolean: ['dryRun', 'force', 'post', 'help', 'offline', 'json', 'new', 'fromCode', 'questions'] });
+  const args = parseArgs(argv, { boolean: ['dryRun', 'force', 'post', 'help', 'offline', 'json', 'new', 'fromCode', 'questions', 'program'] });
   const [cmd, ...rest] = args._;
   if (args.version && cmd !== 'qa') return console.log(VERSION); // qa takes --version <v> for the release
   if (!cmd || args.help || cmd === 'help') return console.log(HELP);
@@ -236,6 +246,20 @@ async function main(argv) {
         return 0;
       }
       throw new Error('use `sureship concept ready <name>` or `sureship concept confirm <name>`');
+    }
+    case 'spec': {
+      const [sub, slug] = rest;
+      if (sub === 'new') {
+        runSpecNew(root, { slug, program: Boolean(args.program) });
+        return 0;
+      }
+      if (sub === 'check') {
+        const r = runSpecCheck(root, { slug });
+        if (args.json) console.log(JSON.stringify(assertValid(specReport(r), specSchema, 'spec check'), null, 2));
+        else (r.ok ? console.log : console.error)(renderSpecCheck(r));
+        return r.ok ? 0 : 1;
+      }
+      throw new Error('use `sureship spec new <name>` or `sureship spec check <name>`');
     }
     case 'check': {
       const gh = github(root);

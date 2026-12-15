@@ -18,6 +18,7 @@ import { join, dirname } from 'node:path';
 import { assertValid } from './schema.js';
 import { projectTree, insideProject, digestOf as digestBuf } from './tree.js';
 import { checkRules, DEFAULT_RULES_FILE } from './rules.js';
+import { stageDigest } from './spec.js';
 
 /** The whole chain, in order. Every path is this chain with some stages switched off. */
 export const STAGES = Object.freeze(['idea', 'spec', 'build', 'review', 'merge', 'qa']);
@@ -28,7 +29,7 @@ export const STAGES = Object.freeze(['idea', 'spec', 'build', 'review', 'merge',
  */
 export const STAGE_INFO = Object.freeze({
   idea: Object.freeze({ binds: 'file', file: 'concept.md', check: 'sureship concept confirm', confirmation: 'confirmation.json' }),
-  spec: Object.freeze({ binds: 'file', file: 'spec.md', check: 'sureship spec check', arrives: '0.3' }),
+  spec: Object.freeze({ binds: 'file', file: 'spec.md', check: 'sureship spec check' }),
   build: Object.freeze({ binds: 'pr', check: 'a pull request for the work' }),
   review: Object.freeze({ binds: 'commit', check: 'a signed verdict' }),
   merge: Object.freeze({ binds: 'commit', check: 'sureship merge' }),
@@ -114,10 +115,8 @@ function digester(ctx = {}) {
   if (ctx.digestOf) return ctx.digestOf;
   const read = reader(ctx);
   if (!read) return null;
-  return (rel) => {
-    const buf = read(rel);
-    return buf ? digestBuf(buf) : null;
-  };
+  // a program's digest covers its phase files too (src/spec.js)
+  return (rel) => stageDigest(read, rel);
 }
 
 /** Reads a stage file's bytes from where ctx says (null when missing), or null without a place. */

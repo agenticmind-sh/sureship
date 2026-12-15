@@ -157,6 +157,41 @@ export function projectTree(root, ref = null) {
   };
 }
 
+/**
+ * What is at a project path, at commit `ref` or in the working tree when ref is null:
+ * 'file', 'dir', 'link' (never followed), or null when nothing is there.
+ */
+export function pathKind(root, rel, ref = null) {
+  const p = insideProject(rel).replace(/\/+$/, '');
+  if (!p) return 'dir';
+  if (!ref) {
+    // every step on the way, so a link part-way never leads outside the project
+    let cur = root;
+    let st = null;
+    for (const part of p.split('/')) {
+      cur = join(cur, part);
+      try {
+        st = lstatSync(cur);
+      } catch {
+        return null;
+      }
+      if (st.isSymbolicLink()) return 'link';
+    }
+    return st.isDirectory() ? 'dir' : st.isFile() ? 'file' : null;
+  }
+  let out;
+  try {
+    out = gitBuf(['ls-tree', '--full-tree', ref, '--', p], root).toString().trim();
+  } catch {
+    return null;
+  }
+  const line = out.split('\n').find((l) => l.split('\t')[1] === p);
+  if (!line) return null;
+  const [mode, type] = line.split('\t')[0].split(' ');
+  if (mode === '120000') return 'link';
+  return type === 'tree' ? 'dir' : type === 'blob' ? 'file' : null;
+}
+
 export function digestOf(buf) {
   return 'sha256:' + createHash('sha256').update(buf).digest('hex');
 }
