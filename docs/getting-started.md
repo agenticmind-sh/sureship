@@ -57,8 +57,9 @@ npx sureship rules confirm   # asks you to type your name
 
 `rules confirm` writes a `Confirmed by <name> on <date>` line with a digest of the six
 sections. Editing any of them makes the rules unconfirmed again; adding a review rule doesn't.
-It refuses to run without a person at the terminal, so an agent can draft the rules but not
-confirm them.
+It refuses to run from a plain script, CI or Claude Code's shell, so an agent drafts the rules
+and you confirm them. The line is a record a person writes, not a proof: someone who can edit
+the file could write it by hand.
 
 Make the reviewer's signing key, on the machine or in the environment that runs reviews:
 

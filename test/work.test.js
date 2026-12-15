@@ -8,7 +8,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createWork, linkWork, loadWork, listWork, listItems, workForPr, itemForWork, itemForPr, describeItem, assertSlug, workFile, recordPass } from '../src/work.js';
 import { insideProject } from '../src/tree.js';
-import { newItem, saveItem, loadItem, markDone, markFailed, moveToCommit } from '../src/state.js';
+import { newItem, saveItem, loadItem, markDone, markFailed, moveToCommit, assertCanStart } from '../src/state.js';
 import { statusRows, renderStatus } from '../src/commands/status.js';
 import { runWorkNew } from '../src/commands/work.js';
 import { prepareReview, submitReview } from '../src/commands/review.js';
@@ -317,11 +317,23 @@ test('idea refuses to start until the house rules are filled in and confirmed', 
   mkdirSync(join(root, 'docs'));
   writeFileSync(join(root, 'docs/house.md'), good);
   assert.throws(() => recordPass(root, 'big', 'idea'), /rules\.md is missing/);
-  recordPass(root, 'big', 'idea', { now: NOW, rulesFile: 'docs/house.md' });
+  writeFileSync(join(root, '.sureship/config.json'), JSON.stringify({ version: 1, reviewers: { keys: KEYS_SETTING }, rules: 'docs/house.md' }));
+  recordPass(root, 'big', 'idea', { now: NOW });
   assert.equal(loadWork(root, 'big').passed.idea.file, '.sureship/work/big/concept.md');
   // and nothing later on the chain asks for them
   writeFileSync(join(root, '.sureship/work/big/spec.md'), '# Spec\n');
   assert.doesNotThrow(() => recordPass(root, 'big', 'spec'));
+});
+
+test('a review needs no house rules: review-only work runs without a rule file', () => {
+  const root = project();
+  rmSync(join(root, '.sureship/rules.md'));
+  const { work } = createWork(root, { slug: 'small-fix', path: 'review-only', now: NOW });
+  const ctx = { root };
+  const item = itemForWork(root, work, ctx);
+  assert.doesNotThrow(() => assertCanStart(item, 'review', ctx));
+  // and the idea gate reads nothing it isn't asked for: a full-path item still needs them
+  assert.throws(() => assertCanStart(newItem('big', 'full', null), 'idea', ctx), /rules\.md is missing/);
 });
 
 test('work and status through the CLI', () => {

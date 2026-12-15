@@ -153,13 +153,19 @@ IDENT.TypeScript = IDENT.JavaScript;
 export function draftNaming(root, files) {
   const byExt = {};
   const dirs = {};
+  const seenDirs = new Set();
   for (const f of files) {
     const ext = extname(f).toLowerCase();
     if (!LANGS[ext]) continue;
     const c = caseOf(stem(f));
     if (c) (byExt[ext] ||= {})[c] = (byExt[ext][c] || 0) + 1;
     (byExt[ext] ||= {});
-    for (const d of f.split('/').slice(0, -1)) {
+    const parts = f.split('/').slice(0, -1);
+    for (let i = 0; i < parts.length; i++) {
+      const d = parts[i];
+      const at = parts.slice(0, i + 1).join('/');
+      if (seenDirs.has(at)) continue; // count each folder once, not once per file in it
+      seenDirs.add(at);
       if (d.startsWith('.') || d.startsWith('_') || SKIP_DIRS.has(d)) continue;
       const dc = caseOf(d);
       if (dc) dirs[dc] = (dirs[dc] || 0) + 1;
@@ -457,7 +463,9 @@ export function draftBrand(root, files) {
   for (const f of styleFiles) {
     const text = read(root, f);
     if (!text) continue;
-    for (const m of text.matchAll(/(--[\w-]*(?:colou?r|brand|primary|secondary|accent|background|foreground|bg|fg|text|surface|muted)[\w-]*)\s*:\s*([^;}\n]+)/gi)) {
+    // one custom property at a time, so a long or odd line can't make the match slow
+    for (const m of text.matchAll(/(?<![\w-])(--[\w-]{1,80})[ \t]*:[ \t]*([^;}\n]{1,200})/g)) {
+      if (!/(colou?r|brand|primary|secondary|accent|background|foreground|bg|fg|text|surface|muted)/i.test(m[1])) continue;
       const v = COLOR_VALUE.exec(m[2]);
       if (v && !colors.has(m[1]) && colors.size < 16) colors.set(m[1], `${v[1]} (${f})`);
     }

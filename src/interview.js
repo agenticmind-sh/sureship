@@ -93,7 +93,8 @@ export const answersSchema = {
   additionalProperties: false,
   required: ['building', 'users'],
   properties: {
-    ...Object.fromEntries(QUESTIONS.map((q) => [q.key, q.options ? { type: 'string', enum: Object.keys(q.options) } : { type: 'string', minLength: 1 }])),
+    // one line each: an answer goes into the rule file and must not start a section of its own
+    ...Object.fromEntries(QUESTIONS.map((q) => [q.key, q.options ? { type: 'string', enum: Object.keys(q.options) } : { type: 'string', minLength: 1, maxLength: 2000, pattern: '^[^\\r\\n]*$' }])),
     slug: { type: 'string', pattern: '^[a-z0-9][a-z0-9-]{0,62}$' },
   },
 };

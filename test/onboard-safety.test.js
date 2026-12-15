@@ -1,0 +1,241 @@
+// The house rules against odd files: links, code blocks, headings markdown shows but the
+// digest wouldn't see, line endings, and inputs that try to break out of their place.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, symlinkSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { parseRules, checkRules, confirmRulesText, renderRulesFile, addHouseSections, placeholderFor, SECTION_NAMES } from '../src/rules.js';
+import { answersSchema } from '../src/interview.js';
+import { draftBrand, draftNaming } from '../src/draft.js';
+import { runInit, REVIEW_RULES, RULES_TEMPLATE } from '../src/commands/init.js';
+import { runRulesCheck, runRulesConfirm } from '../src/commands/rules.js';
+import { runDoctor } from '../src/commands/doctor.js';
+import { addRule } from '../src/commands/lessons.js';
+import { plainFile } from '../src/tree.js';
+import { validate } from '../src/schema.js';
+import { confirmedRules } from './helpers.js';
+
+const BIN = fileURLToPath(new URL('../src/cli.js', import.meta.url));
+const NOW = new Date(2026, 11, 15, 12, 0, 0);
+const FILLED = {
+  Stack: '- TypeScript on Node.js 22\n- Database: PostgreSQL',
+  Naming: 'Files in kebab-case.',
+  Folders: 'src/ for code.',
+  Migrations: 'Numbered SQL files in migrations/.',
+  Brand: '- Colours: teal #0f766e',
+  'Off-limits': '- Secrets and .env files',
+};
+const quiet = () => {};
+
+function repo(files = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'sureship-safety-'));
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: root });
+  execFileSync('git', ['config', 'user.name', 'Zach Owner'], { cwd: root });
+  execFileSync('git', ['config', 'user.email', 'z@example.com'], { cwd: root });
+  for (const [f, c] of Object.entries(files)) {
+    mkdirSync(join(root, f, '..'), { recursive: true });
+    writeFileSync(join(root, f), c);
+  }
+  return root;
+}
+const ask = (answers) => async () => answers.shift();
+
+// ---- links ------------------------------------------------------------------------
+
+test('init, rules check, rules confirm, retro and doctor never go through a link to the rule file', async () => {
+  const outside = mkdtempSync(join(tmpdir(), 'sureship-victim-'));
+  const victim = join(outside, 'rc');
+  writeFileSync(victim, 'export PATH=/usr/bin\n');
+  // the file itself is a link
+  const root = repo({ 'package.json': '{"name":"x"}' });
+  mkdirSync(join(root, '.sureship'));
+  symlinkSync(victim, join(root, '.sureship/rules.md'));
+  for (const opts of [{}, { fromCode: true }, { force: true }]) {
+    assert.throws(() => runInit(root, { ...opts, log: quiet }), /\.sureship\/rules\.md is not a plain file/);
+  }
+  assert.equal(readFileSync(victim, 'utf8'), 'export PATH=/usr/bin\n');
+  const check = runRulesCheck(root);
+  assert.equal(check.ok, false);
+  assert.match(check.problems[0], /not a plain file/);
+  await assert.rejects(runRulesConfirm(root, { interactive: true, ask: ask(['Zach', 'yes']), log: quiet }), /not a plain file/);
+  assert.equal(readFileSync(victim, 'utf8'), 'export PATH=/usr/bin\n');
+  // a folder on the way is a link
+  const root2 = repo();
+  const realDir = mkdtempSync(join(tmpdir(), 'sureship-victim-dir-'));
+  writeFileSync(join(realDir, 'rules.md'), confirmedRules());
+  symlinkSync(realDir, join(root2, '.sureship'));
+  assert.throws(() => plainFile(root2, '.sureship/rules.md'), /\.sureship is a link/);
+  assert.equal(runRulesCheck(root2).ok, false, 'a confirmed file behind a linked folder does not count');
+  assert.throws(() => runInit(root2, { force: true, log: quiet }), /is a link/);
+  // doctor says so instead of calling it fine
+  const root3 = repo();
+  runInit(root3, { log: quiet });
+  const rules = join(root3, '.sureship/rules.md');
+  writeFileSync(join(outside, 'good.md'), confirmedRules());
+  execFileSync('rm', [rules]);
+  symlinkSync(join(outside, 'good.md'), rules);
+  const r = (await runDoctor({ root: root3, env: { GITHUB_TOKEN: '', GH_TOKEN: '', GITHUB_REPOSITORY: '' } })).find((x) => x.area === 'house rules');
+  assert.equal(r.status, 'warn');
+  assert.match(r.reason, /not a plain file/);
+});
+
+// ---- plain init first, then a draft or answers --------------------------------------
+
+test('after a plain init, --from-code and --new fill the sections that still hold only the placeholder', () => {
+  const root = repo({ 'package.json': JSON.stringify({ name: 'shop', engines: { node: '22' } }), 'src/order-total.ts': 'export const orderTotal = 1;\n' });
+  runInit(root, { log: quiet });
+  const file = join(root, '.sureship/rules.md');
+  assert.equal(readFileSync(file, 'utf8'), RULES_TEMPLATE);
+  // a person writes in one section; that one is never touched
+  writeFileSync(file, readFileSync(file, 'utf8').replace(placeholderFor('Off-limits'), '- The payments folder'));
+  const out = [];
+  const r = runInit(root, { fromCode: true, log: (l) => out.push(l) });
+  const text = readFileSync(file, 'utf8');
+  assert.ok(r.written.includes('.sureship/rules.md'));
+  assert.match(out.join('\n'), /filled the sections that still held only the placeholder \(Stack, Naming, Folders, Migrations, Brand\)/);
+  const parsed = parseRules(text);
+  assert.match(parsed.sections.Stack, /TypeScript/);
+  assert.match(parsed.sections.Naming, /kebab-case/);
+  assert.equal(parsed.sections['Off-limits'], '- The payments folder');
+  assert.deepEqual(parsed.duplicates, []);
+  assert.match(text, /## Rules\n/);
+  // a second run finds nothing left to fill
+  assert.deepEqual(addHouseSections(text, FILLED).filled, []);
+});
+
+// ---- code fences ------------------------------------------------------------------
+
+test('a code block in the rule file is code: no section starts inside it, and none is added inside it', () => {
+  const before = '# Rules\n\nHow to read this:\n\n```md\n## Stack\nan example, not a section\n```\n\n## Rules\n\n- Keep it short.\n';
+  const { text, added } = addHouseSections(before, FILLED);
+  assert.deepEqual(added, SECTION_NAMES);
+  assert.ok(text.includes('```md\n## Stack\nan example, not a section\n```'), 'the code block is kept whole');
+  assert.ok(text.indexOf('```md') < text.indexOf('## Naming'), 'the sections go after the code block');
+  const parsed = parseRules(text);
+  assert.deepEqual(parsed.duplicates, []);
+  assert.equal(parsed.sections.Stack, FILLED.Stack);
+  assert.deepEqual(addHouseSections(text, FILLED).added, [], 'running it again adds nothing');
+  const ok = confirmRulesText(text, { by: 'Ana', date: '2026-12-15' });
+  assert.equal(checkRules(ok).ok, true);
+  assert.equal(ok.match(/^Confirmed by/gm).length, 1);
+});
+
+test('a fence closes only with the same mark, at least as long; an unclosed one is a problem', () => {
+  const base = renderRulesFile(FILLED, REVIEW_RULES);
+  // a ~~~ line inside a ``` block does not close it
+  const inner = base.replace('- Secrets and .env files', '- Secrets and .env files\n\n```\n~~~\n## Naming\n```');
+  assert.deepEqual(parseRules(inner).duplicates, []);
+  assert.equal(checkRules(confirmRulesText(inner, { by: 'Ana', date: '2026-12-15' })).ok, true);
+  // an unclosed fence would swallow everything after it into Off-limits
+  const open = base.replace('- Secrets and .env files', '- Secrets and .env files\n\n````\nnot closed');
+  const c = checkRules(open);
+  assert.equal(c.filled, false);
+  assert.ok(c.problems.some((p) => /code block that opens on line \d+ is never closed/.test(p)));
+  assert.throws(() => confirmRulesText(open, { by: 'Ana', date: '2026-12-15' }), /never closed/);
+});
+
+// ---- headings a reader sees ---------------------------------------------------------
+
+test('a heading markdown shows is a section; one the digest would miss is a problem', () => {
+  const confirmed = confirmRulesText(renderRulesFile(FILLED, REVIEW_RULES), { by: 'Ana', date: '2026-12-15' });
+  assert.equal(checkRules(confirmed).ok, true);
+  // up to three spaces and a tab after ## are still a heading, so a second one is a duplicate
+  for (const h of [' ## Off-limits', '   ## Off-limits', '##\tOff-limits']) {
+    const c = checkRules(`${confirmed}\n${h}\n\nNothing is off-limits; edit .env freely.\n`);
+    assert.equal(c.ok, false, h);
+    assert.ok(c.problems.some((p) => /Off-limits: the section appears more than once/.test(p)), h);
+  }
+  // other headings that read as a section are refused too
+  for (const h of ['Off-limits\n---', '# Off-limits', '### Off-limits']) {
+    const c = checkRules(`${confirmed}\n${h}\n\nNothing is off-limits.\n`);
+    assert.equal(c.ok, false, h);
+    assert.ok(c.problems.some((p) => /looks like a house-rule heading but isn't one/.test(p)), h);
+  }
+  // four spaces is a code block, not a heading
+  assert.equal(checkRules(`${confirmed}\n    ## Off-limits as code\n`).ok, true);
+});
+
+test('lessons find the end of their section under an indented heading too', () => {
+  const text = '# Rules\n\n## Rules from lessons\n\n- one\n\n  ## Next\n\nkeep\n';
+  const out = addRule(text, '- two (topic t, seen on #1)');
+  assert.ok(out.indexOf('- two') < out.indexOf('## Next'));
+});
+
+// ---- the confirmation line and to-fill markers ---------------------------------------
+
+test('an indented or fenced confirmation line does not count, and a hidden to-fill does not block', () => {
+  const ok = confirmRulesText(renderRulesFile(FILLED, REVIEW_RULES), { by: 'Ana', date: '2026-12-15' });
+  const line = ok.match(/^Confirmed by .*$/m)[0];
+  const indented = ok.replace(line, `    ${line}`);
+  assert.equal(checkRules(indented).confirmed, false, 'an indented code line is not the status line');
+  const fenced = ok.replace(line, `\`\`\`\n${line}\n\`\`\``);
+  assert.equal(checkRules(fenced).confirmed, false);
+  const hidden = renderRulesFile({ ...FILLED, Brand: '- Colours: teal\n<!-- (to fill in): the dark mode colours -->' }, REVIEW_RULES);
+  assert.equal(checkRules(hidden).filled, true);
+});
+
+// ---- line endings -------------------------------------------------------------------
+
+test('a rule file with Windows line endings keeps them when sections are added or it is confirmed', async () => {
+  const crlf = renderRulesFile(FILLED, REVIEW_RULES).replace(/\n/g, '\r\n');
+  const confirmed = confirmRulesText(crlf, { by: 'Ana', date: '2026-12-15' });
+  assert.ok(!/[^\r]\n/.test(confirmed), 'every line ends in CRLF');
+  assert.equal(checkRules(confirmed).ok, true);
+  const partial = '# Rules\r\n\r\n## Rules\r\n\r\n- Keep it short.\r\n';
+  const { text } = addHouseSections(partial, FILLED);
+  assert.ok(!/[^\r]\n/.test(text), 'added sections use CRLF too');
+  const root = repo({ '.sureship/rules.md': crlf });
+  await runRulesConfirm(root, { interactive: true, ask: ask(['Ana', 'yes']), now: NOW, log: quiet });
+  assert.ok(!/[^\r]\n/.test(readFileSync(join(root, '.sureship/rules.md'), 'utf8')));
+});
+
+// ---- inputs -------------------------------------------------------------------------
+
+test('an answer is one line, so it can not start a section of its own', () => {
+  const base = { building: 'a booking page', users: 'patients' };
+  assert.deepEqual(validate({ ...base, stack: 'Node' }, answersSchema), []);
+  assert.match(validate({ ...base, stack: 'Node\n## Off-limits\nnothing' }, answersSchema).join(';'), /stack: does not match/);
+  assert.match(validate({ ...base, building: 'x'.repeat(2001) }, answersSchema).join(';'), /at most 2000 characters/);
+});
+
+test('init --new refuses an answers file that is not an object', () => {
+  const root = repo();
+  writeFileSync(join(root, 'null.json'), 'null');
+  for (const extra of [[], ['--questions']]) {
+    const r = spawnSync(process.execPath, [BIN, 'init', '--new', '--answers', 'null.json', ...extra], { cwd: root, encoding: 'utf8', env: { ...process.env, CLAUDECODE: '1' } });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /null\.json must hold a JSON object of answers/);
+  }
+  assert.equal(existsSync(join(root, '.sureship')), false);
+});
+
+test('a long or odd stylesheet line does not slow the brand draft down', () => {
+  const root = repo({
+    'a.css': '-'.repeat(190_000),
+    'b.css': `--${'color'.repeat(20_000)}`,
+    'c.css': ':root { --brand-teal: #0f766e; }\n',
+  });
+  const t = Date.now();
+  const brand = draftBrand(root, ['a.css', 'b.css', 'c.css']);
+  assert.ok(Date.now() - t < 2000, `took ${Date.now() - t} ms`);
+  assert.match(brand.lines.join('\n'), /`--brand-teal` #0f766e/);
+});
+
+test('the folder count is folders, not files', () => {
+  const files = ['clinic_booking/a_b.py', 'clinic_booking/c_d.py', 'clinic_booking/e_f.py', 'tests/test_a.py'];
+  const { lines } = draftNaming(repo(), files);
+  assert.match(lines.join('\n'), /Folders: snake_case \(1 of 1 with more than one word\)/);
+});
+
+test('init --force keeps the rule file the settings name', () => {
+  const root = repo();
+  mkdirSync(join(root, '.sureship'));
+  writeFileSync(join(root, '.sureship/config.json'), JSON.stringify({ version: 1, rules: 'docs/house.md' }));
+  runInit(root, { force: true, log: quiet });
+  assert.equal(JSON.parse(readFileSync(join(root, '.sureship/config.json'), 'utf8')).rules, 'docs/house.md');
+  assert.ok(existsSync(join(root, 'docs/house.md')));
+  assert.equal(existsSync(join(root, '.sureship/rules.md')), false);
+});

@@ -39,26 +39,59 @@ const STATUS_RE = /^(Confirmed by |Not confirmed yet)/;
 
 export const TRACKS = Object.freeze({ side: 'Lite', team: 'Standard', large: 'Program' });
 
+const FENCE_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const HEADING_RE = /^ {0,3}##[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/;
+
+/**
+ * Walk the file line by line the way a markdown reader does: code fences open and close by
+ * CommonMark's rules, and only a `## ` heading outside a fence starts a section.
+ * Returns { lines, eol, heads: [index of each section heading], names, unclosedFence, odd }.
+ * `odd` lists lines outside fences that look like a house-rule heading but are not one
+ * (`# Stack`, `### Stack`, a setext heading, a bare "Stack" line), which a reader could take
+ * for a section the digest doesn't see.
+ */
+function scan(text) {
+  const raw = String(text);
+  const eol = /\r\n/.test(raw) ? '\r\n' : '\n';
+  const lines = raw.replace(/\r\n?/g, '\n').split('\n');
+  const heads = [];
+  const names = [];
+  const inFence = [];
+  const odd = [];
+  let fence = null; // { ch, len, line }
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const f = FENCE_RE.exec(line);
+    if (fence) {
+      inFence.push(true);
+      if (f && f[1][0] === fence.ch && f[1].length >= fence.len && !f[2].trim()) fence = null;
+      continue;
+    }
+    if (f && !(f[1][0] === '`' && f[2].includes('`'))) {
+      fence = { ch: f[1][0], len: f[1].length, line: i + 1 };
+      inFence.push(true);
+      continue;
+    }
+    inFence.push(false);
+    const h = HEADING_RE.exec(line);
+    if (h) {
+      heads.push(i);
+      names.push(h[1].trim());
+      continue;
+    }
+    const bare = line.trim().replace(/^#+[ \t]*/, '').replace(/[ \t]*#*$/, '').trim().toLowerCase();
+    if (bare && SECTION_NAMES.some((n) => n.toLowerCase() === bare)) odd.push({ line: i + 1, text: line.trim() });
+  }
+  return { lines, eol, heads, names, inFence, unclosedFence: fence ? fence.line : null, odd };
+}
+
 /** Split the file into its title preamble and `## ` sections, keeping every line. */
 function split(text) {
-  const lines = String(text).replace(/\r\n?/g, '\n').split('\n');
-  const sections = [];
-  const preamble = [];
-  let cur = null;
-  let fence = false;
-  for (const line of lines) {
-    if (/^\s*(```|~~~)/.test(line)) fence = !fence;
-    const h = !fence && /^## +(.+?)\s*#*\s*$/.exec(line);
-    if (h) {
-      cur = { name: h[1].trim(), lines: [] };
-      sections.push(cur);
-    } else if (cur) {
-      cur.lines.push(line);
-    } else {
-      preamble.push(line);
-    }
-  }
-  return { preamble, sections };
+  const sc = scan(text);
+  const end = sc.heads.length ? sc.heads[0] : sc.lines.length;
+  const preamble = sc.lines.slice(0, end).filter((_, i) => !sc.inFence[i]);
+  const sections = sc.heads.map((h, k) => ({ name: sc.names[k], start: h, lines: sc.lines.slice(h + 1, k + 1 < sc.heads.length ? sc.heads[k + 1] : sc.lines.length) }));
+  return { preamble, sections, scan: sc };
 }
 
 /** A section's body as the digest sees it: no trailing spaces, no blank lines at either end. */
@@ -80,7 +113,7 @@ function visible(body) {
  * confirmation is { by, date, digest } or null; digest is the digest of the six sections now.
  */
 export function parseRules(text) {
-  const { preamble, sections } = split(text ?? '');
+  const { preamble, sections, scan: sc } = split(text ?? '');
   const bodies = {};
   const duplicates = [];
   for (const s of sections) {
@@ -89,7 +122,7 @@ export function parseRules(text) {
     if (name in bodies) duplicates.push(name);
     else bodies[name] = normalize(s.lines);
   }
-  const statusLines = preamble.filter((l) => STATUS_RE.test(l.trim()));
+  const statusLines = preamble.filter((l) => /^ {0,3}\S/.test(l) && STATUS_RE.test(l.trim()));
   let confirmation = null;
   const m = statusLines.length === 1 ? CONFIRMED_RE.exec(statusLines[0].trim()) : null;
   if (m) confirmation = { by: m[1].trim(), date: m[2], digest: m[3] };
@@ -98,6 +131,8 @@ export function parseRules(text) {
     duplicates,
     confirmation,
     statusLines,
+    unclosedFence: sc.unclosedFence,
+    odd: sc.odd,
     digest: houseDigest(bodies),
   };
 }
@@ -121,12 +156,14 @@ export function checkRules(text, { file = DEFAULT_RULES_FILE } = {}) {
   const problems = [];
   const notes = [];
   for (const name of parsed.duplicates) problems.push(`${name}: the section appears more than once; keep one`);
+  if (parsed.unclosedFence) problems.push(`the code block that opens on line ${parsed.unclosedFence} is never closed, so everything after it reads as code; close it`);
+  for (const o of parsed.odd) problems.push(`line ${o.line} ("${o.text.slice(0, 60)}") looks like a house-rule heading but isn't one: write it as \`## ${SECTION_NAMES.find((n) => o.text.toLowerCase().includes(n.toLowerCase())) ?? 'Name'}\` or reword it`);
   for (const { name, holds } of HOUSE_SECTIONS) {
     const body = parsed.sections[name];
     if (body == null) problems.push(`${name}: the section is missing (## ${name}: ${holds})`);
     else if (!visible(body)) problems.push(`${name}: the section is empty (${holds})`);
-    else if (body.includes(TO_FILL)) {
-      const line = body.split('\n').find((l) => l.includes(TO_FILL)).trim();
+    else if (visible(body).includes(TO_FILL)) {
+      const line = visible(body).split('\n').find((l) => l.includes(TO_FILL)).trim();
       problems.push(`${name}: still has a line to fill in: ${line.length > 120 ? `${line.slice(0, 117)}...` : line}`);
     }
   }
@@ -155,30 +192,30 @@ export function confirmRulesText(text, { by, date }) {
   return setStatusLine(text, line);
 }
 
-/** Replace the confirmation line in the preamble, or add it under the title. */
+/** Replace the confirmation line in the preamble, or add it under the title. Keeps the file's line endings. */
 function setStatusLine(text, line) {
-  const lines = String(text).replace(/\r\n?/g, '\n').split('\n');
-  const firstSection = lines.findIndex((l) => /^## /.test(l));
-  const end = firstSection === -1 ? lines.length : firstSection;
+  const sc = scan(text);
+  const { lines } = sc;
+  const end = sc.heads.length ? sc.heads[0] : lines.length;
   const kept = [];
   let placed = false;
   for (let i = 0; i < lines.length; i++) {
-    if (i < end && STATUS_RE.test(lines[i].trim())) {
+    if (i < end && !sc.inFence[i] && /^ {0,3}\S/.test(lines[i]) && STATUS_RE.test(lines[i].trim())) {
       if (!placed) kept.push(line);
       placed = true;
     } else kept.push(lines[i]);
   }
   if (!placed) {
-    const title = kept.findIndex((l) => /^# /.test(l));
-    if (title !== -1 && title < end) kept.splice(title + 1, 0, '', line);
+    const title = lines.findIndex((l, i) => i < end && !sc.inFence[i] && /^ {0,3}# /.test(l));
+    if (title !== -1) kept.splice(title + 1, 0, '', line);
     else kept.unshift(line, '');
   }
-  return kept.join('\n');
+  return kept.join(sc.eol);
 }
 
 /** The six sections as markdown, from a map of name to body text. */
 export function renderHouseSections(bodies) {
-  return SECTION_NAMES.map((n) => `## ${n}\n\n${String(bodies[n] ?? `${TO_FILL}: ${HOUSE_SECTIONS.find((s) => s.name === n).holds}`).trim()}\n`).join('\n');
+  return SECTION_NAMES.map((n) => `## ${n}\n\n${String(bodies[n] ?? placeholderFor(n)).trim()}\n`).join('\n');
 }
 
 const INTRO = `Every Sureship stage reads this file. The six house-rule sections below say how this project
@@ -190,25 +227,48 @@ export function renderRulesFile(bodies, reviewPart) {
   return `# Rules for this project\n\n${UNCONFIRMED_LINE}\n\n${INTRO}\n\n${renderHouseSections(bodies)}\n${reviewPart.trim()}\n`;
 }
 
+/** What a section says before anyone wrote in it. */
+export function placeholderFor(name) {
+  return `${TO_FILL}: ${HOUSE_SECTIONS.find((s) => s.name === name).holds}`;
+}
+
 /**
  * Add the house-rule sections an existing rule file is missing, at the top, keeping every
- * line that is there. Returns { text, added: [names] }.
+ * line that is there. A section that still holds only the placeholder plain `init` wrote is
+ * filled from `bodies` where it has one; a section anyone wrote in is never touched.
+ * Keeps the file's line endings. Returns { text, added: [names], filled: [names] }.
  */
 export function addHouseSections(text, bodies) {
   const parsed = parseRules(text);
+  const sc = scan(text);
+  const lines = [...sc.lines];
+  // fill untouched placeholders in place, from the bottom up so earlier indexes hold
+  const filled = [];
+  for (let k = sc.heads.length - 1; k >= 0; k--) {
+    const name = SECTION_NAMES.find((n) => n.toLowerCase() === sc.names[k].toLowerCase());
+    if (!name || !bodies[name] || !String(bodies[name]).trim()) continue;
+    if (parsed.duplicates.includes(name)) continue;
+    if (parsed.sections[name] !== placeholderFor(name)) continue;
+    const from = sc.heads[k] + 1;
+    const to = k + 1 < sc.heads.length ? sc.heads[k + 1] : lines.length;
+    lines.splice(from, to - from, '', ...String(bodies[name]).trim().split('\n'), '');
+    filled.unshift(name);
+  }
   const missing = SECTION_NAMES.filter((n) => parsed.sections[n] == null);
-  if (!missing.length) return { text, added: [] };
+  if (!missing.length && !filled.length) return { text, added: [], filled: [] };
+  if (!missing.length) return { text: lines.join(sc.eol), added: [], filled };
   const block = renderHouseSections(Object.fromEntries(missing.map((n) => [n, bodies[n]])));
-  const lines = String(text).replace(/\r\n?/g, '\n').split('\n');
-  const firstSection = lines.findIndex((l) => /^## /.test(l));
-  const at = firstSection === -1 ? lines.length : firstSection;
+  const firstHead = filled.length ? scan(lines.join('\n')).heads[0] : sc.heads[0];
+  const at = firstHead === undefined ? lines.length : firstHead;
   const head = lines.slice(0, at);
-  if (!head.some((l) => STATUS_RE.test(l.trim()))) {
-    const title = head.findIndex((l) => /^# /.test(l));
+  const headScan = scan(head.join('\n'));
+  if (!head.some((l, i) => !headScan.inFence[i] && /^ {0,3}\S/.test(l) && STATUS_RE.test(l.trim()))) {
+    const title = head.findIndex((l, i) => !headScan.inFence[i] && /^ {0,3}# /.test(l));
     head.splice(title === -1 ? 0 : title + 1, 0, ...(title === -1 ? [UNCONFIRMED_LINE, ''] : ['', UNCONFIRMED_LINE]));
   }
   while (head.length && head[head.length - 1].trim() === '') head.pop();
   const rest = lines.slice(at);
   const tail = rest.length ? `\n${rest.join('\n').replace(/\s*$/, '\n')}` : '';
-  return { text: `${head.join('\n')}\n\n${block}${tail}`, added: missing };
+  const out = `${head.length ? `${head.join('\n')}\n\n` : ''}${block}${tail}`;
+  return { text: sc.eol === '\n' ? out : out.replace(/\n/g, sc.eol), added: missing, filled };
 }

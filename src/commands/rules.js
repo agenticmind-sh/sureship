@@ -5,29 +5,25 @@
 // terminal and refuses when nobody is there to answer (a script, CI or an agent's shell), so
 // an agent can prepare the rules but can not confirm them.
 
-import { readFileSync, writeFileSync, existsSync } from 'node:fs';
-import { join } from 'node:path';
-import { CONFIG_FILE, loadConfig } from '../config.js';
-import { insideProject } from '../tree.js';
+import { rulesFileOf } from '../config.js';
+import { readPlainText, writePlainText } from '../tree.js';
 import { tryGit } from '../git.js';
-import { checkRules, confirmRulesText, parseRules, SECTION_NAMES, DEFAULT_RULES_FILE } from '../rules.js';
+import { checkRules, confirmRulesText, parseRules, SECTION_NAMES } from '../rules.js';
 
-/** The rule file the settings name, or the default. Broken settings are an error here: they decide the file. */
-export function rulesFileOf(root) {
-  if (!existsSync(join(root, CONFIG_FILE))) return DEFAULT_RULES_FILE;
-  return insideProject(loadConfig(root).rules || DEFAULT_RULES_FILE);
-}
+export { rulesFileOf };
 
-function readRules(root, file) {
-  try {
-    return readFileSync(join(root, file), 'utf8');
-  } catch {
-    return null;
-  }
+/** The rule file's text, null when it isn't there. Throws when it is a link or a folder. */
+export function readRules(root, file) {
+  return readPlainText(root, file);
 }
 
 export function runRulesCheck(root, { file = rulesFileOf(root) } = {}) {
-  const text = readRules(root, file);
+  let text;
+  try {
+    text = readRules(root, file);
+  } catch (e) {
+    return { file, ok: false, filled: false, confirmed: false, problems: [e.message], fillProblems: [e.message], notes: [], parsed: null };
+  }
   return { file, ...checkRules(text, { file }) };
 }
 
@@ -80,7 +76,7 @@ export async function runRulesConfirm(root, { file = rulesFileOf(root), by, ask,
   const sure = String((await ask(`Confirm the house rules above as ${who}? Type yes: `)) ?? '').trim().toLowerCase();
   if (!['y', 'yes'].includes(sure)) throw new Error('nothing was confirmed');
   const next = confirmRulesText(text, { by: who, date: day(now) });
-  writeFileSync(join(root, file), next);
+  writePlainText(root, file, next);
   const after = checkRules(next, { file });
   log(`sureship rules: confirmed by ${who}. Commit ${file}; editing a house-rule section makes it unconfirmed again.`);
   return { file, ...after };

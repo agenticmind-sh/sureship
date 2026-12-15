@@ -173,6 +173,7 @@ async function main(argv) {
       if (args.new) {
         const file = str(args.answers, 'answers');
         const given = file ? JSON.parse(readFileSync(file, 'utf8')) : {};
+        if (!given || typeof given !== 'object' || Array.isArray(given)) throw new Error(`${file} must hold a JSON object of answers (see \`sureship init --new --questions\`)`);
         if (args.questions) {
           const size = typeof given.size === 'string' ? given.size : 'side';
           const qs = questionsFor(size).map((q) => ({ key: q.key, ask: q.ask, hint: q.hint, options: q.options, recommended: recommended(q, given), required: Boolean(q.required) }));

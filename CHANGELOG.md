@@ -9,7 +9,9 @@
   and writes the house rules and a first concept; `--answers <file>` takes them from a file
   and `--questions` prints them. `sureship init --from-code` drafts the house rules from the
   code: stack, tools and versions, how files and code are named, folders, migrations, CI and
-  brand files. `init` never replaces an existing rule file, it only adds the sections it lacks.
+  brand files. `init` never replaces an existing rule file: it adds the sections it lacks and
+  fills the ones that still hold only the placeholder a plain `init` wrote. It never replaces a
+  work item, even with `--force`, and never writes through a link.
 - **`sureship rules check`** passes only when every section is filled in and a person
   confirmed them; **`sureship rules confirm`** asks the person at a terminal and refuses from a
   script, CI or an agent's shell. The confirmation carries a digest of the six sections, so

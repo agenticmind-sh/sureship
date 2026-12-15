@@ -11,7 +11,7 @@ import { loadSigningKey } from '../signing.js';
 import { WORKFLOW_FILE } from './init.js';
 import { runLessonsCheck } from './lessons.js';
 import { checkRules, DEFAULT_RULES_FILE } from '../rules.js';
-import { insideProject } from '../tree.js';
+import { insideProject, readPlainText } from '../tree.js';
 import { PATHS } from '../state.js';
 import { listWork } from '../work.js';
 import { tryGit } from '../git.js';
@@ -189,9 +189,9 @@ export function checkHouseRules(root, config) {
   }
   let text = null;
   try {
-    text = readFileSync(join(root, file), 'utf8');
-  } catch {
-    text = null;
+    text = readPlainText(root, file);
+  } catch (e) {
+    return [result('house rules', WARN, e.message, `make ${file} a plain file inside the project`)];
   }
   const r = checkRules(text, { file });
   if (r.ok) return [result('house rules', OK, `${file} is filled in and confirmed by ${r.parsed.confirmation.by} on ${r.parsed.confirmation.date}`)];

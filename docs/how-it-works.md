@@ -132,6 +132,12 @@ writes, not a signature: anyone who can edit the file could write one by hand. `
 refuses to run where no person is at the terminal (a script, CI or Claude Code's shell), and
 the init skill never writes the line.
 
+A section is a `## ` heading outside a code block, as any markdown reader sees it. A heading
+that reads like a house-rule section but isn't one (`# Stack`, `### Stack`, an underlined
+`Stack`), a section that appears twice, or a code block that is never closed fails the check,
+so nothing a reader would take for a house rule sits outside the digest. Sureship reads and
+writes the rule file only as a plain file inside the project, never through a link.
+
 Only `review-only` runs end to end in this version. The engine already enforces the full
 chain, and the idea, spec and build commands arrive in 0.3.
 

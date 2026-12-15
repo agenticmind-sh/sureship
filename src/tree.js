@@ -3,9 +3,9 @@
 // they check is what will be merged, not whatever happens to be checked out.
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync, mkdirSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { join, isAbsolute, normalize, sep, posix } from 'node:path';
+import { join, dirname, isAbsolute, normalize, sep, posix } from 'node:path';
 
 /** Refuses an absolute path or one that climbs out of the project. Returns it in posix form. */
 export function insideProject(rel) {
@@ -14,6 +14,45 @@ export function insideProject(rel) {
     throw new Error(`"${s}" must be a path inside the project`);
   }
   return s.split(sep).join('/');
+}
+
+/**
+ * Where `rel` is under root, checked part by part: every folder on the way must be a plain
+ * folder and the file a plain file, never a link, because a link could point anywhere.
+ * Returns the full path, or null when something on the way does not exist yet.
+ */
+export function plainFile(root, rel) {
+  const parts = insideProject(rel).split('/').filter(Boolean);
+  let cur = root;
+  for (let i = 0; i < parts.length; i++) {
+    cur = join(cur, parts[i]);
+    let st;
+    try {
+      st = lstatSync(cur);
+    } catch {
+      return null;
+    }
+    const here = parts.slice(0, i + 1).join('/');
+    if (st.isSymbolicLink()) throw new Error(`${rel} is not a plain file (${here} is a link), so Sureship won't read or write it`);
+    if (i < parts.length - 1 && !st.isDirectory()) throw new Error(`${rel} is not a plain file (${here} is not a folder), so Sureship won't read or write it`);
+    if (i === parts.length - 1 && !st.isFile()) throw new Error(`${rel} is not a plain file (a link or a folder), so Sureship won't read or write it`);
+  }
+  return cur;
+}
+
+/** A project file as text, or null when it isn't there. Refuses links on the way. */
+export function readPlainText(root, rel) {
+  const file = plainFile(root, rel);
+  return file ? readFileSync(file, 'utf8') : null;
+}
+
+/** Write a project file, making its folders. Refuses to write through a link. */
+export function writePlainText(root, rel, text) {
+  const file = plainFile(root, rel) || join(root, insideProject(rel));
+  mkdirSync(dirname(file), { recursive: true });
+  plainFile(root, rel); // the folders just made are plain; a link that appeared meanwhile is refused
+  writeFileSync(file, text);
+  return file;
 }
 
 function gitBuf(args, cwd) {
@@ -41,11 +80,8 @@ export function projectTree(root, ref = null) {
       root,
       ref: null,
       read(rel) {
-        const file = join(root, insideProject(rel));
-        if (!existsSync(file) && !isLink(file)) return null;
-        const st = lstatSync(file);
-        if (!st.isFile()) throw new Error(`${rel} is not a plain file (a link or a folder), so Sureship won't read it`);
-        return readFileSync(file);
+        const file = plainFile(root, rel);
+        return file ? readFileSync(file) : null;
       },
       dirs(rel) {
         const dir = join(root, insideProject(rel));
@@ -107,14 +143,6 @@ export function projectTree(root, ref = null) {
         .sort();
     },
   };
-}
-
-function isLink(file) {
-  try {
-    return lstatSync(file).isSymbolicLink();
-  } catch {
-    return false;
-  }
 }
 
 export function digestOf(buf) {

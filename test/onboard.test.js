@@ -212,8 +212,14 @@ test('init --new writes the house rules from the answers and the first concept',
   await runRulesConfirm(root, { interactive: true, ask: fakeAsk(['', 'yes']).ask, now: NOW, log: () => {} });
   assert.doesNotThrow(() => assertCanStart(item, 'idea', { root }));
   assert.equal(runRulesCheck(root).parsed.confirmation.by, 'Zach Owner');
-  // running it again keeps everything a person changed
-  const again = runInit(root, { answers, log: () => {}, now: NOW });
+  // running it again never replaces the work item, even with --force, and keeps the rules
+  const conceptFile = join(root, '.sureship/work/booking-page-dental-clinic/concept.md');
+  writeFileSync(conceptFile, `${concept}\nA line a person wrote.\n`);
+  for (const force of [false, true]) {
+    assert.throws(() => runInit(root, { answers, force, log: () => {}, now: NOW }), /work item "booking-page-dental-clinic" already exists, and init never replaces one/);
+  }
+  assert.match(readFileSync(conceptFile, 'utf8'), /A line a person wrote\./);
+  const again = runInit(root, { log: () => {}, now: NOW });
   assert.deepEqual(again.written, []);
   assert.equal(runRulesCheck(root).ok, true);
 });

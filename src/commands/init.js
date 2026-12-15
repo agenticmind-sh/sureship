@@ -7,13 +7,13 @@
 // answers of the onboarding interview (src/interview.js) and also writes the first concept.
 // `init --from-code` drafts the house rules from the code that is already there.
 
-import { existsSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { detect } from '../detect.js';
 import { defaultBranch, tryGit } from '../git.js';
 import { CONFIG_FILE, CHECK_CONTEXT, normalizeConfig, loadConfig } from '../config.js';
 import { loadSigningKey } from '../signing.js';
-import { insideProject } from '../tree.js';
+import { insideProject, readPlainText, writePlainText } from '../tree.js';
 import { DEFAULT_RULES_FILE, renderRulesFile, addHouseSections, checkRules } from '../rules.js';
 import { houseRulesFromAnswers, firstConcept, slugFrom } from '../interview.js';
 import { draftFromCode } from '../draft.js';
@@ -23,7 +23,7 @@ import { assertValid } from '../schema.js';
 export const ACTION_REF = 'agenticmind-sh/sureship@v0.1';
 export const WORKFLOW_FILE = '.github/workflows/sureship.yml';
 
-export function buildConfig({ base, gates, mode = 'enforce', keys = [] }) {
+export function buildConfig({ base, gates, mode = 'enforce', keys = [], rules = DEFAULT_RULES_FILE }) {
   const cfg = {
     $schema: 'https://agenticmind-sh.github.io/sureship/config.html',
     version: 1,
@@ -31,7 +31,7 @@ export function buildConfig({ base, gates, mode = 'enforce', keys = [] }) {
     path: 'review-only',
     baseBranches: [base],
     mergeMethod: 'squash',
-    rules: '.sureship/rules.md',
+    rules,
     skip: { allowed: true, label: 'sureship:skip' },
     reviewers: { keys },
     risk: {
@@ -125,8 +125,8 @@ export function planInit(root, { mode = 'enforce', base, env = process.env, answ
     signing = null; // a broken key setting is reported by `keys show`, not here
   }
   const keys = signing ? [{ name: 'reviewer', publicKey: signing.publicKey }] : [];
-  const config = buildConfig({ base: branch, gates: found.gates, mode, keys });
   const rulesFile = rulesPath(root);
+  const config = buildConfig({ base: branch, gates: found.gates, mode, keys, rules: rulesFile });
   let house = {};
   let drafted = null;
   if (answers) house = houseRulesFromAnswers(answers);
@@ -135,13 +135,16 @@ export function planInit(root, { mode = 'enforce', base, env = process.env, answ
     house = drafted.bodies;
   }
   const rulesEntry = { path: rulesFile, content: renderRulesFile(house, REVIEW_RULES), what: answers ? 'the house rules from your answers, then the review rules' : fromCode ? 'the house rules drafted from the code, then the review rules' : 'the house rules to fill in, then the review rules' };
-  const existing = readIfFile(join(root, rulesFile));
+  const existing = readPlainText(root, rulesFile); // refuses a link: init never writes through one
   if (existing != null) {
     const merged = addHouseSections(existing, house);
     rulesEntry.merge = true;
     rulesEntry.content = merged.text;
-    rulesEntry.added = merged.added;
-    rulesEntry.what = merged.added.length ? `added the house-rule sections it was missing (${merged.added.join(', ')}); every other line is kept` : 'already has every house-rule section';
+    rulesEntry.added = [...merged.filled, ...merged.added];
+    const did = [];
+    if (merged.filled.length) did.push(`filled the sections that still held only the placeholder (${merged.filled.join(', ')})`);
+    if (merged.added.length) did.push(`added the house-rule sections it was missing (${merged.added.join(', ')})`);
+    rulesEntry.what = did.length ? `${did.join('; ')}; every other line is kept` : 'already has every house-rule section; nothing in it was replaced';
   }
   const files = [
     { path: CONFIG_FILE, content: JSON.stringify(config, null, 2) + '\n', what: 'settings: mode, base branch, gates, sensitive paths' },
@@ -152,6 +155,9 @@ export function planInit(root, { mode = 'enforce', base, env = process.env, answ
   let concept = null;
   if (answers) {
     const name = assertSlug(slug || answers.slug || slugFrom(answers.building));
+    if (existsSync(join(root, WORK_DIR, name))) {
+      throw new Error(`the work item "${name}" already exists, and init never replaces one: pass --slug to start a different one`);
+    }
     const work = {
       schema: 'sureship/work@1',
       slug: name,
@@ -169,14 +175,6 @@ export function planInit(root, { mode = 'enforce', base, env = process.env, answ
     );
   }
   return { stacks: found.stacks, base: branch, signingKey: signing ? signing.keyId : null, files, rulesFile, concept, drafted, answers };
-}
-
-function readIfFile(file) {
-  try {
-    return readFileSync(file, 'utf8');
-  } catch {
-    return null;
-  }
 }
 
 export function runInit(root, { mode, base, dryRun = false, force = false, env = process.env, log = console.log, answers = null, fromCode = false, slug, now } = {}) {
@@ -197,10 +195,7 @@ export function runInit(root, { mode, base, dryRun = false, force = false, env =
       log(`  kept     ${f.path} (already there; --force replaces it)`);
       continue;
     }
-    if (!dryRun) {
-      mkdirSync(dirname(target), { recursive: true });
-      writeFileSync(target, f.content);
-    }
+    if (!dryRun) writePlainText(root, f.path, f.content);
     written.push(f.path);
     log(`  ${dryRun ? (f.merge ? 'would update' : 'would add') : f.merge ? 'updated ' : 'added   '} ${f.path}: ${f.what}`);
   }
