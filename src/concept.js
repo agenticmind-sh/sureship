@@ -433,7 +433,7 @@ export function parseConcept(text) {
  * ambiguousComment, unclosedFence, unclosedComment, odd, eol }.
  */
 export function readSections(text, names, { frontMatter = false } = {}) {
-  const stripped = stripComments(text ?? '');
+  const stripped = stripComments(String(text ?? '').replace(/^\ufeff/, ''));
   const sc = scan(stripped.text, names);
   const fm = frontMatter ? parseFrontMatter(sc.lines) : { data: null, problems: [], end: null };
   const bodies = {};

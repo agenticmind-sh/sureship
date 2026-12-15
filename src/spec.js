@@ -147,6 +147,27 @@ function codeBlockProblems(sections) {
   return out;
 }
 
+const COMMENT = /<!--[\s\S]*?-->/g;
+let templateComments = null;
+/**
+ * A comment in a section the check reads line by line: a page hides it, but an agent building
+ * from the file reads it. Only the template's own hints (from `spec new`) may stay.
+ */
+function commentProblems(text, names) {
+  templateComments ??= new Set(blankSpec('x').match(COMMENT));
+  let found = false;
+  const marked = String(text ?? '').replace(COMMENT, (c) => {
+    if (templateComments.has(c.replace(/\r\n?/g, '\n'))) return c;
+    found = true;
+    return '\u0002';
+  });
+  if (!found) return [];
+  const parsed = readSections(marked, names);
+  return NO_CODE.filter((n) => parsed.sections[n]?.includes('\u0002')).map(
+    (n) => `${n}: has a comment (<!-- -->), which a page hides but an agent building from the file reads: write what it holds as a plain line, move it to Review guidance, or remove it`,
+  );
+}
+
 /** Only the `# ` title (and blank lines or comments) may come before the first section. */
 function preludeProblems(parsed) {
   const out = [];
@@ -235,10 +256,13 @@ export function pathEntry(raw) {
   if (/[*?[\]{}]/.test(p)) return { problem: `"${p}" is a pattern; name each file or folder` };
   if (/\s/.test(p)) return { problem: `"${p}" has a space; separate paths with commas` };
   if (/[\\`"'<>|:&\u0000-\u001f\u007f]/.test(p)) return { problem: `"${p}" has a character a plain project path doesn't (\\ \` " ' < > | : &)` };
-  if (/[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]/.test(p)) return { problem: `"${p}" has an invisible character; type the path again` };
+  if (/[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/.test(p)) return { problem: `"${p}" has an invisible character; type the path again` };
+  if (p.normalize('NFKC') !== p || /[\u2044\u2215\u29f8\u2571]/.test(p)) return { problem: `"${p}" has a character that looks like another (a full-width letter or a look-alike slash); type the path in plain characters` };
+  if (p.split(/[/.]/).some((part) => /[A-Za-z]/.test(part) && /[\u0370-\u052f]/.test(part))) return { problem: `"${p}" mixes Latin letters with Greek or Cyrillic ones in one name, which a reader can't tell apart; type the path again` };
   if (p === '.' || p === './') return { problem: 'a path of "." names the whole project; name each file or folder' };
   if (p.startsWith('~')) return { problem: `"${p}" starts with ~; name a path inside the project` };
   if (p.split('/').some((part) => part.toLowerCase() === '.git')) return { problem: `"${p}" is inside .git, which no task changes` };
+  if (/^(\.\/)*\.sureship(\/|$)/i.test(p)) return { problem: `"${p}" is in .sureship/, which holds the house rules, the keys and the work records: no task changes them` };
   let rel;
   try {
     rel = insideProject(p);
@@ -249,35 +273,42 @@ export function pathEntry(raw) {
   return { path: rel.replace(/\/$/, ''), isNew, dir: /\/$/.test(p) };
 }
 
-const DECO = '(?:\\*\\*|__)?';
+/** Letters from other scripts that look like the ones in `path` and `gate`. */
+const LOOK_ALIKE = { р: 'p', Р: 'P', а: 'a', А: 'A', т: 't', Т: 'T', һ: 'h', Һ: 'H', ѕ: 's', Ѕ: 'S', е: 'e', Е: 'E', ԍ: 'G', ɡ: 'g', ց: 'g', Ρ: 'P', ρ: 'p', Α: 'A', α: 'a', Τ: 'T', τ: 't', Η: 'H', Ε: 'E', ε: 'e', ı: 'i' };
+const INVISIBLE = /[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
+/** A line as a reader takes it in: compatibility forms folded, look-alikes mapped, emphasis and code marks dropped. */
+function asRead(line) {
+  return String(line)
+    .normalize('NFKC')
+    .replace(INVISIBLE, '')
+    .replace(/[\u0370-\u03ff\u0400-\u052f\u0561-\u0587\u0261\u0131]/g, (c) => LOOK_ALIKE[c] ?? c)
+    .replace(/[*_`]/g, '');
+}
 /** A `Path:` or `Gate:` label that starts a line (after list markers or a quote mark). */
-const LABEL_START = new RegExp(`^(?:[-*+>][ \\t]+)*${DECO}(paths?|gate)${DECO}[ \\t]*:`, 'i');
-/** One written inline, after a sentence has ended, as the first line may hold it. */
-const LABEL_INLINE = new RegExp(`[?.!)][ \\t]+(?:[\u2014\u2013-][ \\t]+)?${DECO}(paths?|gate)${DECO}[ \\t]*:`, 'gi');
+const LABEL_START = /^(?:[-*+>][ \t]+)*(paths?|gate)[ \t]*:/i;
+/** The words anywhere, as a reader would take them for a label. */
+const LABEL_ANY = /(?<![A-Za-z0-9])(paths?|gate)[ \t]*:/gi;
 
 /**
  * One `Path:` and one `Gate:` per task, each on one line, and nothing after them but each
- * other: a second path line, or a line that runs on after one, would never be checked. Labels
- * count where the check reads them: at the start of a line, or after a sentence has ended, so
- * "the gate: it must fail" in prose is not a label.
+ * other. A reader takes "path:" or "gate:" anywhere in a task for a label, in bold, in a code
+ * span or with a look-alike letter, so the check counts every one, and a second is refused
+ * even in prose: a path or gate the check doesn't read is one the build would follow unchecked.
  */
 function labelProblems(item, where) {
   const out = [];
   let paths = 0;
   let gates = 0;
-  const lines = item.text.split('\n');
+  const lines = item.text.split('\n').map(asRead);
   let first = -1;
-  lines.forEach((raw, i) => {
-    const l = raw.trim();
-    const found = [];
-    const s = LABEL_START.exec(l);
-    if (s) found.push(s[1]);
-    for (const m of l.matchAll(LABEL_INLINE)) found.push(m[1]);
-    for (const f of found) f.toLowerCase() === 'gate' ? gates++ : paths++;
-    if (first < 0 && (s || (i === 0 && found.length))) first = i;
+  lines.forEach((l, i) => {
+    const found = [...l.matchAll(LABEL_ANY)];
+    for (const m of found) m[1].toLowerCase() === 'gate' ? gates++ : paths++;
+    if (first < 0 && (LABEL_START.test(l.trim()) || (i === 0 && found.length))) first = i;
   });
-  if (paths > 1) out.push(`${where} has more than one \`Path:\` line: put every path on one line, separated by commas`);
-  if (gates > 1) out.push(`${where} has more than one \`Gate:\` line: name every check on one line`);
+  const reword = '(a "path:" or "gate:" anywhere in a task counts, so reword one in prose)';
+  if (paths > 1) out.push(`${where} has more than one \`Path:\` line: put every path on one line, separated by commas ${reword}`);
+  if (gates > 1) out.push(`${where} has more than one \`Gate:\` line: name every check on one line ${reword}`);
   if (first >= 0) {
     const after = lines.slice(first + 1).find((l) => l.trim() && l !== HTML_BLOCK && !LABEL_START.test(l.trim()));
     if (after) out.push(`${where}: "${brief(after.trim())}" runs on after its \`Path:\` or \`Gate:\` line, so the check can't tell what it belongs to: write each of those on one line, and say what the task does above them`);
@@ -314,6 +345,7 @@ export function tasksOf(body) {
     const rest = String(gate ?? '').replace(INVARIANT_REF, ' ').replace(/\*\*|__|[(),;&]|\band\b/gi, ' ').replace(/\s+/g, ' ').trim();
     const weak = !blankValue(gate) && (!rest.replace(/[.\s]/g, '') || blankValue(rest));
     if (blankValue(gate)) problems.push(`${where} has no \`Gate:\` line naming the test or check that shows it is done`);
+    else if (/I\d+\s*[-\u2013\u2014]\s*I?\d+/.test(gate)) problems.push(`${where}: its gate names a range of invariants ("${brief(gate)}"): write each id (I1, I2, I3)`);
     else if (weak) problems.push(`${where}: its gate ("${brief(gate)}") doesn't name a test or check yet: say what is run and what it shows, with the invariant ids it covers`);
     return { text: item.text, paths, gate: blankValue(gate) ? null : gate };
   });
@@ -470,7 +502,7 @@ function sectionProblems(parsed, sections) {
  */
 export function checkSpecText(text, { invariants = [], everyInvariant = true } = {}) {
   const parsed = readSections(text ?? '', SPEC_SECTION_NAMES);
-  const problems = [...preludeProblems(parsed), ...structureProblems(parsed, SPEC_SECTION_NAMES, 'spec'), ...sectionProblems(parsed, SPEC_SECTIONS), ...codeBlockProblems(parsed.sections)];
+  const problems = [...preludeProblems(parsed), ...structureProblems(parsed, SPEC_SECTION_NAMES, 'spec'), ...sectionProblems(parsed, SPEC_SECTIONS), ...codeBlockProblems(parsed.sections), ...commentProblems(text, SPEC_SECTION_NAMES)];
   const s = parsed.sections;
   const has = (name) => filled(s[name]);
   const anchor = has('Anchor commit') ? anchorOf(s['Anchor commit']) : { sha: null };
@@ -512,7 +544,7 @@ function mapInvariants(tasks, invariants, problems) {
 /** Check a program's own text. Returns { ok, problems, anchor, phases }. */
 export function checkProgramText(text) {
   const parsed = readSections(text ?? '', PROGRAM_SECTION_NAMES);
-  const problems = [...preludeProblems(parsed), ...structureProblems(parsed, PROGRAM_SECTION_NAMES, 'program'), ...sectionProblems(parsed, PROGRAM_SECTIONS), ...codeBlockProblems(parsed.sections)];
+  const problems = [...preludeProblems(parsed), ...structureProblems(parsed, PROGRAM_SECTION_NAMES, 'program'), ...sectionProblems(parsed, PROGRAM_SECTIONS), ...codeBlockProblems(parsed.sections), ...commentProblems(text, PROGRAM_SECTION_NAMES)];
   const anchor = filled(parsed.sections['Anchor commit']) ? anchorOf(parsed.sections['Anchor commit']) : { sha: null };
   if (anchor.problem) problems.push(anchor.problem);
   const phases = filled(parsed.sections.Phases) ? phasesOf(parsed.sections.Phases) : { phases: [], problems: [] };
@@ -569,7 +601,9 @@ function codeProblems(root, r, { label = '', created = new Map() } = {}) {
           const parent = dirname(p.path);
           const pk = parent === '.' ? 'dir' : kindAt(parent);
           const parentMade = created.get(parent);
-          if (pk === 'file' || parentMade?.dir === false) problems.push(`${where}: new ${p.path} goes in ${parent}, which is a file`);
+          if (pk === 'link') problems.push(`${where}: new ${p.path} goes in ${parent}, which is a link at ${short}: name the folder it points to`);
+          else if (pk === 'file') problems.push(`${where}: new ${p.path} goes in ${parent}, which is a file`);
+          else if (parentMade?.dir === false) problems.push(`${where}: new ${p.path} goes in ${parent}, which an earlier task makes as a file: if it is a folder, write it with a trailing slash (\`new ${parent}/\`)`);
           else if (pk !== 'dir' && !parentMade) problems.push(`${where}: new ${p.path} goes in ${parent}/, which doesn't exist at ${short}, and no earlier task makes it: list the folder as new first, or fix the path`);
           created.set(p.path, { by: `${label}task ${n + 1}`, dir: p.dir });
         }
@@ -616,7 +650,9 @@ export function checkSpecFiles({ root, read, folder, conceptText, listPhases = n
   if (spec != null) {
     const r = checkSpecText(spec, { invariants });
     const code = codeProblems(root, r);
+    const stray = listPhases?.() ?? [];
     const problems = [...r.problems, ...code.problems];
+    if (stray.length) problems.push(`${folder}/phases/ is beside ${SPEC_FILE}, so its files are never read: for phases, use program.md; otherwise remove the folder`);
     return { ...base, ...r, anchor: code.at ?? r.anchor, file: specRel, ok: !problems.length, problems };
   }
 
