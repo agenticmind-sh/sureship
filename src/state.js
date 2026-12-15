@@ -9,9 +9,9 @@ import { mkdirSync, readFileSync, writeFileSync, existsSync, renameSync } from '
 import { join, dirname } from 'node:path';
 
 export const PATHS = Object.freeze({
-  'review-only': ['review', 'ship'],
-  'review-qa': ['review', 'ship', 'qa'],
-  full: ['idea', 'spec', 'build', 'review', 'ship', 'qa'],
+  'review-only': ['review', 'merge'],
+  'review-qa': ['review', 'merge', 'qa'],
+  full: ['idea', 'spec', 'build', 'review', 'merge', 'qa'],
 });
 
 /** Paths this version can run end to end. The others arrive in later releases. */
@@ -85,8 +85,8 @@ export function reconcile(item, facts) {
       record(item, 'review', ok ? 'done' : 'failed', { source: 'github' });
     }
   }
-  if (facts.merged && item.steps.ship?.status !== 'done') {
-    record(item, 'ship', 'done', { source: 'github' });
+  if (facts.merged && item.steps.merge?.status !== 'done') {
+    record(item, 'merge', 'done', { source: 'github' });
   }
   return item;
 }

@@ -1,4 +1,4 @@
-// `sureship ship <pr>`: the merge gate. It re-checks everything itself from GitHub and
+// `sureship merge <pr>`: the merge gate. It re-checks everything itself from GitHub and
 // refuses on the first problem: a clean verdict for the exact head commit, every required
 // gate passed on that commit, sign-off on sensitive paths, the pull request open and
 // mergeable, and every CI check green. It never relaxes for warn mode or the skip label:
@@ -39,9 +39,9 @@ export function readChecks(checks) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-export async function runShip(gh, number, { dryRun = false, waitChecks = 0, log = console.log, pollMs = 30000, mergeablePollMs = 3000 } = {}) {
+export async function runMerge(gh, number, { dryRun = false, waitChecks = 0, log = console.log, pollMs = 30000, mergeablePollMs = 3000 } = {}) {
   const ok = (m) => log(`  ✓ ${m}`);
-  log(`sureship ship: #${number}, checking everything before the merge`);
+  log(`sureship merge: #${number}, checking everything before the merge`);
 
   let pr = await gh.getPR(number);
   const { config, error } = await loadBaseConfig(gh, pr.baseRef);
@@ -93,6 +93,6 @@ export async function runShip(gh, number, { dryRun = false, waitChecks = 0, log 
   await gh.merge(number, { sha: reviewed, method: config.mergeMethod, title: config.mergeMethod === 'rebase' ? undefined : title, message: config.mergeMethod === 'rebase' ? undefined : message });
   const after = await gh.getPR(number);
   if (!after.merged) throw new Refused('GitHub answered the merge call, but the pull request is not merged: look at it before doing anything else');
-  log(`sureship ship: merged #${number} into ${after.baseRef} as ${short(after.mergeCommitSha)}`);
+  log(`sureship merge: merged #${number} into ${after.baseRef} as ${short(after.mergeCommitSha)}`);
   return { merged: true, mergeCommitSha: after.mergeCommitSha };
 }

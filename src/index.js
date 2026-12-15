@@ -6,5 +6,5 @@ export * from './gate.js';
 export * from './signing.js';
 export { GitHub, normalizePR, gatherFacts, resolveRepo, resolveToken } from './github.js';
 export { runCheck } from './commands/check.js';
-export { runShip, Refused, readChecks } from './commands/ship.js';
+export { runMerge, Refused, readChecks } from './commands/merge.js';
 export { runInit, planInit, workflowYaml } from './commands/init.js';

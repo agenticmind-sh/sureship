@@ -7,32 +7,32 @@ import { PATHS, newItem, nextStep, remainingSteps, assertCanStart, markDone, mar
 import { SHA, SHA2 } from './helpers.js';
 
 test('each path is a fixed order of steps', () => {
-  assert.deepEqual(PATHS['review-only'], ['review', 'ship']);
-  assert.deepEqual(PATHS['review-qa'], ['review', 'ship', 'qa']);
-  assert.deepEqual(PATHS.full, ['idea', 'spec', 'build', 'review', 'ship', 'qa']);
+  assert.deepEqual(PATHS['review-only'], ['review', 'merge']);
+  assert.deepEqual(PATHS['review-qa'], ['review', 'merge', 'qa']);
+  assert.deepEqual(PATHS.full, ['idea', 'spec', 'build', 'review', 'merge', 'qa']);
 });
 
-test('ship cannot start before review is done on the same commit', () => {
+test('merge cannot start before review is done on the same commit', () => {
   const item = newItem('pr-1', 'review-only', SHA);
   assert.equal(nextStep(item), 'review');
-  assert.throws(() => assertCanStart(item, 'ship'), /review is not done for commit aaaaaaa/);
+  assert.throws(() => assertCanStart(item, 'merge'), /review is not done for commit aaaaaaa/);
   markDone(item, 'review');
-  assert.equal(nextStep(item), 'ship');
-  assert.doesNotThrow(() => assertCanStart(item, 'ship'));
+  assert.equal(nextStep(item), 'merge');
+  assert.doesNotThrow(() => assertCanStart(item, 'merge'));
 });
 
 test('a failed review does not open the next step', () => {
   const item = newItem('pr-1', 'review-only', SHA);
   markFailed(item, 'review');
-  assert.throws(() => markDone(item, 'ship'), /review is not done/);
+  assert.throws(() => markDone(item, 'merge'), /review is not done/);
 });
 
 test('a new commit invalidates every step done on the old one', () => {
   const item = newItem('pr-1', 'review-only', SHA);
   markDone(item, 'review');
   moveToCommit(item, SHA2);
-  assert.deepEqual(remainingSteps(item), ['review', 'ship']);
-  assert.throws(() => assertCanStart(item, 'ship'), /review is not done for commit bbbbbbb/);
+  assert.deepEqual(remainingSteps(item), ['review', 'merge']);
+  assert.throws(() => assertCanStart(item, 'merge'), /review is not done for commit bbbbbbb/);
   assert.equal(item.history.at(-1).status, 'invalidated');
 });
 
@@ -56,7 +56,7 @@ test('reconcile rebuilds the cache from what GitHub says', () => {
   reconcile(item, { headSha: SHA2, verdict: { headSha: SHA2, decision: 'ship' }, merged: false });
   assert.equal(item.sha, SHA2);
   assert.equal(item.steps.review.status, 'done');
-  assert.equal(nextStep(item), 'ship');
+  assert.equal(nextStep(item), 'merge');
   reconcile(item, { headSha: SHA2, verdict: null, merged: true });
   assert.equal(nextStep(item), null);
 });

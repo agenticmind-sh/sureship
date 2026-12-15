@@ -1,19 +1,19 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { runShip, Refused, readChecks } from '../src/commands/ship.js';
+import { runMerge, Refused, readChecks } from '../src/commands/merge.js';
 import { FakeGitHub, pr, verdict, comment, signed, KEYS_SETTING, OTHER_KEY, SHA, SHA2 } from './helpers.js';
 import { renderComment } from '../src/verdict.js';
 
 const quiet = { log: () => {}, pollMs: 1, mergeablePollMs: 1 };
 
 async function refused(gh, re, opts = {}) {
-  await assert.rejects(runShip(gh, 7, { ...quiet, ...opts }), (e) => e instanceof Refused && re.test(e.message));
+  await assert.rejects(runMerge(gh, 7, { ...quiet, ...opts }), (e) => e instanceof Refused && re.test(e.message));
   assert.equal(gh.merges.length, 0, 'nothing merged');
 }
 
 test('merges a clean pull request, pinned to the reviewed commit, and confirms it', async () => {
   const gh = new FakeGitHub();
-  const r = await runShip(gh, 7, quiet);
+  const r = await runMerge(gh, 7, quiet);
   assert.equal(r.merged, true);
   assert.equal(gh.merges.length, 1);
   assert.equal(gh.merges[0].sha, SHA);
@@ -23,7 +23,7 @@ test('merges a clean pull request, pinned to the reviewed commit, and confirms i
 
 test('dry run checks everything and merges nothing', async () => {
   const gh = new FakeGitHub();
-  const r = await runShip(gh, 7, { ...quiet, dryRun: true });
+  const r = await runMerge(gh, 7, { ...quiet, dryRun: true });
   assert.equal(r.dryRun, true);
   assert.equal(gh.merges.length, 0);
 });
@@ -75,20 +75,20 @@ test('refuses on failing or pending CI checks', async () => {
 test('--wait-checks waits for pending checks to finish', async () => {
   let n = 0;
   const gh = new FakeGitHub({ checks: () => (++n < 3 ? [{ name: 'e2e', state: 'pending' }] : [{ name: 'e2e', state: 'success' }, { name: 'sureship/verdict', state: 'success' }]) });
-  const r = await runShip(gh, 7, { ...quiet, waitChecks: 1 });
+  const r = await runMerge(gh, 7, { ...quiet, waitChecks: 1 });
   assert.equal(r.merged, true);
   assert.ok(n >= 3);
 });
 
 test('a merge call that does not leave the pull request merged is reported', async () => {
-  await assert.rejects(runShip(new FakeGitHub({ mergeResult: 'not-merged' }), 7, quiet), /not merged: look at it/);
+  await assert.rejects(runMerge(new FakeGitHub({ mergeResult: 'not-merged' }), 7, quiet), /not merged: look at it/);
 });
 
-test('sensitive paths need a person’s approval before ship', async () => {
+test('sensitive paths need a person’s approval before merge', async () => {
   const files = ['src/payments/charge.js'];
   await refused(new FakeGitHub({ files }), /sensitive paths/);
   const ok = new FakeGitHub({ files, reviews: [{ login: 'lead', state: 'APPROVED', commitId: SHA, userType: 'User' }] });
-  assert.equal((await runShip(ok, 7, quiet)).merged, true);
+  assert.equal((await runMerge(ok, 7, quiet)).merged, true);
 });
 
 test('readChecks sorts checks into failing, pending and notes', () => {
