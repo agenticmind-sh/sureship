@@ -256,26 +256,34 @@ its program) with two other sets of claims:
   changes a spec holds the newer claims, so that spec is read from the pull request, not the
   base branch.
 
-The work item's own folder is skipped only in its own pull request. Another pull request with
-a work item of the same name is compared, with a note.
+The work item's own folder is skipped only in its own pull request: the one whose branch or
+head commit matches the checkout, the one the GitHub Actions run is for (a pull request run
+checks out a merge commit, so the run's own pull request number is used), or the one `--pr`
+names. Another pull request with a work item of the same name is compared, with a note.
 
 - A migration number, a port or a feature flag can be taken once: a second claim is refused.
-  Migration `0042`, `0042_add_refunds` and `42` are one number; flags ignore case, and `-`
-  and `_` match.
+  A migration that starts with a version is that version: `0042`, `0042_add_refunds`,
+  `V42__add_refunds` and `42` are one, and `2026_12_15_000000_add_refunds` is the whole
+  timestamp. Flags ignore case, and `-` and `_` match.
+- A claim names a file. A folder (`- File: src/orders/`) is refused: claim the files in it.
 - A file can often be changed by two people at once, so a shared file in another open pull
   request is a warning, not a refusal, naming both owners: the work item and the pull request
   with its author. A file named in a spec on the base branch is not counted: that work is in
   the code.
 - Without GitHub the check refuses rather than pass blind. So does a GitHub error on the base
-  branch or on any pull request, with the reason; the rest are still compared. A claim line on
-  the other side that can't be read is noted. A spec over 512 KB is refused, and a program is
-  read up to 50 phases, with a note past that.
+  branch or on any pull request, with the reason (the rest are still compared), and a base
+  branch with too many files for GitHub to list. A claim line on the other side that can't be
+  read is noted. A spec over 512 KB on another branch is skipped with a note, since spec check
+  refuses it too, so one pull request can't block everyone's check; a program is read up to 50
+  phases, with a note past that.
 - Titles and names from other pull requests are cleaned of control and direction characters
   before they are printed.
 - `--post` puts one comment on each other pull request involved, and updates its own comment on
-  later runs instead of adding another, saying when the clash is resolved. It never edits a
-  comment another account wrote, and it posts nothing while the check itself has a problem.
-  Nothing is written without it.
+  later runs instead of adding another (only when the text changed), saying when the clash is
+  resolved. It never edits a comment another account wrote; when GitHub won't say which
+  account the token is, it posts nothing, except in Actions, where the token is the Actions
+  bot. It posts nothing while the check itself has a problem, and a comment GitHub refuses is a
+  note, not a crash. Nothing is written without it.
 
 The build stage (M11) runs this check again before it starts.
 

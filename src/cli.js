@@ -57,10 +57,12 @@ Usage:
       Exits 0 only when the spec has every section, its four code checks, a path and a gate
       for every task, a gate for every concept invariant, and paths that match the code at
       its anchor commit. Passes the spec stage.
-  sureship claims check <name> [--post] [--json]
-      Compares the spec's claims with the specs on every open pull request. Exits 1 when a
-      migration number, port or feature flag is already claimed; a shared file is a warning
-      that names both owners. --post also tells the other pull request in a comment.
+  sureship claims check <name> [--pr <n>] [--post] [--json]
+      Compares the spec's claims with the specs on the base branch and on every open pull
+      request. Exits 1 when a migration number, port or feature flag is already claimed; a
+      file shared with an open pull request is a warning that names both owners. --pr names
+      this work item's own pull request (found from the branch, or the Actions run, by
+      default). --post also tells the other pull request in a comment.
   sureship review prepare <pr>
       Gather what a fresh reviewer needs into .sureship/state/pr-<n>.context.json.
   sureship gates [--pr <n>] [--only a,b]
@@ -277,7 +279,8 @@ async function main(argv) {
       } catch (e) {
         offline = e.message;
       }
-      const r = await runClaimsCheck(root, { slug, gh, offline, post: Boolean(args.post) });
+      const pr = args.pr == null ? undefined : prNumber(args.pr);
+      const r = await runClaimsCheck(root, { slug, gh, offline, post: Boolean(args.post), pr });
       if (args.json) console.log(JSON.stringify(assertValid(r, claimsSchema, 'claims check'), null, 2));
       else (r.ok ? console.log : console.error)(renderClaimsCheck(r));
       return r.ok ? 0 : 1;

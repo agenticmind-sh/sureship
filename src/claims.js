@@ -25,15 +25,18 @@ export function specSlugsIn(files) {
 }
 
 /**
- * How two claims are compared. A migration that starts with a number is that number (0042,
- * 42 and 0042_add_refunds are one), otherwise its name without case; a flag ignores case and
+ * How two claims are compared. A migration that starts with a version is that version: its
+ * digit groups up to the first word, each without leading zeros, so 0042, 42, 0042_add_refunds
+ * and Flyway's V42__add_refunds are one, and Laravel's 2026_12_15_000000_add_refunds is
+ * 2026.12.15.0. A migration with no version is its name without case. A flag ignores case and
  * `-` against `_`; ports and files are compared as they are.
  */
 export function claimKey({ kind, value }) {
   let v = String(value);
   if (kind === 'migration') {
-    const n = /^\d+/.exec(v);
-    v = n ? n[0].replace(/^0+(?=\d)/, '') : v.toLowerCase();
+    const n = /^[Vv]?(\d+(?:_+\d+)*)(?![0-9A-Za-z])/.exec(v);
+    const ver = n?.[1];
+    v = ver ? ver.split(/_+/).map((g) => g.replace(/^0+(?=\d)/, '')).join('.') : v.toLowerCase();
   } else if (kind === 'flag') v = v.toLowerCase().replace(/-/g, '_');
   return `${kind}:${v}`;
 }
