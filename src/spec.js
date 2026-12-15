@@ -14,10 +14,9 @@ import {
   visibleLines,
   field,
   fieldLine,
-  unsettled,
-  saysNone,
   brief,
   parseConcept,
+  HTML_BLOCK,
   invariantsOf,
 } from './concept.js';
 import { digestOf, hasCommit, pathKind, insideProject } from './tree.js';
@@ -51,6 +50,7 @@ export const PROGRAM_SECTION_NAMES = Object.freeze(PROGRAM_SECTIONS.map((s) => s
 export const CODE_CHECKS = Object.freeze(['Exists', 'Safe to add', 'Fits the architecture', 'Still undecided']);
 export const CLAIM_KINDS = Object.freeze(['Migration', 'Port', 'Flag', 'File']);
 
+const FREE_TEXT = ['Objective', 'Non-negotiables', 'Review guidance', 'Out of scope'];
 const MUST_FILL = ['Anchor commit', 'Objective', 'Code checks', 'Non-negotiables', 'Tasks', 'Verification', 'Review guidance', 'Out of scope', 'Claims', 'Phases'];
 
 /**
@@ -76,7 +76,7 @@ export const specSchema = {
         required: ['text', 'paths', 'gate'],
         additionalProperties: false,
         properties: {
-          text: { type: 'string', minLength: 1 },
+          text: { type: 'string' },
           paths: {
             type: 'array',
             items: {
@@ -121,6 +121,40 @@ export function specReport(r) {
 }
 
 // ---- reading the parts ---------------------------------------------------------
+
+/** A value still to be written: empty, the to-fill marker, or nothing but a placeholder word. */
+const ONLY_PLACEHOLDER = /^[(\[]?\s*(tbd|tba|todo|to ?do|to be (decided|determined|confirmed|agreed|defined)|pending|unknown|undecided|unsure|not (yet|decided|sure|known)|none (yet|for now|so far)|open|later|n\/?a|\?+|-+|…|\.\.\.)\s*[)\]]?[.!]?$/i;
+export function blankValue(v) {
+  const t = String(v ?? '').replace(/\*\*|__/g, '').trim();
+  return !t || t.includes(TO_FILL) || ONLY_PLACEHOLDER.test(t);
+}
+
+const FENCE_LINE = /^ {0,3}(`{3,}|~{3,})/;
+/** Sections whose every line the check reads: a code block there would hide what it holds. */
+const NO_CODE = ['Anchor commit', 'Code checks', 'Tasks', 'Verification', 'Claims', 'Phases'];
+function codeBlockProblems(sections) {
+  const out = [];
+  for (const name of NO_CODE) {
+    const body = sections[name];
+    if (body != null && body.split(/\r?\n/).some((l) => FENCE_LINE.test(l))) {
+      out.push(`${name}: has a code block, which the check doesn't read: write what it holds as plain lines, or move it to Review guidance`);
+    }
+  }
+  return out;
+}
+
+/** Only the `# ` title (and blank lines or comments) may come before the first section. */
+function preludeProblems(parsed) {
+  const out = [];
+  let titles = 0;
+  for (const l of parsed.prelude ?? []) {
+    if (!l.code && (!l.text.trim() || l.text === HTML_BLOCK)) continue;
+    if (!l.code && /^# \S/.test(l.text) && ++titles === 1) continue;
+    out.push(`line ${l.line}: "${brief(l.text.trim())}" comes before the first section, where the check doesn't read it: move it under a section (only the \`# \` title goes above them)`);
+    break;
+  }
+  return out;
+}
 
 /** The commit sha the section holds, alone (7 to 64 hex characters, backticks allowed), or the reason it doesn't. */
 export function anchorOf(body) {
@@ -174,10 +208,10 @@ export function codeChecksOf(body) {
     const v = checks[label];
     if (v === undefined) problems.push(`Code checks: ${label} is missing (\`- ${label}: ...\`)`);
     else if (label === 'Still undecided') {
-      if (!/^(none|nothing)\b/i.test(v) || /^(none|nothing)\s+(yet|for now|so far)\b/i.test(v)) {
+      if (!/^(none|nothing)\.?$/i.test(v.replace(/\*\*|__/g, '').trim())) {
         problems.push(`Code checks: something is still undecided ("${brief(v)}"): settle it in the concept, or with the person, before the spec passes, then write "None."`);
       }
-    } else if (unsettled(v)) problems.push(`Code checks: ${label} has no finding yet: write what the code shows`);
+    } else if (blankValue(v)) problems.push(`Code checks: ${label} has no finding yet: write what the code shows`);
   }
   return { checks, problems };
 }
@@ -194,6 +228,9 @@ export function pathEntry(raw) {
   if (!p) return { problem: 'an empty path' };
   if (/[*?[\]{}]/.test(p)) return { problem: `"${p}" is a pattern; name each file or folder` };
   if (/\s/.test(p)) return { problem: `"${p}" has a space; separate paths with commas` };
+  if (/[\\`"'<>|:\u0000-\u001f\u007f]/.test(p)) return { problem: `"${p}" has a character a plain project path doesn't (\\ \` " ' < > | :)` };
+  if (p.startsWith('~')) return { problem: `"${p}" starts with ~; name a path inside the project` };
+  if (p.split('/').some((part) => part.toLowerCase() === '.git')) return { problem: `"${p}" is inside .git, which no task changes` };
   let rel;
   try {
     rel = insideProject(p);
@@ -204,6 +241,31 @@ export function pathEntry(raw) {
   return { path: rel.replace(/\/$/, ''), isNew, dir: /\/$/.test(p) };
 }
 
+const LABEL_ANY = /(?<![A-Za-z])(paths?|gate)(?:\*\*|__)?[ \t]*:/gi;
+const LABEL_START = /^(?:[-*+][ \t]+)?(?:\*\*|__)?(paths?|gate)(?:\*\*|__)?[ \t]*:/i;
+
+/**
+ * One `Path:` and one `Gate:` per task, wherever they are written, and nothing after them but
+ * each other: a second path line, or a line that runs on after one, would never be checked.
+ */
+function labelProblems(item, where) {
+  const out = [];
+  let paths = 0;
+  let gates = 0;
+  for (const m of item.text.matchAll(LABEL_ANY)) m[1].toLowerCase() === 'gate' ? gates++ : paths++;
+  if (paths > 1) out.push(`${where} has more than one \`Path:\` line: put every path on one line, separated by commas`);
+  if (gates > 1) out.push(`${where} has more than one \`Gate:\` line: name every check on one line`);
+  const own = item.own;
+  let start = own.findIndex((l, i) => i > 0 && LABEL_START.test(l.trim()));
+  if (LABEL_ANY.test(own[0] ?? '')) start = 0;
+  LABEL_ANY.lastIndex = 0;
+  if (start >= 0) {
+    const after = own.slice(start + 1).find((l) => l.trim() && l !== HTML_BLOCK && !LABEL_START.test(l.trim()));
+    if (after) out.push(`${where}: "${brief(after.trim())}" runs on after its \`Path:\` or \`Gate:\` line, so the check can't tell what it belongs to: say what the task does above those lines`);
+  }
+  return out;
+}
+
 /** Each task: { text, paths: [{path, isNew}], gate } and problems. */
 export function tasksOf(body) {
   const problems = [];
@@ -212,11 +274,16 @@ export function tasksOf(body) {
   if (loose) problems.push(loose);
   problems.push(...nestedProblems('Tasks', items, ['Path', 'Paths', 'Gate'], 'give it its own task, or write it as plain lines under the task'));
   const tasks = items.map((item, n) => {
+    if (!(item.own[0] ?? '').trim()) {
+      problems.push(`Tasks: task ${n + 1} is empty: say what the task does on its first line`);
+      return { text: item.text, paths: [], gate: null };
+    }
     const where = `Tasks: task ${n + 1} ("${brief(item.own[0])}")`;
+    problems.push(...labelProblems(item, where));
     const pathText = field(item, 'Path') ?? field(item, 'Paths');
     const gate = field(item, 'Gate');
     const paths = [];
-    if (unsettled(pathText)) problems.push(`${where} has no \`Path:\` line naming the files or folders it changes`);
+    if (blankValue(pathText)) problems.push(`${where} has no \`Path:\` line naming the files or folders it changes`);
     else {
       for (const raw of pathText.split(',')) {
         const e = pathEntry(raw);
@@ -224,8 +291,8 @@ export function tasksOf(body) {
         else paths.push(e);
       }
     }
-    if (unsettled(gate)) problems.push(`${where} has no \`Gate:\` line naming the test or check that shows it is done`);
-    return { text: item.text, paths, gate: unsettled(gate) ? null : gate };
+    if (blankValue(gate)) problems.push(`${where} has no \`Gate:\` line naming the test or check that shows it is done`);
+    return { text: item.text, paths, gate: blankValue(gate) ? null : gate };
   });
   if (!items.length && !problems.length) problems.push('Tasks: no tasks: list each task with `Path:` and `Gate:`');
   return { tasks, problems };
@@ -241,8 +308,16 @@ function cells(line) {
 /** The verification table: { rows: [{ id, cells }], problems }. Nothing but the table. */
 export function verificationOf(body) {
   const problems = [];
-  const lines = visibleLines(body ?? '').filter((l) => l.trim());
+  const all = visibleLines(body ?? '', { breaks: true });
+  const used = all.map((l) => l.trim() && l !== HTML_BLOCK);
+  const first = used.indexOf(true);
+  const last = used.lastIndexOf(true);
   const rows = [];
+  if (first >= 0 && used.slice(first, last + 1).includes(false)) {
+    problems.push('Verification: the table is broken by a blank line or a comment, and a reader sees the rows after it as a paragraph: keep the table in one piece');
+    return { rows, problems };
+  }
+  const lines = all.filter((l, i) => used[i]);
   const other = lines.find((l) => !/^ {0,3}\|/.test(l));
   if (other) problems.push(`Verification: "${brief(other.trim())}" is outside the table: the section holds only the table, so the reviewer ticks every check (one row each)`);
   const table = lines.filter((l) => /^ {0,3}\|/.test(l));
@@ -268,7 +343,7 @@ export function verificationOf(body) {
     if (seen.has(id)) problems.push(`Verification: ${id} is used twice; give each row its own id`);
     seen.add(id);
     if (c.length !== head.length) problems.push(`Verification: ${id} has ${c.length} cells, but the table has ${head.length} columns`);
-    else if (c.slice(1).some((x) => unsettled(x, { noneCounts: true }))) problems.push(`Verification: ${id} has an empty or unsettled cell`);
+    else if (c.slice(1).some((x) => blankValue(x))) problems.push(`Verification: ${id} has an empty or unsettled cell`);
     rows.push({ id, cells: c });
   }
   if (!rows.length && !problems.length) problems.push('Verification: the table has no rows');
@@ -279,7 +354,7 @@ export function verificationOf(body) {
 export function claimsOf(body) {
   const problems = [];
   const items = listItems(body);
-  if (!items.length && saysNone(body)) return { claims: [], problems };
+  if (!items.length && /^(\*\*|__)?none\.?(\*\*|__)?$/i.test(visibleLines(body).join('\n').trim())) return { claims: [], problems };
   const loose = looseProblem('Claims', body, 'write each claim as `- Migration: 0042`, `- Port: 8080`, `- Flag: name` or `- File: path`, or "None."');
   if (loose) problems.push(loose);
   problems.push(...nestedProblems('Claims', items, [], 'give each claim its own item'));
@@ -305,8 +380,8 @@ export function claimsOf(body) {
         continue;
       }
       value = e.path;
-    } else if (!/^[\w.:/-]{1,100}$/.test(value)) {
-      problems.push(`Claims: ${l.label.toLowerCase()} "${brief(value)}" must be one word (letters, digits, . : / _ -)`);
+    } else if (!/^[A-Za-z0-9_][\w.:-]{0,99}$/.test(value) || value.includes('..')) {
+      problems.push(`Claims: ${l.label.toLowerCase()} "${brief(value)}" must be one word (letters, digits, . : _ -)`);
       continue;
     }
     const key = `${l.label}:${value}`;
@@ -361,6 +436,7 @@ function sectionProblems(parsed, sections) {
     if (body == null) problems.push(`${name}: the section is missing (## ${name}: ${holds})`);
     else if (MUST_FILL.includes(name) && !text.trim()) problems.push(`${name}: the section is empty (${holds})`);
     else if (text.includes(TO_FILL)) problems.push(`${name}: still has a line to fill in: ${brief(visibleLines(body).find((l) => l.includes(TO_FILL)))}`);
+    else if (FREE_TEXT.includes(name) && blankValue(text)) problems.push(`${name}: "${brief(text.trim())}" is a placeholder, not ${holds}`);
   }
   return problems;
 }
@@ -371,7 +447,7 @@ function sectionProblems(parsed, sections) {
  */
 export function checkSpecText(text, { invariants = [], everyInvariant = true } = {}) {
   const parsed = readSections(text ?? '', SPEC_SECTION_NAMES);
-  const problems = [...structureProblems(parsed, SPEC_SECTION_NAMES, 'spec'), ...sectionProblems(parsed, SPEC_SECTIONS)];
+  const problems = [...preludeProblems(parsed), ...structureProblems(parsed, SPEC_SECTION_NAMES, 'spec'), ...sectionProblems(parsed, SPEC_SECTIONS), ...codeBlockProblems(parsed.sections)];
   const s = parsed.sections;
   const has = (name) => filled(s[name]);
   const anchor = has('Anchor commit') ? anchorOf(s['Anchor commit']) : { sha: null };
@@ -396,7 +472,7 @@ function mapInvariants(tasks, invariants, problems) {
   const ids = new Set(invariants);
   const gatesFor = Object.fromEntries(invariants.map((id) => [id, []]));
   tasks.forEach((t, n) => {
-    for (const ref of new Set((t.gate ?? '').match(/(?<![A-Za-z0-9])I\d{1,4}(?![0-9])/g) || [])) {
+    for (const ref of new Set((t.gate ?? '').match(/(?<![A-Za-z0-9])I\d{1,4}(?![A-Za-z0-9])/g) || [])) {
       if (ids.has(ref)) gatesFor[ref].push(n + 1);
       else problems.push(`Tasks: task ${n + 1}'s gate names ${ref}, which is not an invariant in the concept`);
     }
@@ -407,7 +483,7 @@ function mapInvariants(tasks, invariants, problems) {
 /** Check a program's own text. Returns { ok, problems, anchor, phases }. */
 export function checkProgramText(text) {
   const parsed = readSections(text ?? '', PROGRAM_SECTION_NAMES);
-  const problems = [...structureProblems(parsed, PROGRAM_SECTION_NAMES, 'program'), ...sectionProblems(parsed, PROGRAM_SECTIONS)];
+  const problems = [...preludeProblems(parsed), ...structureProblems(parsed, PROGRAM_SECTION_NAMES, 'program'), ...sectionProblems(parsed, PROGRAM_SECTIONS), ...codeBlockProblems(parsed.sections)];
   const anchor = filled(parsed.sections['Anchor commit']) ? anchorOf(parsed.sections['Anchor commit']) : { sha: null };
   if (anchor.problem) problems.push(anchor.problem);
   const phases = filled(parsed.sections.Phases) ? phasesOf(parsed.sections.Phases) : { phases: [], problems: [] };
@@ -424,46 +500,65 @@ export function resolveCommit(root, sha) {
   return full && full.startsWith(sha) ? full : null;
 }
 
-/** Problems with the anchor and every task path, read at the anchor commit. */
-function codeProblems(root, r, label = '') {
+/**
+ * Problems with the anchor and every task path, read at the anchor commit, in task order:
+ * `created` holds the paths earlier tasks (or phases) make, so a later task can change them.
+ * Returns { problems, at } with the full anchor sha.
+ */
+function codeProblems(root, r, { label = '', created = new Map() } = {}) {
   const problems = [];
-  if (!r.anchor) return problems;
+  if (!r.anchor) return { problems, at: null };
   const at = resolveCommit(root, r.anchor);
   if (!at) {
     problems.push(`${label}Anchor commit: ${r.anchor} is not a commit in this repository: write the commit the spec was written against (\`git rev-parse HEAD\`), and fetch it if it is on another branch`);
-    return problems;
+    return { problems, at: null };
   }
   const short = at.slice(0, 7);
-  const newPaths = new Set(r.tasks.flatMap((t) => t.paths.filter((p) => p.isNew).map((p) => p.path)));
+  const kindAt = (p) => pathKind(root, p, at);
   r.tasks.forEach((t, n) => {
+    const where = `${label}Tasks: task ${n + 1}`;
     for (const p of t.paths) {
-      const kind = pathKind(root, p.path, at);
-      const where = `${label}Tasks: task ${n + 1}`;
+      const kind = kindAt(p.path);
+      const made = created.get(p.path);
       if (kind === 'link') problems.push(`${where}: ${p.path} is a link at ${short}; name the file it points to`);
       else if (p.isNew) {
         if (kind) problems.push(`${where}: ${p.path} is marked new, but it already exists at ${short}`);
+        else if (made) problems.push(`${where}: ${p.path} is marked new, but ${made.by} already makes it: name it without \`new\` here`);
         else {
           const parent = dirname(p.path);
-          const pk = parent === '.' ? 'dir' : pathKind(root, parent, at);
-          if (pk !== 'dir' && !newPaths.has(parent)) problems.push(`${where}: new ${p.path} goes in ${parent}/, which doesn't exist at ${short}: list the folder as new too, or fix the path`);
+          const pk = parent === '.' ? 'dir' : kindAt(parent);
+          const parentMade = created.get(parent);
+          if (pk === 'file' || parentMade?.dir === false) problems.push(`${where}: new ${p.path} goes in ${parent}, which is a file`);
+          else if (pk !== 'dir' && !parentMade) problems.push(`${where}: new ${p.path} goes in ${parent}/, which doesn't exist at ${short}, and no earlier task makes it: list the folder as new first, or fix the path`);
+          created.set(p.path, { by: `${label}task ${n + 1}`, dir: p.dir });
         }
-      } else if (!kind) problems.push(`${where}: ${p.path} doesn't exist at ${short}: fix the path, or mark it \`new\` if the task creates it`);
-      else if (p.dir && kind !== 'dir') problems.push(`${where}: ${p.path}/ is a file at ${short}, not a folder`);
+      } else if (!kind && !made) problems.push(`${where}: ${p.path} doesn't exist at ${short}, and no earlier task makes it: fix the path, or mark it \`new\` if this task creates it`);
+      else if (p.dir && (kind ? kind === 'file' : made.dir === false)) problems.push(`${where}: ${p.path}/ is a file, not a folder`);
     }
   });
   for (const c of r.claims.filter((x) => x.kind === 'file')) {
-    if (!pathKind(root, c.value, at) && !newPaths.has(c.value)) problems.push(`${label}Claims: file ${c.value} doesn't exist at ${short} and no task creates it`);
+    const kind = kindAt(c.value);
+    const made = created.get(c.value);
+    if (kind === 'link') problems.push(`${label}Claims: file ${c.value} is a link at ${short}`);
+    else if (kind === 'dir' || kind === 'submodule' || made?.dir) problems.push(`${label}Claims: ${c.value} is a folder; claim the files in it`);
+    else if (!kind && !made) problems.push(`${label}Claims: file ${c.value} doesn't exist at ${short} and no task creates it`);
   }
-  return problems;
+  return { problems, at };
+}
+
+/** Every phase file in phases/ must be one the program lists. */
+function unlistedPhases(list, phases) {
+  if (!list) return [];
+  return list().filter((name) => !phases.includes(`phases/${name}`)).map((name) => `Phases: phases/${name} is in the folder but not listed in program.md, so the check doesn't read it: list it, or remove it`);
 }
 
 /**
  * Check a work item's spec or program against the concept and the code.
- * `read(rel)` reads project files (a Buffer or null), `root` is the git repository, and
- * `conceptText` is the confirmed concept. Returns { ok, file, problems, notes, anchor, tasks,
- * rows, claims, phases }.
+ * `read(rel)` reads project files (a Buffer or null), `root` is the git repository,
+ * `conceptText` is the confirmed concept and `listPhases()` names what is in phases/.
+ * Returns { ok, file, problems, notes, anchor (the full sha), tasks, rows, claims, phases }.
  */
-export function checkSpecFiles({ root, read, folder, conceptText }) {
+export function checkSpecFiles({ root, read, folder, conceptText, listPhases = null }) {
   const specRel = `${folder}/${SPEC_FILE}`;
   const programRel = `${folder}/${PROGRAM_FILE}`;
   const text = (rel) => {
@@ -479,51 +574,82 @@ export function checkSpecFiles({ root, read, folder, conceptText }) {
 
   if (spec != null) {
     const r = checkSpecText(spec, { invariants });
-    const problems = [...r.problems, ...codeProblems(root, r)];
-    return { ...base, ...r, file: specRel, ok: !problems.length, problems };
+    const code = codeProblems(root, r);
+    const problems = [...r.problems, ...code.problems];
+    return { ...base, ...r, anchor: code.at ?? r.anchor, file: specRel, ok: !problems.length, problems };
   }
 
   const p = checkProgramText(program);
-  const problems = [...p.problems];
-  if (p.anchor && !resolveCommit(root, p.anchor)) problems.push(`Anchor commit: ${p.anchor} is not a commit in this repository`);
+  const problems = [...p.problems, ...unlistedPhases(listPhases, p.phases)];
+  const at = p.anchor ? resolveCommit(root, p.anchor) : null;
+  if (p.anchor && !at) problems.push(`Anchor commit: ${p.anchor} is not a commit in this repository`);
   const all = { tasks: [], rows: [], claims: [] };
   const mapped = new Set();
+  const created = new Map();
+  const claimed = new Map();
+  let allRead = p.phases.length > 0;
   for (const ph of p.phases) {
     const t = text(`${folder}/${ph}`);
     if (t == null) {
       problems.push(`Phases: ${folder}/${ph} is missing`);
+      allRead = false;
       continue;
     }
     const r = checkSpecText(t, { invariants, everyInvariant: false });
-    problems.push(...r.problems.map((x) => `${ph}: ${x}`), ...codeProblems(root, r, `${ph}: `));
+    problems.push(...r.problems.map((x) => `${ph}: ${x}`));
+    if (at && r.anchor && resolveCommit(root, r.anchor) !== at) {
+      problems.push(`${ph}: Anchor commit: ${r.anchor} is not the program's anchor ${at.slice(0, 7)}: every phase is written against the same commit`);
+    } else {
+      problems.push(...codeProblems(root, r, { label: `${ph}: `, created }).problems);
+    }
+    for (const c of r.claims) {
+      const key = `${c.kind}:${c.value}`;
+      if (claimed.has(key)) problems.push(`${ph}: Claims: ${c.kind} ${c.value} is already claimed by ${claimed.get(key)}`);
+      else claimed.set(key, ph);
+    }
     for (const [id, tasks] of Object.entries(r.gatesFor)) if (tasks.length) mapped.add(id);
     all.tasks.push(...r.tasks.map((x) => ({ ...x, phase: ph })));
     all.rows.push(...r.rows.map((x) => ({ ...x, phase: ph })));
     all.claims.push(...r.claims.map((x) => ({ ...x, phase: ph })));
   }
-  const allRead = p.phases.length && p.phases.every((ph) => read(`${folder}/${ph}`) != null);
   for (const id of allRead ? invariants : []) {
     if (!mapped.has(id)) problems.push(`Phases: invariant ${id} from the concept is not in any phase's task gate: name it in the \`Gate:\` line of the task that proves it`);
   }
-  return { ...base, ...all, file: programRel, anchor: p.anchor, phases: p.phases, ok: !problems.length, problems };
+  return { ...base, ...all, file: programRel, anchor: at ?? p.anchor, phases: p.phases, ok: !problems.length, problems };
 }
 
 /**
- * The digest the spec stage is held to: the file's own, or for a program, one digest over
- * program.md and every phase it lists, so editing any phase undoes the check. Null when a
- * file is missing.
+ * The digest the spec stage is held to. For a spec, one digest over the file, the concept it
+ * was checked against and whether a program sits beside it; for a program, over program.md,
+ * every phase it lists, the concept and whether a spec sits beside it. So editing the spec,
+ * any phase or the concept, or adding the other form, undoes the stage. Any other stage file
+ * is held to its own digest. Null when a file is missing.
  */
 export function stageDigest(read, rel) {
   const buf = read(rel);
   if (!buf) return null;
-  if (posix.basename(rel) !== PROGRAM_FILE) return digestOf(buf);
+  const base = posix.basename(rel);
   const folder = posix.dirname(rel);
+  if (!/^\.sureship\/work\/[^/]+$/.test(folder) || (base !== SPEC_FILE && base !== PROGRAM_FILE)) return digestOf(buf);
   const parts = [`${rel}\0${digestOf(buf)}`];
-  for (const ph of phaseFiles(buf.toString('utf8'))) {
-    const b = read(`${folder}/${ph}`);
-    if (!b) return null;
-    parts.push(`${folder}/${ph}\0${digestOf(b)}`);
+  if (base === PROGRAM_FILE) {
+    for (const ph of phaseFiles(buf.toString('utf8'))) {
+      const b = read(`${folder}/${ph}`);
+      if (!b) return null;
+      parts.push(`${folder}/${ph}\0${digestOf(b)}`);
+    }
   }
+  const quiet = (r) => {
+    try {
+      return read(r);
+    } catch {
+      return Buffer.from('unreadable');
+    }
+  };
+  const concept = quiet(`${folder}/concept.md`);
+  parts.push(`${folder}/concept.md\0${concept ? digestOf(concept) : 'missing'}`);
+  const other = `${folder}/${base === SPEC_FILE ? PROGRAM_FILE : SPEC_FILE}`;
+  parts.push(`${other}\0${quiet(other) ? 'present' : 'absent'}`);
   return digestOf(Buffer.from(parts.join('\n'), 'utf8'));
 }
 

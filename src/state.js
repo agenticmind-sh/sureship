@@ -161,7 +161,7 @@ export function stepHolds(item, step, ctx = {}) {
   if (!digestOf) return { ok: false, reason: `${step} can't be checked: Sureship needs the project folder to read ${s.file}` };
   const now = digestOf(s.file);
   if (!now) return { ok: false, reason: `${step} is not done: ${s.file} is missing` };
-  if (now !== s.digest) return { ok: false, reason: `${step} is not done: ${s.file} changed after its check passed` };
+  if (now !== s.digest) return { ok: false, reason: `${step} is not done: ${s.file}${step === 'spec' ? ', its phases or its concept' : ''} changed after its check passed` };
   if (info.confirmation) {
     // a stage a person confirms holds only with their signed record beside the file. The
     // receipt in work.json is not signed, so on its own it proves nothing.

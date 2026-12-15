@@ -6,12 +6,12 @@
 // The spec starts only from a confirmed concept: a spec written before a person agreed on what
 // to build is a guess.
 
-import { readPlainText, writePlainText, pathKind } from '../tree.js';
+import { writePlainText, pathKind, projectTree } from '../tree.js';
 import { tryGit } from '../git.js';
 import { PATHS } from '../state.js';
 import { loadWork, workFile, recordPass } from '../work.js';
 import { conceptConfirmation, conceptFile, signers } from './concept.js';
-import { SPEC_FILE, PROGRAM_FILE, checkSpecFiles, blankSpec } from '../spec.js';
+import { SPEC_FILE, PROGRAM_FILE, checkSpecFiles, blankSpec, stageDigest } from '../spec.js';
 import { TO_FILL } from '../rules.js';
 
 function workForSpec(root, slug) {
@@ -23,20 +23,46 @@ function workForSpec(root, slug) {
   return work;
 }
 
-function confirmedConcept(root, slug, { config, env }) {
-  const c = conceptConfirmation(root, slug, signers(root, { config, env }));
+/** The concept's text when it is confirmed as it is, read once through `read`. */
+function confirmedConcept(root, slug, { config, env, read }) {
+  let text;
+  try {
+    const buf = read(conceptFile(slug));
+    text = buf == null ? null : buf.toString('utf8');
+  } catch (e) {
+    return { text: null, problem: e.message };
+  }
+  const c = text == null ? { confirmed: false, reason: `${conceptFile(slug)} is missing` } : conceptConfirmation(root, slug, { text, ...signers(root, { config, env }) });
   if (!c.confirmed) {
     return { text: null, problem: `the concept is not confirmed (${c.reason}): a spec starts from a confirmed concept. Run \`sureship concept ready ${slug}\`, then a person runs \`sureship concept confirm ${slug}\`` };
   }
-  return { text: readPlainText(root, conceptFile(slug)), problem: null };
+  return { text, problem: null };
+}
+
+/** Reads each project file once, so what is checked is exactly what is recorded. */
+function onceReader(root) {
+  const tree = projectTree(root);
+  const seen = new Map();
+  return (rel) => {
+    if (!seen.has(rel)) {
+      try {
+        seen.set(rel, { buf: tree.read(rel) });
+      } catch (e) {
+        seen.set(rel, { error: e });
+      }
+    }
+    const got = seen.get(rel);
+    if (got.error) throw got.error;
+    return got.buf;
+  };
 }
 
 /** Write a blank spec.md, or program.md with a first phase, for the person or agent to fill in. */
 export function runSpecNew(root, { slug, program = false, config, env = process.env, log = console.log } = {}) {
   const work = workForSpec(root, slug);
-  const concept = confirmedConcept(root, slug, { config, env });
+  const concept = confirmedConcept(root, slug, { config, env, read: onceReader(root) });
   if (concept.problem) throw new Error(concept.problem);
-  for (const name of [SPEC_FILE, PROGRAM_FILE]) {
+  for (const name of [SPEC_FILE, PROGRAM_FILE, ...(program ? ['phases/01-first.md'] : [])]) {
     const rel = workFile(slug, name);
     if (pathKind(root, rel)) throw new Error(`${rel} already exists: edit it, or remove it first`);
   }
@@ -51,7 +77,6 @@ export function runSpecNew(root, { slug, program = false, config, env = process.
     const rel = workFile(slug, PROGRAM_FILE);
     writePlainText(root, rel, blankProgram(title, head));
     const phase = workFile(slug, 'phases/01-first.md');
-    if (pathKind(root, phase)) throw new Error(`${phase} already exists: edit it, or remove it first`);
     writePlainText(root, phase, blankSpec(`${title}, phase 1`, head));
     written.push(rel, phase);
   }
@@ -88,19 +113,21 @@ export function runSpecCheck(root, { slug, config, env = process.env, by, now = 
   workForSpec(root, slug);
   const folder = workFile(slug, '').replace(/\/$/, '');
   const empty = { file: workFile(slug, SPEC_FILE), ok: false, notes: [], anchor: null, tasks: [], rows: [], claims: [], phases: [], recorded: false };
-  const concept = confirmedConcept(root, slug, { config, env });
+  const once = onceReader(root);
+  const concept = confirmedConcept(root, slug, { config, env, read: once });
   if (concept.problem) return { ...empty, problems: [concept.problem] };
   const readProblems = [];
   const read = (rel) => {
     try {
-      const t = readPlainText(root, rel);
-      return t == null ? null : Buffer.from(t, 'utf8');
+      return once(rel);
     } catch (e) {
       readProblems.push(e.message);
       return null;
     }
   };
-  const r = checkSpecFiles({ root, read, folder, conceptText: concept.text });
+  const tree = projectTree(root);
+  const listPhases = () => [...tree.files(`${folder}/phases`), ...tree.dirs(`${folder}/phases`).map((d) => `${d}/`)];
+  const r = checkSpecFiles({ root, read, folder, conceptText: concept.text, listPhases });
   const problems = [...new Set([...readProblems, ...r.problems])];
   const notes = [];
   if (r.anchor && !problems.length) {
@@ -114,7 +141,8 @@ export function runSpecCheck(root, { slug, config, env = process.env, by, now = 
   if (!out.ok) return out;
   const { keys, repo } = signers(root, { config, env });
   try {
-    recordPass(root, slug, 'spec', { file: r.file, by: (by || tryGit(['config', 'user.name'], root) || '').trim() || null, now, keys, repo });
+    const checked = stageDigest(once, r.file);
+    recordPass(root, slug, 'spec', { file: r.file, by: (by || tryGit(['config', 'user.name'], root) || '').trim() || null, now, keys, repo, checked });
   } catch (e) {
     return { ...out, ok: false, problems: [e.message] };
   }

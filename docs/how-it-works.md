@@ -213,9 +213,11 @@ phase in `phases/` for work bigger than one pull request.
 - the anchor section holds one commit and nothing else, and that commit is in the clone;
 - the four code checks (Exists, Safe to add, Fits the architecture, Still undecided) each
   have a finding, and Still undecided says "None.";
-- every task has a `Path:` line and a `Gate:` line. Each path is a plain project path, never
-  a pattern, read **at the anchor commit**: it must exist there, unless it is marked `new`,
-  and then it must not exist and its folder must exist or be new too. A link is refused;
+- every task has one `Path:` line and one `Gate:` line, with nothing running on after them.
+  Each path is a plain project path (never a pattern, `..`, `~`, `.git`, a backslash or a
+  quote), read **at the anchor commit**: it must exist there or be made by an earlier task,
+  unless it is marked `new`, and then it must not exist yet and its folder must exist or be
+  made first. A link is refused;
 - every concept invariant is named (`I1`) in some task's gate, and no gate names one the
   concept doesn't have. In a program, across all its phases;
 - Verification is a table and only a table, one row per check with its own id (`V1`) and no
@@ -224,9 +226,17 @@ phase in `phases/` for work bigger than one pull request.
   at the anchor or a task makes it;
 - no section is missing, empty, unknown or still holds a line to fill in.
 
-The check is stricter than a markdown reader rather than guessing: text outside a list where
-items belong, a list item nested where it can't be read for sure, and a second sha in the
-anchor are refused with the reason. `--json` prints what the spec says in a fixed shape
+The check is stricter than a markdown reader rather than guessing: text before the first
+section other than the title, text outside a list where items belong, a list item nested
+where it can't be read for sure, a code block in a section the check reads line by line, and
+anything but one sha in the anchor are refused with the reason. In a program every phase is
+written against the program's anchor, a claim is unique across phases, and every file in
+`phases/` must be listed.
+
+The spec stage holds while the spec (and every phase), the concept it was checked against,
+and the absence of the other form (`program.md` beside `spec.md`, or the reverse) are all as
+they were when the check passed. Like the QA checklist, the receipt is not signed: the check
+is cheap and deterministic, so a later stage can run it again. `--json` prints what the spec says in a fixed shape
 (`specSchema` in `src/spec.js`) for later stages.
 
 Only `review-only` runs end to end in this version. The engine already enforces the full

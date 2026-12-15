@@ -159,7 +159,7 @@ export function projectTree(root, ref = null) {
 
 /**
  * What is at a project path, at commit `ref` or in the working tree when ref is null:
- * 'file', 'dir', 'link' (never followed), or null when nothing is there.
+ * 'file', 'dir', 'link' (never followed), 'submodule' (at a commit), or null when nothing is there.
  */
 export function pathKind(root, rel, ref = null) {
   const p = insideProject(rel).replace(/\/+$/, '');
@@ -181,14 +181,16 @@ export function pathKind(root, rel, ref = null) {
   }
   let out;
   try {
-    out = gitBuf(['ls-tree', '--full-tree', ref, '--', p], root).toString().trim();
+    // -z: names come back as they are, never quoted; the path is matched literally, never as a pattern
+    out = gitBuf(['--literal-pathspecs', 'ls-tree', '-z', '--full-tree', ref, '--', p], root).toString('utf8');
   } catch {
     return null;
   }
-  const line = out.split('\n').find((l) => l.split('\t')[1] === p);
-  if (!line) return null;
-  const [mode, type] = line.split('\t')[0].split(' ');
+  const entry = out.split('\0').find((l) => l.slice(l.indexOf('\t') + 1) === p);
+  if (!entry) return null;
+  const [mode, type] = entry.slice(0, entry.indexOf('\t')).split(' ');
   if (mode === '120000') return 'link';
+  if (mode === '160000') return 'submodule';
   return type === 'tree' ? 'dir' : type === 'blob' ? 'file' : null;
 }
 

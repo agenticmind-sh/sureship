@@ -230,7 +230,7 @@ export function itemForWork(root, work, ctx = { root }) {
  * Record that a stage's file passed its check: in the cache and, committed, in work.json.
  * This is what the stage checks (concept, spec, qa) call once they pass.
  */
-export function recordPass(root, slug, step, { file, by = null, now = new Date(), rulesFile, keys, repo } = {}) {
+export function recordPass(root, slug, step, { file, by = null, now = new Date(), rulesFile, keys, repo, checked } = {}) {
   const info = STAGE_INFO[step];
   if (info?.binds !== 'file') throw new Error(`${step} is not a stage that passes on a file`);
   const work = loadWork(root, slug);
@@ -245,6 +245,8 @@ export function recordPass(root, slug, step, { file, by = null, now = new Date()
   // a program's digest covers its phases, so editing any phase undoes the pass
   const digest = stageDigest((r) => tree.read(r), rel);
   if (!digest) throw new Error(`a phase file listed in ${rel} is missing`);
+  // `checked` is the digest of the bytes the check read: a file edited since is not recorded
+  if (checked && checked !== digest) throw new Error(`${rel} changed while it was being checked: check it again`);
   markDone(item, step, { file: rel, digest, at: now.toISOString() }, ctx);
   work.passed = { ...(work.passed || {}), [step]: { file: rel, digest, at: now.toISOString(), by } };
   saveWork(root, work);

@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
 import { checkSpecText, checkProgramText, blankSpec, specSchema, specReport, stageDigest, SPEC_SECTION_NAMES, pathEntry } from '../src/spec.js';
 import { runSpecNew, runSpecCheck, renderSpecCheck } from '../src/commands/spec.js';
 import { conceptFile } from '../src/commands/concept.js';
@@ -158,7 +159,7 @@ test('a filled spec passes, passes the spec stage, and editing it undoes the sta
   assert.deepEqual(stepHolds(item(), 'spec', ctx), { ok: true });
   assert.equal(loadWork(root, SLUG).passed.spec.by, 'Zach Owner');
   writeSpec(root, specText(anchor, { Objective: 'Something else.' }));
-  assert.match(stepHolds(item(), 'spec', ctx).reason, /spec\.md changed after its check passed/);
+  assert.match(stepHolds(item(), 'spec', ctx).reason, /spec\.md, its phases or its concept changed after its check passed/);
 });
 
 test('the spec reads paths at its anchor commit, not in the checkout', async () => {
@@ -171,7 +172,7 @@ test('the spec reads paths at its anchor commit, not in the checkout', async () 
   const later = commitAll(root, 'moved');
   writeSpec(root, specText(later));
   assert.deepEqual(check(root).problems, [
-    `Tasks: task 1: src/orders/state.js doesn't exist at ${later.slice(0, 7)}: fix the path, or mark it \`new\` if the task creates it`,
+    `Tasks: task 1: src/orders/state.js doesn't exist at ${later.slice(0, 7)}, and no earlier task makes it: fix the path, or mark it \`new\` if this task creates it`,
     `Tasks: task 1: src/orders/cancel.js is marked new, but it already exists at ${later.slice(0, 7)}`,
   ]);
 });
@@ -297,7 +298,7 @@ test('claims are typed and plain, or "None."', () => {
   assert.deepEqual(p('- Port: 70000'), ['Claims: port "70000" is not a port number (1 to 65535)']);
   assert.deepEqual(p('- Port: 0'), ['Claims: port "0" is not a port number (1 to 65535)']);
   assert.match(p('- Table: orders')[0], /"Table: orders" is not a claim: start it with Migration, Port, Flag, File/);
-  assert.deepEqual(p('- Flag: two words'), ['Claims: flag "two words" must be one word (letters, digits, . : / _ -)']);
+  assert.deepEqual(p('- Flag: two words'), ['Claims: flag "two words" must be one word (letters, digits, . : _ -)']);
   assert.deepEqual(p('- Migration: 0042\n- Migration: 0042'), ['Claims: migration 0042 is claimed twice']);
   assert.match(p('- File: new src/x.js')[0], /name the file without "new"/);
   assert.match(p('Port 8080')[0], /"Port 8080" is not a list item/);
@@ -321,13 +322,13 @@ test('paths at the anchor: new files need a folder, a folder must be one, and li
     writeSpec(root, task(paths));
     return check(root).problems;
   };
-  assert.deepEqual(p('new src/payments/refund.js'), [`Tasks: task 1: new src/payments/refund.js goes in src/payments/, which doesn't exist at ${at}: list the folder as new too, or fix the path`]);
+  assert.deepEqual(p('new src/payments/refund.js'), [`Tasks: task 1: new src/payments/refund.js goes in src/payments/, which doesn't exist at ${at}, and no earlier task makes it: list the folder as new first, or fix the path`]);
   assert.deepEqual(p('new src/payments/, new src/payments/refund.js'), []);
   assert.deepEqual(p('new top.js'), []);
   assert.deepEqual(p('src/orders/link.js'), [`Tasks: task 1: src/orders/link.js is a link at ${at}; name the file it points to`]);
-  assert.deepEqual(p('src/orders/file/'), [`Tasks: task 1: src/orders/file/ is a file at ${at}, not a folder`]);
+  assert.deepEqual(p('src/orders/file/'), ['Tasks: task 1: src/orders/file/ is a file, not a folder']);
   assert.deepEqual(p('src/orders'), []);
-  assert.deepEqual(p('new src/orders/file/x.js'), [`Tasks: task 1: new src/orders/file/x.js goes in src/orders/file/, which doesn't exist at ${at}: list the folder as new too, or fix the path`]);
+  assert.deepEqual(p('new src/orders/file/x.js'), ['Tasks: task 1: new src/orders/file/x.js goes in src/orders/file, which is a file']);
 });
 
 test('the spec has exactly its sections, with nothing left to fill in', () => {
@@ -379,13 +380,13 @@ test('a program passes when every phase passes as a spec, and the invariants are
   assert.deepEqual(stepHolds(item(), 'spec', ctx), { ok: true });
   // editing a phase undoes the stage, though program.md itself is unchanged
   writeSpec(root, specText(anchor, { ...two, Objective: 'Other.' }), 'phases/02-ui.md');
-  assert.match(stepHolds(item(), 'spec', ctx).reason, /program\.md changed after its check passed/);
+  assert.match(stepHolds(item(), 'spec', ctx).reason, /program\.md, its phases or its concept changed after its check passed/);
   // a phase that loses its invariant leaves it unmapped across the program
   writeSpec(root, specText(anchor, { ...two, Tasks: '- Button.\n  Path: new src/orders/button.js\n  Gate: t' }), 'phases/02-ui.md');
   assert.deepEqual(check(root).problems, ['Phases: invariant I2 from the concept is not in any phase\'s task gate: name it in the `Gate:` line of the task that proves it']);
   // a problem in a phase says which phase
   writeSpec(root, specText(anchor, { ...two, Tasks: '- Button.\n  Path: src/nowhere.js\n  Gate: t (I2)' }), 'phases/02-ui.md');
-  assert.deepEqual(check(root).problems, [`phases/02-ui.md: Tasks: task 1: src/nowhere.js doesn't exist at ${anchor.slice(0, 7)}: fix the path, or mark it \`new\` if the task creates it`]);
+  assert.deepEqual(check(root).problems, [`phases/02-ui.md: Tasks: task 1: src/nowhere.js doesn't exist at ${anchor.slice(0, 7)}, and no earlier task makes it: fix the path, or mark it \`new\` if this task creates it`]);
 });
 
 test('a program refuses a missing or badly named phase, and spec.md beside it', async () => {
@@ -411,16 +412,25 @@ test('spec new --program writes a program and its first phase', async () => {
   assert.equal(check(root).ok, false);
 });
 
-test('the stage digest of a program covers each phase, and is null when one is missing', () => {
-  const files = { 'w/program.md': PROGRAM('abc1234'), 'w/phases/01-api.md': 'a', 'w/phases/02-ui.md': 'b' };
+test('the stage digest of a spec covers its phases, its concept and the other form beside it', () => {
+  const w = '.sureship/work/x';
+  const files = { [`${w}/program.md`]: PROGRAM('abc1234'), [`${w}/phases/01-api.md`]: 'a', [`${w}/phases/02-ui.md`]: 'b', [`${w}/concept.md`]: 'c' };
   const read = (rel) => (rel in files ? Buffer.from(files[rel]) : null);
-  const d = stageDigest(read, 'w/program.md');
+  const d = stageDigest(read, `${w}/program.md`);
   assert.match(d, /^sha256:/);
-  files['w/phases/02-ui.md'] = 'c';
-  assert.notEqual(stageDigest(read, 'w/program.md'), d);
-  delete files['w/phases/02-ui.md'];
-  assert.equal(stageDigest(read, 'w/program.md'), null);
-  assert.equal(stageDigest(read, 'w/spec.md'), null);
+  files[`${w}/phases/02-ui.md`] = 'c';
+  const d2 = stageDigest(read, `${w}/program.md`);
+  assert.notEqual(d2, d);
+  files[`${w}/concept.md`] = 'edited';
+  const d3 = stageDigest(read, `${w}/program.md`);
+  assert.notEqual(d3, d2);
+  files[`${w}/spec.md`] = 'x';
+  assert.notEqual(stageDigest(read, `${w}/program.md`), d3);
+  delete files[`${w}/phases/02-ui.md`];
+  assert.equal(stageDigest(read, `${w}/program.md`), null);
+  assert.equal(stageDigest(read, `${w}/missing.md`), null);
+  // any other stage file is held to its own digest
+  assert.equal(stageDigest(read, `${w}/concept.md`), 'sha256:' + createHash('sha256').update('edited').digest('hex'));
 });
 
 test('a spec file that is a link is refused, never followed', async () => {
@@ -454,4 +464,163 @@ test('spec through the CLI: new, check with exit codes, and JSON in the document
   assert.equal(out.tasks.length, 2);
   assert.equal(run('spec', 'oops').status, 1);
   assert.ok(existsSync(join(root, `.sureship/work/${SLUG}/spec.md`)));
+});
+
+// ---- what a first review found -----------------------------------------------------
+
+test('a task has one Path line and one Gate line, and nothing runs on after them', () => {
+  const p = (body) => problemsOf(specText('abc1234', { Tasks: body }));
+  const ok = 'Gate: t (I1) (I2)';
+  const two = 'Tasks: task 1 ("T.") has more than one `Path:` line: put every path on one line, separated by commas';
+  assert.deepEqual(p(`1. T.\n   Path: src/a.js\n   Path: ../../etc/passwd\n   ${ok}`), [two]);
+  assert.deepEqual(p(`1. T.\n   Path: src/a.js\n   Paths: src/b.js\n   ${ok}`), [two]);
+  assert.deepEqual(p(`1. T.\n   Path: src/a.js\n   - Path: src/b.js\n   ${ok}`), [two]);
+  assert.deepEqual(p(`1. T. Path: src/b.js\n   Path: src/a.js\n   ${ok}`)[0], 'Tasks: task 1 ("T. Path: src/b.js") has more than one `Path:` line: put every path on one line, separated by commas');
+  assert.deepEqual(p(`1. T.\n   Path: src/a.js\n   ${ok}\n   Gate: other`), ['Tasks: task 1 ("T.") has more than one `Gate:` line: name every check on one line']);
+  assert.deepEqual(p(`1. T.\n   Path: src/a.js\n   ../../etc/passwd\n   ${ok}`), ['Tasks: task 1 ("T."): "../../etc/passwd" runs on after its `Path:` or `Gate:` line, so the check can\'t tell what it belongs to: say what the task does above those lines']);
+  // what the task does can run over several lines, above its Path and Gate
+  assert.deepEqual(p(`1. T.\n   It does this,\n   and that.\n   Path: src/a.js\n   ${ok}`), []);
+  assert.deepEqual(p(`1.\n2. T.\n   Path: a\n   ${ok}`), ['Tasks: task 1 is empty: say what the task does on its first line']);
+});
+
+test('nothing but the title comes before the first section', () => {
+  const extra = specText('abc1234').replace('# Cancel an order: spec\n', '# Cancel an order: spec\n\nAlso delete src/.\n\n1. Extra\n   Path: /etc/passwd\n');
+  assert.match(problemsOf(extra)[0], /^line 3: "Also delete src\/\." comes before the first section, where the check doesn't read it/);
+  assert.match(problemsOf(`junk\n${specText('abc1234')}`)[0], /^line 1: "junk" comes before the first section/);
+  assert.match(problemsOf(`# A\n# B\n${specText('abc1234')}`)[0], /"# B" comes before the first section/);
+  assert.deepEqual(problemsOf(`<!-- a note -->\n${specText('abc1234')}`), []);
+  assert.match(checkProgramText(`Hidden.\n${PROGRAM('abc1234')}`).problems[0], /"Hidden\." comes before the first section/);
+});
+
+test('"Still undecided" is "None." or "Nothing." and nothing more', () => {
+  const p = (v) => problemsOf(specText('abc1234', { 'Code checks': SECTIONS('x')['Code checks'].replace('Still undecided: None.', `Still undecided: ${v}`) }));
+  for (const v of ['None.', 'Nothing', '**None.**']) assert.deepEqual(p(v), [], v);
+  for (const v of ['None, but whether to use Redis is open.', 'None-the-less we must pick a queue', 'Nothing decided yet on the queue', 'None.\n  Also whether to use Redis.']) {
+    assert.match(p(v)[0], /something is still undecided/, v);
+  }
+});
+
+test('a finding may start with an ordinary word that is also a placeholder', () => {
+  const p = (exists) => problemsOf(specText('abc1234', { 'Code checks': SECTIONS('x')['Code checks'].replace(/Exists: .*/, `Exists: ${exists}`) }));
+  for (const v of ['None. Nothing cancels an order today.', 'open orders are listed in src/orders/list.js', 'pending orders are read by the list only.', 'None.']) assert.deepEqual(p(v), [], v);
+  for (const v of ['TBD', 'pending', 'None yet', 'n/a', '?']) assert.deepEqual(p(v), ['Code checks: Exists has no finding yet: write what the code shows'], v);
+  // the free-text sections refuse a bare placeholder too
+  assert.deepEqual(problemsOf(specText('abc1234', { Objective: 'TBD' })), ['Objective: "TBD" is a placeholder, not what the work achieves']);
+  assert.deepEqual(problemsOf(specText('abc1234', { 'Review guidance': '???' })), ['Review guidance: "???" is a placeholder, not what the reviewer should look at closely']);
+});
+
+test('a code block is refused where the check reads every line', () => {
+  const fence = (body) => `${body}\n\n\`\`\`\nhidden\n\`\`\``;
+  for (const name of ['Anchor commit', 'Code checks', 'Tasks', 'Verification', 'Claims']) {
+    const problems = problemsOf(specText('abc1234', { [name]: fence(SECTIONS('abc1234')[name]) }));
+    assert.ok(problems.includes(`${name}: has a code block, which the check doesn't read: write what it holds as plain lines, or move it to Review guidance`), `${name}: ${problems}`);
+  }
+  assert.deepEqual(problemsOf(specText('abc1234', { 'Review guidance': fence('Look here:') })), []);
+  assert.ok(checkProgramText(PROGRAM('abc1234', fence('- phases/01-api.md'))).problems.some((x) => /Phases: has a code block/.test(x)));
+});
+
+test('"None." is the whole Claims section when it says none', () => {
+  const p = (body) => problemsOf(specText('abc1234', { Claims: body }));
+  assert.deepEqual(p('**None.**'), []);
+  assert.match(p('None.\n\nAlso port 8080 and migration 0042.')[0], /is not a list item/);
+  assert.deepEqual(p('- Migration: ../../x'), ['Claims: migration "../../x" must be one word (letters, digits, . : _ -)']);
+});
+
+test('paths stay plain: no .git, no home folder, no backslash or quote', () => {
+  for (const [raw, why] of [
+    ['new .git/hooks/post-checkout', /is inside \.git/],
+    ['src/.GIT/x', /is inside \.git/],
+    ['~/.bashrc', /starts with ~/],
+    ['src\\..\\..\\etc\\x', /has a character/],
+    ['src/"a".js', /has a character/],
+    ['C:/x', /has a character/],
+  ]) assert.match(pathEntry(raw).problem ?? '', why, raw);
+  assert.match(problemsOf(specText('abc1234', { Tasks: '- T.\n  Path: `src/a,b.js`\n  Gate: t (I1) (I2)' }))[0], /has a character/, 'a comma inside a code span is not one path');
+  assert.deepEqual(pathEntry('src/café/a.js'), { path: 'src/café/a.js', isNew: false, dir: false });
+});
+
+test('a later task can change what an earlier task makes, and nothing is made twice', async () => {
+  const { root, anchor } = await ready();
+  mkdirSync(join(root, 'src/café'), { recursive: true });
+  writeFileSync(join(root, 'src/café/a.js'), 'x');
+  const at = commitAll(root, 'unicode');
+  const s = at.slice(0, 7);
+  const tasks = (body) => {
+    writeSpec(root, specText(at, { Tasks: body, Claims: 'None.' }));
+    return check(root).problems;
+  };
+  const g = '\n   Gate: t (I1) (I2)';
+  assert.deepEqual(tasks(`1. Make.\n   Path: new src/orders/cancel.js${g}\n2. Change.\n   Path: src/orders/cancel.js${g}`), []);
+  assert.deepEqual(tasks(`1. Make.\n   Path: new src/orders/cancel.js${g}\n2. Again.\n   Path: new src/orders/cancel.js${g}`), ['Tasks: task 2: src/orders/cancel.js is marked new, but task 1 already makes it: name it without `new` here']);
+  assert.deepEqual(tasks(`1. Change.\n   Path: src/orders/cancel.js${g}\n2. Make.\n   Path: new src/orders/cancel.js${g}`), [`Tasks: task 1: src/orders/cancel.js doesn't exist at ${s}, and no earlier task makes it: fix the path, or mark it \`new\` if this task creates it`]);
+  assert.deepEqual(tasks(`1. File.\n   Path: new a.js, new a.js/b.js${g}`), ['Tasks: task 1: new a.js/b.js goes in a.js, which is a file']);
+  // names outside ASCII are read as they are at the anchor
+  assert.deepEqual(tasks(`1. Edit.\n   Path: src/café/a.js${g}`), []);
+  assert.deepEqual(tasks(`1. Make.\n   Path: new src/café/a.js${g}`), [`Tasks: task 1: src/café/a.js is marked new, but it already exists at ${s}`]);
+  // a claimed file must be a file
+  writeSpec(root, specText(at, { Claims: '- File: src/orders' }));
+  assert.deepEqual(check(root).problems, ['Claims: src/orders is a folder; claim the files in it']);
+});
+
+test('the report gives the full anchor commit, and a failing check still prints JSON', async () => {
+  const { root, anchor } = await ready();
+  writeSpec(root, specText(anchor.slice(0, 9)));
+  const r = check(root);
+  assert.equal(r.ok, true);
+  assert.equal(r.anchor, anchor);
+  writeSpec(root, specText(anchor, { Tasks: '1.\n2. T.\n   Path: a\n   Gate: t (I1) (I2)' }));
+  const out = spawnSync(process.execPath, [BIN, 'spec', 'check', SLUG, '--json'], { cwd: root, encoding: 'utf8', env: { ...process.env, ...ENV } });
+  assert.equal(out.status, 1);
+  const j = JSON.parse(out.stdout);
+  assert.deepEqual(validate(j, specSchema), []);
+  assert.equal(j.ok, false);
+  assert.ok(j.problems.includes('Tasks: task 1 is empty: say what the task does on its first line'));
+});
+
+test('editing the concept undoes the spec stage, and the anchor outside history is noted', async () => {
+  const { root, anchor } = await ready();
+  writeSpec(root, specText(anchor));
+  assert.equal(check(root).ok, true);
+  const ctx = withSigners({ root }, SIGNERS);
+  const item = () => itemForWork(root, loadWork(root, SLUG), ctx);
+  // a person changes and confirms the concept again: idea holds, the spec has to be checked again
+  writeFileSync(join(root, conceptFile(SLUG)), CONCEPT.replace('Refunding twice.', 'Refunding twice, or never.'));
+  await signConcept(root, SLUG);
+  recordPass(root, SLUG, 'idea', { now: NOW, ...SIGNERS });
+  assert.deepEqual(stepHolds(item(), 'idea', ctx), { ok: true });
+  assert.match(stepHolds(item(), 'spec', ctx).reason, /spec\.md, its phases or its concept changed after its check passed/);
+  // adding program.md beside the passed spec.md undoes it too
+  assert.equal(check(root).ok, true);
+  writeSpec(root, PROGRAM(anchor), 'program.md');
+  assert.match(stepHolds(item(), 'spec', ctx).reason, /changed after its check passed/);
+  rmSync(join(root, `.sureship/work/${SLUG}/program.md`));
+  // an anchor on another branch passes, with a note
+  git(root, 'checkout', '-qb', 'side');
+  writeFileSync(join(root, 'side.txt'), 'x');
+  const side = commitAll(root, 'side');
+  git(root, 'checkout', '-q', 'main');
+  writeSpec(root, specText(side));
+  const r = check(root);
+  assert.equal(r.ok, true);
+  assert.match(r.notes[0], /is not in the history of this checkout/);
+});
+
+test('a program: phases share its anchor, claims are unique across phases, and every file in phases/ is listed', async () => {
+  const { root, anchor } = await ready();
+  writeFileSync(join(root, 'later.txt'), 'x');
+  const later = commitAll(root, 'later');
+  const one = { Tasks: '- Handler.\n  Path: new src/orders/cancel.js\n  Gate: t (I1)', Claims: '- Port: 3000' };
+  const two = { Tasks: '- Button.\n  Path: src/orders/cancel.js\n  Gate: t (I2)', Claims: '- Port: 3000' };
+  writeSpec(root, PROGRAM(anchor), 'program.md');
+  writeSpec(root, specText(anchor, one), 'phases/01-api.md');
+  writeSpec(root, specText(anchor, two), 'phases/02-ui.md');
+  assert.deepEqual(check(root).problems, ['phases/02-ui.md: Claims: port 3000 is already claimed by phases/01-api.md'], 'and phase 2 may change what phase 1 makes');
+  writeSpec(root, specText(later, { ...two, Claims: 'None.' }), 'phases/02-ui.md');
+  assert.deepEqual(check(root).problems, [`phases/02-ui.md: Anchor commit: ${later} is not the program's anchor ${anchor.slice(0, 7)}: every phase is written against the same commit`]);
+  writeSpec(root, specText(anchor, { ...two, Claims: 'None.' }), 'phases/02-ui.md');
+  writeSpec(root, specText(anchor, one), 'phases/03-extra.md');
+  assert.deepEqual(check(root).problems, ['Phases: phases/03-extra.md is in the folder but not listed in program.md, so the check doesn\'t read it: list it, or remove it']);
+  rmSync(join(root, `.sureship/work/${SLUG}/phases/03-extra.md`));
+  writeSpec(root, PROGRAM('1234567'), 'program.md');
+  assert.ok(check(root).problems.includes('Anchor commit: 1234567 is not a commit in this repository'));
 });

@@ -470,9 +470,14 @@ export function readSections(text, names, { frontMatter = false } = {}) {
     if (run.some((l) => ITEM_RE.test(l) || /^ {0,3}>/.test(l)) || /^( {4,}|\t)/.test(run[0])) continue;
     setext.push({ line: i - run.length + 1, text: run.map((l) => l.trim()).join(' ') });
   }
+  // what comes before the first section, as raw lines (a spec allows only its title there)
+  const start = fm.end != null ? fm.end + 1 : 0;
+  const firstHead = sc.heads.find((h) => fm.end == null || h > fm.end) ?? sc.lines.length;
+  const prelude = sc.lines.slice(start, firstHead).map((text, i) => ({ text, line: start + i + 1, code: Boolean(sc.inFence[start + i]) }));
   return {
     front: fm.data,
     frontProblems: fm.problems,
+    prelude,
     setext,
     ambiguousComment: stripped.ambiguous,
     frontEnd: fm.end,
