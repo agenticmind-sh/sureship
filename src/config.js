@@ -6,6 +6,7 @@ import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { assertValid } from './schema.js';
 import { PATHS, SUPPORTED_PATHS } from './state.js';
+import { parsePublicKey, keyIdOf } from './signing.js';
 
 export const CONFIG_FILE = '.sureship/config.json';
 export const CHECK_CONTEXT = 'sureship/verdict';
@@ -49,9 +50,18 @@ export const configSchema = {
       type: 'object',
       additionalProperties: false,
       properties: {
-        trusted: { type: 'array', items: { type: 'string', minLength: 1 } },
-        allowWriteAccess: { type: 'boolean' },
-        allowPrAuthor: { type: 'boolean' },
+        keys: {
+          type: 'array',
+          items: {
+            type: 'object',
+            required: ['name', 'publicKey'],
+            additionalProperties: false,
+            properties: {
+              name: { type: 'string', minLength: 1 },
+              publicKey: { type: 'string', pattern: '^[A-Za-z0-9+/=\\s]+$' },
+            },
+          },
+        },
       },
     },
     risk: {
@@ -80,7 +90,7 @@ export const DEFAULTS = Object.freeze({
   mergeMethod: 'squash',
   rules: '.sureship/rules.md',
   skip: { allowed: true, label: 'sureship:skip' },
-  reviewers: { trusted: [], allowWriteAccess: true, allowPrAuthor: true },
+  reviewers: { keys: [] },
   risk: {
     humanSignoff: [
       '**/migrations/**',
@@ -93,7 +103,17 @@ export const DEFAULTS = Object.freeze({
 });
 
 /** Validate a raw config object and fill in defaults. Throws on any problem. */
+export const REMOVED_REVIEWER_FIELDS = ['trusted', 'allowWriteAccess', 'allowPrAuthor'];
+
 export function normalizeConfig(raw) {
+  const old = REMOVED_REVIEWER_FIELDS.filter((f) => raw?.reviewers && f in raw.reviewers);
+  if (old.length) {
+    throw new Error(
+      `${CONFIG_FILE}: reviewers.${old.join(', reviewers.')} no longer exist. Who posts a verdict proves nothing, ` +
+        'because anyone with write access can post or edit a comment. Verdicts now count only when signed with a ' +
+        'reviewer key: run `sureship keys new` and list the key under reviewers.keys.',
+    );
+  }
   assertValid(raw, configSchema, CONFIG_FILE);
   const cfg = {
     ...DEFAULTS,
@@ -109,6 +129,20 @@ export function normalizeConfig(raw) {
       `${CONFIG_FILE}: path "${cfg.path}" is planned but not in this version yet. ` +
         `Use one of: ${SUPPORTED_PATHS.join(', ')}.`,
     );
+  }
+  cfg.reviewers.keys = cfg.reviewers.keys.map((k, i) => {
+    let key;
+    try {
+      key = parsePublicKey(k.publicKey);
+    } catch (e) {
+      throw new Error(`${CONFIG_FILE}: reviewers.keys[${i}] ("${k.name}") ${e.message}`);
+    }
+    return { name: k.name, publicKey: k.publicKey.replace(/\s+/g, ''), keyId: keyIdOf(key), key };
+  });
+  const ids = new Set();
+  for (const k of cfg.reviewers.keys) {
+    if (ids.has(k.keyId)) throw new Error(`${CONFIG_FILE}: reviewer key "${k.name}" is listed twice`);
+    ids.add(k.keyId);
   }
   const names = new Set();
   for (const g of cfg.gates) {

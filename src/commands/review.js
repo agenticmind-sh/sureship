@@ -11,6 +11,25 @@ import { assertVerdict, renderComment } from '../verdict.js';
 import { skipReason } from '../gate.js';
 import { evidencePath } from './gates.js';
 import { newItem, loadItem, saveItem, moveToCommit, markDone, markFailed, short } from '../state.js';
+import { loadSigningKey, signVerdict } from '../signing.js';
+
+/** The reviewer's signing key, checked against the settings so a verdict is never posted that the check would ignore. */
+export function reviewerKey(config, env = process.env) {
+  const key = loadSigningKey(env);
+  if (!key) {
+    throw new Error(
+      'no reviewer signing key: run `sureship keys new` on the machine that runs reviews, or set SURESHIP_SIGNING_KEY. ' +
+        'The check only counts verdicts signed with a key listed in .sureship/config.json.',
+    );
+  }
+  if (!config.reviewers.keys.some((k) => k.keyId === key.keyId)) {
+    throw new Error(
+      `the signing key from ${key.source} (${key.keyId}) is not in reviewers.keys in .sureship/config.json, ` +
+        'so the check would ignore this verdict. Add it (its public key is shown by `sureship keys show`) and merge that first.',
+    );
+  }
+  return key;
+}
 
 export async function prepareReview({ root, config, gh, number, log = console.log }) {
   const pr = await gh.getPR(number);
@@ -44,11 +63,13 @@ export async function prepareReview({ root, config, gh, number, log = console.lo
   return { context, file };
 }
 
-export async function submitReview({ root, config, gh, number, verdictFile, log = console.log }) {
-  const verdict = JSON.parse(readFileSync(verdictFile, 'utf8'));
+export async function submitReview({ root, config, gh, number, verdictFile, signingKey, log = console.log }) {
+  const key = signingKey || reviewerKey(config);
+  let verdict = JSON.parse(readFileSync(verdictFile, 'utf8'));
+  delete verdict.signature;
   verdict.schema ||= 'sureship/verdict@1';
   verdict.pr ||= number;
-  verdict.createdAt ||= new Date().toISOString();
+  verdict.createdAt = new Date().toISOString(); // the signing time; the check takes the newest signed verdict
   if (verdict.pr !== number) throw new Error(`the verdict is for #${verdict.pr}, not #${number}`);
 
   const pr = await gh.getPR(number);
@@ -68,12 +89,13 @@ export async function submitReview({ root, config, gh, number, verdictFile, log 
   moveToCommit(item, pr.headSha);
   const round = verdict.round || 1 + item.history.filter((h) => h.step === 'review').length;
   verdict.round = round;
+  verdict = signVerdict(verdict, gh.repo, key);
 
   const body = renderComment(verdict, { skip: pr.labels.includes(config.skip.label) ? skipReason(pr.body) : null });
   const comment = await gh.createComment(number, body);
   if (verdict.decision === 'ship') markDone(item, 'review', { comment: comment?.html_url });
   else markFailed(item, 'review', { comment: comment?.html_url });
   saveItem(root, item);
-  log(`sureship review: posted the ${verdict.decision === 'ship' ? 'clean' : 'changes-needed'} review for ${short(pr.headSha)}: ${comment?.html_url || ''}`);
+  log(`sureship review: posted the ${verdict.decision === 'ship' ? 'clean' : 'changes-needed'} review for ${short(pr.headSha)}, signed with key ${key.keyId}: ${comment?.html_url || ''}`);
   return { verdict, comment };
 }

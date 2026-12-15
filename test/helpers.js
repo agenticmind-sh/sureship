@@ -1,14 +1,28 @@
 // Shared test helpers: a fake GitHub with the same methods as the real REST client.
 import { normalizeConfig } from '../src/config.js';
 import { renderComment } from '../src/verdict.js';
+import { generateSigningKey, signingKeyFrom, signVerdict } from '../src/signing.js';
 
 export const SHA = 'a'.repeat(40);
 export const SHA2 = 'b'.repeat(40);
+export const REPO = 'o/r';
+
+// One reviewer key for the whole test run, and a second one that the settings don't list.
+const made = generateSigningKey();
+export const KEY = signingKeyFrom(made.privatePem, 'test key');
+export const OTHER_KEY = signingKeyFrom(generateSigningKey().privatePem, 'stranger key');
+export const KEYS_SETTING = [{ name: 'test reviewer', publicKey: KEY.publicKey }];
+
+/** A verdict signed with the test reviewer key (or another key) for the test repo. */
+export function signed(v = verdict(), key = KEY, repo = REPO) {
+  return signVerdict({ createdAt: '2026-12-15T10:00:00.000Z', ...v }, repo, key);
+}
 
 export function config(over = {}) {
   return normalizeConfig({
     version: 1,
     baseBranches: ['main'],
+    reviewers: { keys: KEYS_SETTING },
     gates: [
       { name: 'test', run: 'npm test' },
       { name: 'go-test', run: 'go test ./...', paths: ['**/*.go'] },
@@ -61,12 +75,13 @@ export function comment(body, login = 'dev', at = '2026-12-15T10:00:00Z', id = 1
 
 export class FakeGitHub {
   constructor({ pr: p = pr(), files = ['src/date.js'], comments, reviews = [], perms = { dev: 'write' }, configText, checks, mergeResult } = {}) {
+    this.repo = REPO;
     this.pr = p;
     this.files = files;
-    this.comments = comments ?? [comment(renderComment(verdict()))];
+    this.comments = comments ?? [comment(renderComment(signed()))];
     this.reviews = reviews;
     this.perms = perms;
-    this.configText = configText === undefined ? JSON.stringify({ version: 1, baseBranches: ['main'], gates: [{ name: 'test', run: 'npm test' }] }) : configText;
+    this.configText = configText === undefined ? JSON.stringify({ version: 1, baseBranches: ['main'], reviewers: { keys: KEYS_SETTING }, gates: [{ name: 'test', run: 'npm test' }] }) : configText;
     this.checks = checks ?? [
       { name: 'ci / test', kind: 'check', state: 'success' },
       { name: 'sureship/verdict', kind: 'status', state: 'success' },

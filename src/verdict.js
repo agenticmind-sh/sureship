@@ -1,10 +1,12 @@
 // The verdict is the review's result for one exact commit. It is posted on the pull request
 // as a comment: a readable review on top, and the same verdict as JSON underneath so the
-// GitHub check and the ship command can verify it. Only comments by trusted accounts count.
+// GitHub check and the ship command can verify it. Only verdicts signed with a reviewer key
+// listed in the base branch's settings count, whoever posted the comment (see signing.js).
 
 import { validate, SchemaError } from './schema.js';
 import { evidenceEntrySchema } from './evidence.js';
 import { VERDICT_MARKER } from './config.js';
+import { verifyVerdict } from './signing.js';
 
 export const SEVERITIES = Object.freeze(['blocker', 'major', 'minor', 'nit']);
 const SHA = '^[0-9a-f]{40}$';
@@ -59,6 +61,16 @@ export const verdictSchema = {
       },
     },
     createdAt: { type: 'string' },
+    signature: {
+      type: 'object',
+      required: ['alg', 'keyId', 'value'],
+      additionalProperties: false,
+      properties: {
+        alg: { type: 'string' },
+        keyId: { type: 'string', pattern: '^[0-9a-f]{16}$' },
+        value: { type: 'string', minLength: 1 },
+      },
+    },
   },
 };
 
@@ -149,6 +161,8 @@ export function renderComment(v, { skip } = {}) {
   }
   out.push(
     '',
+    v.signature ? `<sub>🔏 Signed with reviewer key \`${v.signature.keyId}\`. Any change to this comment voids the signature.</sub>` : '<sub>⚠️ Not signed: the sureship/verdict check will not count this review.</sub>',
+    '',
     '<details><summary>Verdict data (read by the sureship/verdict check)</summary>',
     '',
     DATA_MARK,
@@ -191,26 +205,30 @@ export function parseComment(body) {
 }
 
 /**
- * From a pull request's comments, find the newest valid verdict by a trusted author.
- * `isTrusted(login)` may be async. Returns { verdict, comment, ignored: [reasons] }.
+ * From a pull request's comments, find the newest verdict that is well formed and signed
+ * with one of the reviewer keys. Who posted the comment does not matter: anyone with write
+ * access can post or edit a comment, but only the reviewer's private key can sign.
+ * "Newest" goes by the signed createdAt time, so re-posting an old signed verdict can't
+ * override a later one. Returns { verdict, comment, ignored: [reasons], rejected: count }.
  */
-export async function findVerdict(comments, isTrusted) {
+export function findVerdict(comments, { repo, keys }) {
   const ignored = [];
-  const candidates = comments
-    .filter((c) => isVerdictComment(c.body))
-    .sort((a, b) => Date.parse(b.updated_at || b.created_at) - Date.parse(a.updated_at || a.created_at));
-  for (const c of candidates) {
-    const login = c.user?.login;
-    if (!(await isTrusted(login))) {
-      ignored.push(`verdict comment by ${login} ignored: that account is not a trusted reviewer`);
-      continue;
-    }
+  let best = null;
+  const at = (c, v) => Date.parse(v.createdAt || '') || Date.parse(c.updated_at || c.created_at) || 0;
+  for (const c of comments.filter((x) => isVerdictComment(x.body))) {
+    const login = c.user?.login || 'unknown';
     const parsed = parseComment(c.body);
     if (parsed.error) {
-      ignored.push(`verdict comment by ${login}: ${parsed.error}`);
+      ignored.push(`verdict comment by ${login} ignored: ${parsed.error}`);
       continue;
     }
-    return { verdict: parsed.verdict, comment: c, ignored };
+    const check = verifyVerdict(parsed.verdict, repo, keys);
+    if (!check.ok) {
+      ignored.push(`verdict comment by ${login} ignored: ${check.reason}`);
+      continue;
+    }
+    const t = at(c, parsed.verdict);
+    if (!best || t > best.t) best = { verdict: parsed.verdict, comment: c, t };
   }
-  return { verdict: null, comment: null, ignored };
+  return { verdict: best?.verdict || null, comment: best?.comment || null, ignored, rejected: ignored.length };
 }

@@ -46,7 +46,10 @@ Run the CLI as the init skill describes (`node "$CLAUDE_PLUGIN_ROOT/bin/sureship
    major findings; the security pass says what was looked at.
 6. **Submit.** Save it as `.sureship/state/pr-<n>.verdict.json` and run
    `sureship review submit <pr> --verdict .sureship/state/pr-<n>.verdict.json`. It attaches
-   the gate evidence, refuses if the pull request moved to a new commit, and posts the review.
+   the gate evidence, refuses if the pull request moved to a new commit, signs the verdict
+   with the reviewer key and posts the review. If it says there is no signing key, or the key
+   isn't in the settings, stop and tell the user: never make a key, edit `reviewers.keys` or
+   post a verdict by hand to get round it. A hand-posted verdict is ignored by the check.
 7. **Report** to the user in a few lines: the decision, the blockers and majors by title, and
    what happens next. If `sensitiveFiles` was not empty, say that a person must approve the
    pull request on this commit before it can merge.

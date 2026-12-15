@@ -7,11 +7,12 @@ import { dirname, join } from 'node:path';
 import { detect } from '../detect.js';
 import { defaultBranch } from '../git.js';
 import { CONFIG_FILE, CHECK_CONTEXT, normalizeConfig } from '../config.js';
+import { loadSigningKey } from '../signing.js';
 
 export const ACTION_REF = 'agenticmind-sh/sureship@v0.1';
 export const WORKFLOW_FILE = '.github/workflows/sureship.yml';
 
-export function buildConfig({ base, gates, mode = 'enforce' }) {
+export function buildConfig({ base, gates, mode = 'enforce', keys = [] }) {
   const cfg = {
     $schema: 'https://agenticmind-sh.github.io/sureship/config.html',
     version: 1,
@@ -21,7 +22,7 @@ export function buildConfig({ base, gates, mode = 'enforce' }) {
     mergeMethod: 'squash',
     rules: '.sureship/rules.md',
     skip: { allowed: true, label: 'sureship:skip' },
-    reviewers: { trusted: [], allowWriteAccess: true, allowPrAuthor: true },
+    reviewers: { keys },
     risk: {
       humanSignoff: ['**/migrations/**', '**/{auth,login,session,sessions}/**', '**/{payment,payments,billing,checkout}/**'],
     },
@@ -85,13 +86,21 @@ jobs:
 `;
 }
 
-export function planInit(root, { mode = 'enforce', base } = {}) {
+export function planInit(root, { mode = 'enforce', base, env = process.env } = {}) {
   const found = detect(root);
   const branch = base || defaultBranch(root);
-  const config = buildConfig({ base: branch, gates: found.gates, mode });
+  let signing = null;
+  try {
+    signing = loadSigningKey(env);
+  } catch {
+    signing = null; // a broken key setting is reported by `keys show`, not here
+  }
+  const keys = signing ? [{ name: 'reviewer', publicKey: signing.publicKey }] : [];
+  const config = buildConfig({ base: branch, gates: found.gates, mode, keys });
   return {
     stacks: found.stacks,
     base: branch,
+    signingKey: signing ? signing.keyId : null,
     files: [
       { path: CONFIG_FILE, content: JSON.stringify(config, null, 2) + '\n', what: 'settings: mode, base branch, gates, sensitive paths' },
       { path: '.sureship/rules.md', content: RULES_TEMPLATE, what: "this project's review rules (starts empty)" },
@@ -101,8 +110,8 @@ export function planInit(root, { mode = 'enforce', base } = {}) {
   };
 }
 
-export function runInit(root, { mode, base, dryRun = false, force = false, log = console.log } = {}) {
-  const plan = planInit(root, { mode, base });
+export function runInit(root, { mode, base, dryRun = false, force = false, env = process.env, log = console.log } = {}) {
+  const plan = planInit(root, { mode, base, env });
   log(`sureship init: ${plan.stacks.length ? plan.stacks.join(', ') : 'no known stack found'}; guarding ${plan.base}`);
   const written = [];
   const kept = [];
@@ -123,14 +132,12 @@ export function runInit(root, { mode, base, dryRun = false, force = false, log =
   const gates = JSON.parse(plan.files[0].content).gates;
   if (!gates.length) log('  note: no build or test commands found. Add gates to .sureship/config.json.');
   else log(`  gates: ${gates.map((g) => `${g.name} (${g.run})`).join(', ')}`);
-  log(
-    [
-      '',
-      'Next:',
-      '  1. Review and commit these files, and merge them into ' + plan.base + '.',
-      `  2. In GitHub, Settings > Branches, require the "${CHECK_CONTEXT}" status check on ${plan.base}.`,
-      '  3. Review a pull request with /sureship:review in Claude Code.',
-    ].join('\n'),
-  );
+  if (plan.signingKey) log(`  reviewer key: ${plan.signingKey} (verdicts signed with it will count)`);
+  const steps = [];
+  if (!plan.signingKey) steps.push('Run `sureship keys new` to make the reviewer signing key; it adds the public key to the settings.');
+  steps.push('Review and commit these files, and merge them into ' + plan.base + '.');
+  steps.push(`In GitHub, Settings > Branches, require the "${CHECK_CONTEXT}" status check on ${plan.base}.`);
+  steps.push('Review a pull request with /sureship:review in Claude Code.');
+  log(['', 'Next:', ...steps.map((s, i) => `  ${i + 1}. ${s}`)].join('\n'));
   return { ...plan, written, kept };
 }

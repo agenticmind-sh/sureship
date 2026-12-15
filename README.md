@@ -26,6 +26,8 @@ evidence says it is ready.
   spec, not the author's reasoning. Every finding cites a file, a line and how to reproduce it.
 - **Skipped is never green.** Your own build and test commands run on the reviewed commit,
   and a required gate that didn't run blocks the merge.
+- **A review can't be faked.** Every verdict is signed with the reviewer's key, so pasting a
+  clean verdict or editing a real one by hand doesn't pass the check.
 - **A merge gate in code, not in a prompt.** `ship` re-checks everything on GitHub and merges
   pinned to the reviewed commit, or refuses.
 
@@ -35,7 +37,7 @@ evidence says it is ready.
 your pull request
       │
       ▼
-/sureship:review 42 ──► gates on the head commit ──► fresh reviewer ──► verdict comment
+/sureship:review 42 ──► gates on the head commit ──► fresh reviewer ──► signed verdict comment
                                                                          │
       GitHub Action reads it ◄──────────────────────────────────────────┘
       │
@@ -69,8 +71,9 @@ In Claude Code:
 | `.sureship/.gitignore` | Keeps the local progress cache out of git |
 | `.github/workflows/sureship.yml` | Publishes the `sureship/verdict` check |
 
-Commit them, merge them, then make `sureship/verdict` a required status check in
-**Settings > Branches**. Then:
+Make the reviewer's signing key with `npx sureship keys new`. It keeps the private key on your
+machine and adds the public key to the settings. Commit the files, merge them, then make
+`sureship/verdict` a required status check in **Settings > Branches**. Then:
 
 ```
 /sureship:review 42

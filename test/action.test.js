@@ -4,6 +4,10 @@ import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { prFromEvent, main } from '../src/action.js';
+import { renderComment } from '../src/verdict.js';
+import { KEYS_SETTING, signed, verdict } from './helpers.js';
+
+const CONFIG = JSON.stringify({ version: 1, reviewers: { keys: KEYS_SETTING } });
 
 test('finds the pull request in each event the workflow listens to', () => {
   assert.equal(prFromEvent('pull_request_target', { pull_request: { number: 4 } }), 4);
@@ -48,7 +52,7 @@ test('posts the status with a link to the run and writes the job summary', async
   const posted = [];
   const f = fetchFor([
     [/\/pulls\/4$/, { json: PR }],
-    [/\/contents\//, { text: '{"version":1}' }],
+    [/\/contents\//, { text: CONFIG }],
     [/\/pulls\/4\/files/, { json: [] }],
     [/\/issues\/4\/comments/, { json: [] }],
     [/\/pulls\/4\/reviews/, { json: [] }],
@@ -60,6 +64,28 @@ test('posts the status with a link to the run and writes the job summary', async
   assert.equal(posted[0].body.state, 'failure');
   assert.equal(posted[0].body.target_url, 'https://github.com/o/r/actions/runs/99');
   assert.match(readFileSync(e.GITHUB_STEP_SUMMARY, 'utf8'), /no Sureship review/);
+});
+
+test('end to end: a signed verdict turns the status green; the same verdict unsigned does not', async () => {
+  const v = verdict({ pr: 4, evidence: [] });
+  const comments = (body, login) => [{ id: 1, body, user: { login }, created_at: '2026-12-15T10:00:00Z', updated_at: '2026-12-15T10:00:00Z' }];
+  const runWith = async (list) => {
+    const posted = [];
+    const f = fetchFor([
+      [/\/pulls\/4$/, { json: PR }],
+      [/\/contents\//, { text: JSON.stringify({ version: 1, reviewers: { keys: KEYS_SETTING }, gates: [] }) }],
+      [/\/pulls\/4\/files/, { json: [{ filename: 'src/a.js' }] }],
+      [/\/issues\/4\/comments/, { json: list }],
+      [/\/pulls\/4\/reviews/, { json: [] }],
+    ], posted);
+    assert.equal(await main(env({ pull_request: { number: 4 } }), { fetch: f }), 0);
+    return posted[0].body;
+  };
+  const good = await runWith(comments(renderComment(signed(v)), 'sureship-reviewer'));
+  assert.equal(good.state, 'success', good.description);
+  const forged = await runWith(comments(renderComment(v), 'repo-admin'));
+  assert.equal(forged.state, 'failure');
+  assert.match(forged.description, /The verdict comment by repo-admin was ignored: it is not signed/);
 });
 
 test('fails closed with an error status when GitHub cannot be read', async () => {

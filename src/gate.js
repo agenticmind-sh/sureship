@@ -23,14 +23,15 @@ export function clip(text, max = 140) {
  * facts = {
  *   pr: { number, draft, baseRef, headSha, author, labels: [names], body },
  *   files: [changed paths],
- *   verdict: verdict object or null (already filtered to trusted authors),
+ *   verdict: verdict object or null (already filtered to ones signed with a reviewer key),
  *   ignored: [notes about verdict comments that did not count],
+ *   rejected: how many verdict comments did not count,
  *   reviews: [{ login, state, commitId, userType }],
  * }
  * opts.strict: ignore mode and the skip label (used by ship, which never relaxes).
  */
 export function evaluate(config, facts, opts = {}) {
-  const { pr, files = [], verdict = null, ignored = [], reviews = [] } = facts;
+  const { pr, files = [], verdict = null, ignored = [], rejected = ignored.length, reviews = [] } = facts;
   const mode = opts.strict ? 'enforce' : config.mode;
   const problems = [];
   const notes = [...ignored];
@@ -62,8 +63,14 @@ export function evaluate(config, facts, opts = {}) {
   if (pr.draft) problems.push('the pull request is a draft');
 
   const head = pr.headSha;
-  if (!verdict) {
-    problems.push(`no Sureship review for commit ${short(head)} yet`);
+  if (!config.reviewers.keys.length) {
+    problems.push('no reviewer keys in the base branch settings, so no review can count: run `sureship keys new` and add the key to reviewers.keys');
+  } else if (!verdict) {
+    problems.push(
+      rejected
+        ? `no signed Sureship review for commit ${short(head)}. ${ignored[0].replace(/^verdict comment (by \S+) ignored:/, 'The verdict comment $1 was ignored:')}${rejected > 1 ? ` (and ${rejected - 1} more ignored)` : ''}`
+        : `no Sureship review for commit ${short(head)} yet`,
+    );
   } else if (verdict.headSha !== head) {
     problems.push(`the review is for commit ${short(verdict.headSha)}, but the pull request is now at ${short(head)}: review the new commits`);
   } else if (verdict.pr !== pr.number) {

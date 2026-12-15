@@ -200,27 +200,11 @@ export function normalizePR(p) {
   };
 }
 
-/** Who may post a verdict that counts. */
-export function trustPolicy(gh, config, pr) {
-  const trusted = new Set(config.reviewers.trusted.map((s) => s.toLowerCase()));
-  const memo = new Map();
-  return async (login) => {
-    if (!login) return false;
-    const l = login.toLowerCase();
-    if (!config.reviewers.allowPrAuthor && l === String(pr.author).toLowerCase()) return false;
-    if (trusted.has(l)) return true;
-    if (!config.reviewers.allowWriteAccess) return false;
-    if (!memo.has(l)) memo.set(l, gh.permission(login));
-    const perm = await memo.get(l);
-    return ['admin', 'maintain', 'write'].includes(perm);
-  };
-}
-
 /** Everything the merge gate needs, read from GitHub in one place. */
 export async function gatherFacts(gh, config, number, pr) {
   pr ||= await gh.getPR(number);
   const [files, comments, reviews] = await Promise.all([gh.listFiles(number), gh.listComments(number), gh.listReviews(number)]);
   const { findVerdict } = await import('./verdict.js');
-  const { verdict, comment, ignored } = await findVerdict(comments, trustPolicy(gh, config, pr));
-  return { pr, files, verdict, verdictComment: comment, ignored, reviews };
+  const { verdict, comment, ignored, rejected } = findVerdict(comments, { repo: gh.repo, keys: config.reviewers.keys });
+  return { pr, files, verdict, verdictComment: comment, ignored, rejected, reviews };
 }

@@ -1,21 +1,29 @@
 // End-to-end runs of the real CLI and commands in throwaway git repos.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { runGatesCommand } from '../src/commands/gates.js';
-import { prepareReview, submitReview } from '../src/commands/review.js';
+import { prepareReview, submitReview, reviewerKey } from '../src/commands/review.js';
+import { runKeysNew } from '../src/commands/keys.js';
+import { loadSigningKey } from '../src/signing.js';
 import { loadConfig } from '../src/config.js';
 import { loadItem } from '../src/state.js';
 import { parseComment } from '../src/verdict.js';
 import { parseArgs, prNumber } from '../src/args.js';
-import { FakeGitHub, pr } from './helpers.js';
+import { FakeGitHub, pr, KEY, OTHER_KEY, KEYS_SETTING } from './helpers.js';
 
 const BIN = fileURLToPath(new URL('../bin/sureship.js', import.meta.url));
-const run = (args, cwd) => spawnSync(process.execPath, [BIN, ...args], { cwd, encoding: 'utf8', env: { ...process.env, GITHUB_TOKEN: '', GH_TOKEN: '' } });
+const isolated = () => {
+  const env = { ...process.env, GITHUB_TOKEN: '', GH_TOKEN: '', XDG_CONFIG_HOME: mkdtempSync(join(tmpdir(), 'sureship-home-')) };
+  delete env.SURESHIP_SIGNING_KEY;
+  delete env.SURESHIP_SIGNING_KEY_FILE;
+  return env;
+};
+const run = (args, cwd, env = isolated()) => spawnSync(process.execPath, [BIN, ...args], { cwd, encoding: 'utf8', env });
 
 function repo() {
   const root = mkdtempSync(join(tmpdir(), 'sureship-cli-'));
@@ -26,6 +34,7 @@ function repo() {
   mkdirSync(join(root, '.sureship'));
   writeFileSync(join(root, '.sureship/config.json'), JSON.stringify({
     version: 1,
+    reviewers: { keys: KEYS_SETTING },
     gates: [
       { name: 'unit', run: 'node -e "process.exit(0)"' },
       { name: 'go', run: 'node -e "process.exit(1)"', paths: ['**/*.go'] },
@@ -91,10 +100,11 @@ test('review prepare, gates, then submit posts a verdict the check accepts', asy
     headSha: sha, decision: 'ship', summary: 'Bumps the constant and nothing else.',
     securityPass: { status: 'not-applicable', note: 'no input handling' }, findings: [], reviewer: { kind: 'agent', freshContext: true },
   }));
-  const { comment } = await submitReview({ root, config, gh, number: 7, verdictFile: vf, log: () => {} });
+  const { comment } = await submitReview({ root, config, gh, number: 7, verdictFile: vf, signingKey: KEY, log: () => {} });
   const parsed = parseComment(comment.body);
   assert.equal(parsed.error, undefined);
   assert.equal(parsed.verdict.round, 1);
+  assert.equal(parsed.verdict.signature.keyId, KEY.keyId);
   assert.deepEqual(parsed.verdict.evidence.map((e) => [e.gate, e.status]), [['unit', 'pass'], ['go', 'not-needed']]);
   assert.equal(parsed.verdict.evidence[0].attempts, undefined, 'raw attempts stay local');
   assert.equal(loadItem(root, 'pr-7').steps.review.status, 'done');
@@ -113,10 +123,54 @@ test('submit refuses a verdict for an older commit and an invalid verdict', asyn
   const gh = new FakeGitHub({ pr: pr({ headSha: sha }), comments: [] });
   const vf = join(root, 'v.json');
   writeFileSync(vf, JSON.stringify({ headSha: 'e'.repeat(40), decision: 'ship', summary: 'Looks fine to me overall.', securityPass: { status: 'ran' }, findings: [], reviewer: { kind: 'agent' } }));
-  await assert.rejects(submitReview({ root, config, gh, number: 7, verdictFile: vf, log: () => {} }), /review the new commits first/);
+  await assert.rejects(submitReview({ root, config, gh, number: 7, verdictFile: vf, signingKey: KEY, log: () => {} }), /review the new commits first/);
   writeFileSync(vf, JSON.stringify({ headSha: sha, decision: 'ship', summary: 'Looks fine to me overall.', securityPass: { status: 'ran' }, reviewer: { kind: 'agent' }, findings: [{ severity: 'blocker', title: 'Bad', file: 'a.js', line: 1, repro: 'x' }] }));
-  await assert.rejects(submitReview({ root, config, gh, number: 7, verdictFile: vf, log: () => {} }), /decision is "ship" but there are 1 blocker/);
+  await assert.rejects(submitReview({ root, config, gh, number: 7, verdictFile: vf, signingKey: KEY, log: () => {} }), /decision is "ship" but there are 1 blocker/);
   assert.equal(gh.created.length, 0, 'nothing posted');
+});
+
+test('submit needs a signing key, and one the settings list', () => {
+  const config = loadConfig(repo().root);
+  const env = isolated();
+  assert.throws(() => reviewerKey(config, env), /no reviewer signing key: run `sureship keys new`/);
+  assert.throws(() => reviewerKey(config, { ...env, SURESHIP_SIGNING_KEY: OTHER_KEY.key.export({ format: 'pem', type: 'pkcs8' }) }), /is not in reviewers\.keys/);
+  const pem = KEY.key.export({ format: 'pem', type: 'pkcs8' });
+  assert.equal(reviewerKey(config, { ...env, SURESHIP_SIGNING_KEY: pem }).keyId, KEY.keyId);
+  const der = KEY.key.export({ format: 'der', type: 'pkcs8' }).toString('base64');
+  assert.equal(reviewerKey(config, { ...env, SURESHIP_SIGNING_KEY: der }).keyId, KEY.keyId, 'base64 works for secret stores');
+  assert.throws(() => reviewerKey(config, { ...env, SURESHIP_SIGNING_KEY_FILE: '/nope/key.pem' }), /does not exist/);
+});
+
+test('keys new writes a private key only the user can read and adds the public key to the settings', () => {
+  const root = mkdtempSync(join(tmpdir(), 'sureship-keys-'));
+  mkdirSync(join(root, '.sureship'));
+  writeFileSync(join(root, '.sureship/config.json'), JSON.stringify({ version: 1, mode: 'warn' }));
+  const env = isolated();
+  const k = runKeysNew(root, { name: 'laptop', env, log: () => {} });
+  assert.equal(statSync(k.file).mode & 0o777, 0o600);
+  assert.equal(loadSigningKey(env).keyId, k.keyId);
+  const cfg = loadConfig(root);
+  assert.equal(cfg.mode, 'warn', 'other settings kept');
+  assert.deepEqual(cfg.reviewers.keys.map((x) => [x.name, x.keyId]), [['laptop', k.keyId]]);
+  assert.throws(() => runKeysNew(root, { env, log: () => {} }), /already exists/);
+  const again = runKeysNew(root, { env, force: true, log: () => {} });
+  assert.equal(loadConfig(root).reviewers.keys.length, 2);
+  assert.notEqual(again.keyId, k.keyId);
+});
+
+test('keys through the CLI, and init picks up an existing key', () => {
+  const root = mkdtempSync(join(tmpdir(), 'sureship-cli-keys-'));
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: root });
+  const env = isolated();
+  assert.equal(run(['keys', 'show'], root, env).status, 1);
+  const made = run(['keys', 'new'], root, env);
+  assert.equal(made.status, 0, made.stderr);
+  const shown = run(['keys', 'show'], root, env);
+  assert.match(shown.stdout, /public key: [A-Za-z0-9+/=]+/);
+  const init = run(['init'], root, env);
+  assert.equal(init.status, 0, init.stderr);
+  assert.match(init.stdout, /reviewer key: [0-9a-f]{16}/);
+  assert.equal(loadConfig(root).reviewers.keys.length, 1);
 });
 
 test('the argument parser and PR numbers', () => {

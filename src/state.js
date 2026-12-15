@@ -74,7 +74,7 @@ export function moveToCommit(item, sha) {
 
 /**
  * Rebuild the cache from the git host. `facts` is what GitHub says now:
- * { headSha, merged, verdict } where verdict is the trusted verdict for headSha, or null.
+ * { headSha, merged, verdict } where verdict is the signed verdict for headSha, or null.
  */
 export function reconcile(item, facts) {
   moveToCommit(item, facts.headSha);
