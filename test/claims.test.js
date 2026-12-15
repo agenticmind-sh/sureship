@@ -247,7 +247,7 @@ test('claims check through the CLI: help, exit code without GitHub, and JSON', (
   const root = ready();
   const env = { ...process.env, GITHUB_TOKEN: '', GH_TOKEN: '', GITHUB_REPOSITORY: REPO, PATH: '/nonexistent' };
   const run = (...a) => spawnSync(process.execPath, [BIN, ...a], { cwd: root, encoding: 'utf8', env });
-  assert.match(run('--help').stdout, /sureship claims check <name> \[--post\] \[--json\]/);
+  assert.match(run('--help').stdout, /sureship claims check <name> \[--pr <n>\] \[--post\] \[--json\]/);
   const r = run('claims', 'check', SLUG, '--json');
   assert.equal(r.status, 1, r.stderr);
   const out = JSON.parse(r.stdout);
