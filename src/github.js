@@ -136,6 +136,32 @@ export class GitHub {
     return (list || []).map((p) => ({ ...normalizePR(p), mergedAt: p.merged_at || null }));
   }
 
+  /** The full SHA of a commit, or null when the repo has no such commit. */
+  async commitSha(ref) {
+    try {
+      const c = await this.request('GET', this.r(`/commits/${encodeURIComponent(ref)}`), undefined, { allow404: true });
+      return c?.sha || null;
+    } catch (e) {
+      if (e.status === 422) return null; // not a commit GitHub can resolve
+      throw e;
+    }
+  }
+
+  /** Whether a commit is on a branch: true, false, or null when the branch doesn't exist. */
+  async onBranch(branch, sha) {
+    const c = await this.request('GET', this.r(`/compare/${branch.split('/').map(encodeURIComponent).join('/')}...${sha}`), undefined, { allow404: true });
+    if (!c) return null;
+    return c.status === 'identical' || c.status === 'behind';
+  }
+
+  /** A pull request's label history, oldest first, as [{ event, label, createdAt }]. */
+  async labelEvents(number) {
+    const events = await this.paginate(this.r(`/issues/${number}/events`));
+    return events
+      .filter((e) => e.event === 'labeled' || e.event === 'unlabeled')
+      .map((e) => ({ event: e.event, label: e.label?.name, createdAt: e.created_at }));
+  }
+
   /** The entries of a folder at a ref, as [{ name, path, type }], or null when it doesn't exist. */
   async listDir(path, ref) {
     const q = ref ? `?ref=${encodeURIComponent(ref)}` : '';

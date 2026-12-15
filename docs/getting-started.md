@@ -123,6 +123,21 @@ version comes from `package.json`, or give it with `--version`. Write a "How to 
 in pull request descriptions and it lands in the checklist as written; for one without, the
 skill suggests steps from the change.
 
+## 9. Deploy only what was reviewed
+
+Add one step to your deploy pipeline, before the step that ships:
+
+```
+npx sureship verify-deploy "$GITHUB_SHA" --branch "$GITHUB_REF_NAME"
+```
+
+It exits 0 only when the commit is on a branch Sureship guards and a pull request merged it
+there through a signed, clean review. A commit pushed straight to the branch, a merge with
+the skip label, or a commit that isn't the one the pull request merged as stops the deploy,
+with the reason. It reads everything from GitHub with a token that can read the repo, so it
+needs no checkout. [examples/deploy.yml](https://github.com/agenticmind-sh/sureship/blob/main/examples/deploy.yml)
+is a whole workflow to copy from.
+
 ## Skipping one pull request
 
 Sometimes a person needs to merge without a review, such as a hotfix during an outage. Add the

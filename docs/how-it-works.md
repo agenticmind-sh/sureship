@@ -177,6 +177,20 @@ writes suggested steps to `suggested.json` beside the checklist, and the checkli
 as suggested; an author's own steps always win. The checklist is written once: running it
 again refuses unless you pass `--force`, so nobody's ticks are lost.
 
+## The deploy check
+
+`sureship verify-deploy <sha>` asks GitHub which pull request merged that exact commit. A
+commit with none was pushed straight to the branch, and a commit inside a pull request is not
+the one it merged as, so both fail. The branch has to be one in `baseBranches` of the settings
+on that branch, the commit has to be on it, and the pull request has to have merged into it.
+
+The pull request then goes through the same rules as `sureship merge`, strictly: a clean
+review signed with a reviewer key for its final head commit, every required gate passed on
+that commit, and a person's sign-off on sensitive paths. Warn mode doesn't relax it, and with
+Sureship off nothing passes. The skip label fails it if the label was on when the pull request
+merged, read from the label history, so taking the label off afterwards doesn't help. The
+signed review has to have been posted before the merge.
+
 ## Known limits in 0.1
 
 - Reviews of pull requests from forks: approvals on a fork's pull request don't re-run the check

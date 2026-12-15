@@ -14,6 +14,7 @@ import { statusRows, renderStatus } from './commands/status.js';
 import { runWorkNew, runWorkLink } from './commands/work.js';
 import { runDoctor, renderDoctor } from './commands/doctor.js';
 import { runQa } from './commands/qa.js';
+import { verifyDeploy, renderVerify } from './commands/verify-deploy.js';
 import { runLessonsMatch, renderMatch, runLessonsIndex, runLessonsCheck, runRetro, renderRetro, runRetroDecide } from './commands/lessons.js';
 
 const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
@@ -42,6 +43,10 @@ Usage:
   sureship qa --since <tag> [--version <v>] [--to <ref>] [--offline] [--dry-run] [--force] [--json]
       Write .sureship/releases/<version>/qa.md: each pull request merged since the tag, with
       what to test and how, grouped by area. Steps in suggested.json beside it fill the gaps.
+  sureship verify-deploy [<sha>] [--branch <name>] [--json]
+      For a deploy pipeline: exits 0 only when the commit is on a guarded branch and a pull
+      request merged it through a signed review. Exits 1 with the reason otherwise. The SHA
+      defaults to GITHUB_SHA. Needs no checkout.
   sureship work new <name> [--title <text>] [--pr <n>] [--owner <name>] [--path review-only]
       Start a work item in .sureship/work/<name>/, committed with the code.
   sureship work link <name> <pr>
@@ -93,6 +98,21 @@ async function main(argv) {
       return 0;
     }
     throw new Error('use `sureship keys new` or `sureship keys show`');
+  }
+  if (cmd === 'verify-deploy') {
+    // runs in a deploy pipeline, which may have no checkout
+    let root = process.cwd();
+    try {
+      root = repoRoot();
+    } catch {
+      // not in a repo: GITHUB_REPOSITORY says which one
+    }
+    const ref = rest[0] ?? process.env.GITHUB_SHA;
+    if (rest.length > 1) throw new Error('give one commit');
+    const r = await verifyDeploy(github(root), ref, { branch: args.branch === undefined ? undefined : args.branch });
+    if (args.json) console.log(JSON.stringify(r, null, 2));
+    else (r.ok ? console.log : console.error)(renderVerify(r));
+    return r.ok ? 0 : 1;
   }
   const root = repoRoot();
 

@@ -13,6 +13,7 @@
   "files": [
     "src/",
     "action.yml",
+    "examples/",
     "README.md",
     "LICENSE"
   ],
