@@ -198,6 +198,12 @@ test('a heading markdown shows is a section; one the digest would miss is a prob
   // an HTML comment that never closes hides the rest from a reader
   const c = checkRules(`${confirmed}\n<!-- note\n`);
   assert.ok(c.problems.some((p) => /HTML comment that opens on line \d+ is never closed/.test(p)));
+  // but <!-- in code, in the middle of a line or as a whole empty comment hides nothing
+  for (const ok of ['- Never put `<!--` in templates.', 'a<!--b is plain text', '    <!-- indented code', '<!-->', '<!--->', '<!-- one\ntwo -->\n<!-- three -->']) {
+    assert.equal(checkRules(`${confirmed}\n${ok}\n`).ok, true, ok);
+  }
+  // an underlined line is a heading only when it is the whole paragraph
+  assert.equal(checkRules(`${confirmed}\nWe use the following\nStack\n---\n`).ok, true);
 });
 
 test('lessons find the end of their section under an indented heading too', () => {

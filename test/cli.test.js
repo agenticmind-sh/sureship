@@ -1,7 +1,7 @@
 // End-to-end runs of the real CLI and commands in throwaway git repos.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, statSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, statSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -83,6 +83,21 @@ test('gates refuses a dirty tree and a checkout that is not the pull request hea
   const ok = new FakeGitHub({ pr: pr({ headSha: sha }), files: ['a.js'] });
   const r = await runGatesCommand({ root, config: loadConfig(root), gh: ok, number: 7, log: () => {} });
   assert.equal(r.evidence.sha, sha);
+});
+
+test('review prepare leaves out a rule file that is a link, and says so', async () => {
+  const { root, sha } = repo();
+  const config = loadConfig(root);
+  const outside = mkdtempSync(join(tmpdir(), 'sureship-rules-elsewhere-'));
+  writeFileSync(join(outside, 'rules.md'), '# Rules\n');
+  rmSync(join(root, config.rules), { force: true });
+  mkdirSync(join(root, config.rules, '..'), { recursive: true });
+  symlinkSync(join(outside, 'rules.md'), join(root, config.rules));
+  const gh = new FakeGitHub({ pr: pr({ headSha: sha, labels: [] }), files: ['a.js'], comments: [] });
+  const logs = [];
+  const { context } = await prepareReview({ root, config, gh, number: 7, log: (m) => logs.push(m) });
+  assert.equal(context.rulesFile, null);
+  assert.match(logs.join('\n'), /rules were left out of the review: .*is not a plain file/);
 });
 
 test('review prepare, gates, then submit posts a verdict the check accepts', async () => {

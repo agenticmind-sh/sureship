@@ -136,7 +136,9 @@ A section is a `## ` heading outside a code block, as any markdown reader sees i
 that reads like a house-rule section but isn't one (`# Stack`, `### Stack`, an underlined
 `Stack`), a section that appears twice, or a code block that is never closed fails the check,
 so nothing a reader would take for a house rule sits outside the digest. Sureship reads and
-writes the rule file only as a plain file inside the project, never through a link.
+writes the rule file only as a plain file inside the project, never through a link. When `init` adds
+house-rule sections to an existing file, it puts the missing ones above the sections already
+there, so their order can differ from the template's; the order doesn't matter to the check.
 
 Only `review-only` runs end to end in this version. The engine already enforces the full
 chain, and the idea, spec and build commands arrive in 0.3.

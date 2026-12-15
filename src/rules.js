@@ -84,20 +84,21 @@ function scan(text) {
     // Deeper headings (### Stack) are subheadings inside a section, and indented lines are code.
     if (/^ {0,3}\S/.test(line)) {
       const h1 = /^ {0,3}#[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/.exec(line);
-      const setext = !h1 && /^ {0,3}(=+|-+)[ \t]*$/.test(lines[i + 1] ?? '') && !/^ {0,3}([-*+]|\d+[.)])[ \t]/.test(line) ? line.trim() : null;
+      // a setext heading's text is its whole paragraph, so only a one-line paragraph counts
+      const startsParagraph = i === 0 || !lines[i - 1].trim() || /^ {0,3}(#|`{3}|~{3})/.test(lines[i - 1]);
+      const setext = !h1 && startsParagraph && /^ {0,3}(=+|-+)[ \t]*$/.test(lines[i + 1] ?? '') && !/^ {0,3}([-*+]|\d+[.)])[ \t]/.test(line) ? line.trim() : null;
       const text = (h1 ? h1[1] : setext ?? '').trim().toLowerCase();
       if (text && SECTION_NAMES.some((n) => n.toLowerCase() === text)) odd.push({ line: i + 1, text: line.trim() });
     }
   }
-  const prose = lines.map((l, i) => (inFence[i] ? '' : l)).join('\n');
+  // an HTML comment hides the rest of the file only when `<!--` starts a line outside code
   let unclosedComment = null;
-  for (let pos = 0, o; (o = prose.indexOf('<!--', pos)) !== -1; ) {
-    const c = prose.indexOf('-->', o + 4);
-    if (c === -1) {
-      unclosedComment = prose.slice(0, o).split('\n').length;
-      break;
-    }
-    pos = c + 3;
+  for (let i = 0; i < lines.length && !unclosedComment; i++) {
+    if (inFence[i] || !/^ {0,3}<!--/.test(lines[i])) continue;
+    const rest = [lines[i].slice(lines[i].indexOf('<!--') + 2), ...lines.slice(i + 1)].join('\n');
+    const c = rest.indexOf('-->');
+    if (c === -1) unclosedComment = i + 1;
+    else i += rest.slice(0, c).split('\n').length - 1; // skip to the line that closes it
   }
   return { lines, eol, heads, names, inFence, unclosedFence: fence ? fence.line : null, unclosedComment, odd };
 }

@@ -70,7 +70,7 @@ export async function prepareReview({ root, config, gh, number, log = console.lo
     headSha: pr.headSha,
     files,
     diffCommand: `git fetch origin ${pr.baseRef} && git diff origin/${pr.baseRef}...${pr.headSha}`,
-    rulesFile: plainRules(root, config.rules),
+    rulesFile: plainRules(root, config.rules, log),
     requiredGates: requiredGatesFor(config, files).map((g) => ({ name: g.name, run: g.run })),
     sensitiveFiles: filterFiles(files, config.risk.humanSignoff),
     lessons,
@@ -130,10 +130,11 @@ export async function submitReview({ root, config, gh, number, verdictFile, sign
 }
 
 /** The rule file for the reviewer, only when it is a plain file inside the project, never through a link. */
-function plainRules(root, rel) {
+function plainRules(root, rel, log = () => {}) {
   try {
     return plainFile(root, rel) ? rel : null;
-  } catch {
+  } catch (e) {
+    log(`sureship review: the project's rules were left out of the review: ${e.message}`);
     return null;
   }
 }
