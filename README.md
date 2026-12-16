@@ -67,7 +67,7 @@ In Claude Code:
 | File | What it is |
 |---|---|
 | `.sureship/config.json` | Mode, guarded branches, gates, sensitive paths |
-| `.sureship/rules.md` | The house rules (stack, naming, folders, migrations, brand, off-limits), confirmed by a person, then your project's own review rules, read on every review |
+| `.sureship/rules.md` | The house rules (stack, naming, folders, migrations, brand, off-limits), confirmed by a person, then your project's own review rules, read on every review. `sureship rules template` prints the template |
 | `.sureship/.gitignore` | Keeps the local progress cache out of git |
 | `.github/workflows/sureship.yml` | Publishes the `sureship/verdict` check |
 
@@ -102,6 +102,7 @@ yourself by copying its `skills/security-audit` folder to `~/.claude/skills/secu
 
 - [Getting started](docs/getting-started.md)
 - [Settings reference](docs/config.md)
+- [Writing your project's rules](docs/rules.md)
 - [How the check works, and its trust model](docs/how-it-works.md)
 
 ## What's next

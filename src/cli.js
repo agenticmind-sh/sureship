@@ -7,7 +7,7 @@ import { repoRoot } from './git.js';
 import { createInterface } from 'node:readline/promises';
 import { runInit } from './commands/init.js';
 import { runInterview, questionsFor, recommended, LITE_LIMIT } from './interview.js';
-import { runRulesCheck, renderRulesCheck, runRulesConfirm, personAtTerminal } from './commands/rules.js';
+import { runRulesCheck, renderRulesCheck, runRulesConfirm, personAtTerminal, runRulesTemplate, ruleExamples, rulesFileOf } from './commands/rules.js';
 import { runCheck } from './commands/check.js';
 import { runMerge, Refused } from './commands/merge.js';
 import { runGatesCommand } from './commands/gates.js';
@@ -48,6 +48,9 @@ Usage:
       Exits 0 only when every house-rule section is filled in and a person confirmed them.
   sureship rules confirm [--by <name>]
       Confirm the house rules as they are now. Asks at a terminal; never from a script.
+  sureship rules template [--example <name> | --list] [--out <file>]
+      Print the template for a project's rule file, with what goes in each section, or a
+      filled-in example (--list names them). --out writes it to a new file in the project.
   sureship concept ready <name> [--json]
       Exits 0 only when the work item's concept has every section, no open question and a
       gate for every invariant. Records \`status: ready\` when it passes.
@@ -190,7 +193,7 @@ function github(root) {
 }
 
 async function main(argv) {
-  const args = parseArgs(argv, { boolean: ['dryRun', 'force', 'post', 'help', 'offline', 'json', 'new', 'fromCode', 'questions', 'program', 'draft', 'before', 'after'], multi: ['screen'] });
+  const args = parseArgs(argv, { boolean: ['dryRun', 'force', 'post', 'help', 'offline', 'json', 'new', 'fromCode', 'questions', 'program', 'draft', 'before', 'after', 'list'], multi: ['screen'] });
   const [cmd, ...rest] = args._;
   if (args.version && cmd !== 'qa' && cmd !== 'audit') return console.log(VERSION); // qa and audit take --version <v> for the release
   if (!cmd || args.help || cmd === 'help') return console.log(HELP);
@@ -283,7 +286,35 @@ async function main(argv) {
         }
         return 0;
       }
-      throw new Error('use `sureship rules check` or `sureship rules confirm`');
+      if (sub === 'template') {
+        if (args.list && (args.example !== undefined || args.out !== undefined)) throw new Error('--list goes alone: run `sureship rules template --list`, then `--example <name>`');
+        if (args.list) {
+          const names = ruleExamples();
+          console.log(names.length ? names.join('\n') : 'sureship rules: no examples ship with this version');
+          return 0;
+        }
+        const value = (name) => {
+          if (args[name] === undefined) return null;
+          if (typeof args[name] !== 'string') throw new Error(`--${name} needs a value`);
+          return args[name];
+        };
+        let reads = null;
+        try {
+          reads = rulesFileOf(root);
+        } catch {
+          reads = null; // a broken config is for `sureship doctor`; the template still writes
+        }
+        const r = runRulesTemplate(root, { example: value('example'), out: value('out') });
+        if (r.wrote) {
+          const lines = [`sureship rules: wrote ${r.source} to ${r.wrote} (from the project's root).`];
+          lines.push(r.source.startsWith('examples/') ? 'It is an example: rewrite every section for this project before anyone confirms it.' : 'Fill in every section marked (to fill in), then a person runs `sureship rules confirm`.');
+          if (r.wrote !== reads) lines.push(`${reads ? `Sureship reads ${reads}: to` : 'To'} use this file, set "rules": "${r.wrote}" in .sureship/config.json.`);
+          console.log(lines.join('\n'));
+        }
+        else process.stdout.write(r.text);
+        return 0;
+      }
+      throw new Error('use `sureship rules check`, `sureship rules confirm` or `sureship rules template`');
     }
     case 'concept': {
       const [sub, slug] = rest;

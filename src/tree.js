@@ -47,15 +47,16 @@ export function readPlainText(root, rel) {
 }
 
 /** Write a project file, making its folders. Refuses to write through a link. */
-export function writePlainText(root, rel, text) {
+export function writePlainText(root, rel, text, { exclusive = false } = {}) {
   const file = plainFile(root, rel) || join(root, insideProject(rel));
   mkdirSync(dirname(file), { recursive: true });
   plainFile(root, rel); // the folders just made are plain; a link that appeared meanwhile is refused
   // O_NOFOLLOW: a link put in place of the file after the check is refused, not followed
   let fd;
   try {
-    fd = openSync(file, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | (constants.O_NOFOLLOW ?? 0), 0o644);
+    fd = openSync(file, constants.O_WRONLY | constants.O_CREAT | (exclusive ? constants.O_EXCL : constants.O_TRUNC) | (constants.O_NOFOLLOW ?? 0), 0o644);
   } catch (e) {
+    if (e.code === 'EEXIST') throw Object.assign(new Error(`${rel} already exists`), { code: 'EEXIST' });
     if (e.code === 'ELOOP') throw new Error(`${rel} is not a plain file (a link), so Sureship won't read or write it`);
     throw e;
   }

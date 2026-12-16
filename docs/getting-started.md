@@ -45,6 +45,9 @@ them, but new work (the idea stage) waits until a person has filled them in and 
 - **No brand yet:** the Brand section says so. Make one with a design tool, then record its
   colours, logo files and fonts there.
 
+To write the file yourself, start from `npx sureship rules template`, which shows what goes in
+each section. [Writing your project's rules](rules.md) covers the review rules too.
+
 `init` never replaces an existing rule file: it adds the house-rule sections it is missing
 and keeps every other line, so a rule file from 0.2 keeps its review rules.
 

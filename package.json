@@ -14,6 +14,7 @@
     "src/",
     "action.yml",
     "examples/",
+    "templates/",
     "README.md",
     "LICENSE"
   ],

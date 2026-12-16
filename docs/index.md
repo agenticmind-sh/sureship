@@ -14,6 +14,7 @@ head commit and every required gate passed.
 
 - [Getting started](getting-started.md)
 - [Settings reference](config.md)
+- [Writing your project's rules](rules.md)
 - [How the check works](how-it-works.md)
 - [Brand guide](brand.md)
 - [Source on GitHub](https://github.com/agenticmind-sh/sureship)

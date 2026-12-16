@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Rule-file template.** `sureship rules template` prints the template for a project's rule
+  file, with what goes in each house-rule section and how to write a review rule (the rule,
+  why, and where to look). `--out <file>` writes it to a new file and never over one;
+  `--list` and `--example <name>` show the filled-in examples. `sureship rules check` now notes
+  each review rule that gives no reason; the note never stops work. New docs page: Writing
+  your project's rules.
+
 - **Polish.** Screen work with before and after screenshots, checked against the brand.
   `sureship polish start <name> --screen <screen>[=<where>]` starts screen work as a fix
   (`polish screens` names the screens of a spec'd build). `sureship polish shot <name> <screen>
@@ -103,7 +110,7 @@
   and `--questions` prints them. `sureship init --from-code` drafts the house rules from the
   code: stack, tools and versions, how files and code are named, folders, migrations, CI and
   brand files. `init` never replaces an existing rule file: it adds the sections it lacks and
-  fills the ones that still hold only the placeholder a plain `init` wrote. It never replaces a
+  fills the ones that still hold only the placeholder `init` or the template wrote (comments aside). It never replaces a
   work item, even with `--force`, and never writes through a link.
 - **`sureship rules check`** passes only when every section is filled in and a person
   confirmed them; **`sureship rules confirm`** asks the person at a terminal and refuses from a

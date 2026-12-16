@@ -5,6 +5,7 @@
 // terminal and refuses when nobody is there to answer (a script, CI or an agent's shell), so
 // an agent can prepare the rules but can not confirm them.
 
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { rulesFileOf } from '../config.js';
 import { readPlainText, writePlainText } from '../tree.js';
 import { tryGit } from '../git.js';
@@ -80,4 +81,51 @@ export async function runRulesConfirm(root, { file = rulesFileOf(root), by, ask,
   const after = checkRules(next, { file });
   log(`sureship rules: confirmed by ${who}. Commit ${file}; editing a house-rule section makes it unconfirmed again.`);
   return { file, ...after };
+}
+
+// `sureship rules template`: the template for a project's rule file, or a filled-in example.
+const TEMPLATE_URL = new URL('../../templates/rules.md', import.meta.url);
+const EXAMPLES_URL = new URL('../../examples/rules/', import.meta.url);
+const EXAMPLE_NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
+
+/** The examples that ship with Sureship, by name: examples/rules/<name>/rules.md. */
+export function ruleExamples() {
+  let names;
+  try {
+    names = readdirSync(EXAMPLES_URL, { withFileTypes: true }).filter((d) => d.isDirectory() && EXAMPLE_NAME.test(d.name)).map((d) => d.name);
+  } catch {
+    return [];
+  }
+  return names.filter((n) => existsSync(new URL(`${n}/rules.md`, EXAMPLES_URL))).sort();
+}
+
+/**
+ * The template's text, or an example's with `example`. With `out`, write it to that path in
+ * the project, which must not exist yet. Returns { text, source, wrote }.
+ */
+export function runRulesTemplate(root, { example = null, out = null } = {}) {
+  let url = TEMPLATE_URL;
+  let source = 'templates/rules.md';
+  if (example != null) {
+    const names = ruleExamples();
+    if (!EXAMPLE_NAME.test(String(example)) || !names.includes(example)) {
+      throw new Error(`there is no rules example called "${example}"; the examples are: ${names.join(', ') || 'none'}`);
+    }
+    url = new URL(`${example}/rules.md`, EXAMPLES_URL);
+    source = `examples/rules/${example}/rules.md`;
+  }
+  const text = readFileSync(url, 'utf8');
+  if (out == null) return { text, source, wrote: null };
+  const rel = String(out).replace(/\\/g, '/');
+  if (!/\.md$/i.test(rel)) throw new Error(`--out ${out}: a rule file is markdown, so its name ends in .md`);
+  if (/(^|\/)\.git(\/|$)/i.test(rel)) throw new Error(`--out ${out}: Sureship never writes inside .git`);
+  const exists = `${out} already exists; Sureship never writes over a rule file. Move it, or print the template and copy what you need`;
+  if (readPlainText(root, rel) != null) throw new Error(exists);
+  try {
+    writePlainText(root, rel, text, { exclusive: true });
+  } catch (e) {
+    if (e.code === 'EEXIST') throw new Error(exists);
+    throw e;
+  }
+  return { text, source, wrote: rel };
 }
