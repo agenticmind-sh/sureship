@@ -41,7 +41,8 @@ Look at the repository first.
   design tool (such as the designer skill or a design app), then record its colours, logo
   files and fonts in the section. Don't make up a brand.
 
-Then run `sureship rules check` and fix what it lists. **Never confirm the house rules for
+To see what belongs in a section, run `sureship rules template`: it prints the template with a
+note under each section. Then run `sureship rules check` and fix what it lists. **Never confirm the house rules for
 the user** and never write the `Confirmed by` line yourself. Tell them to read the house rules
 and run `sureship rules confirm` themselves, in their own terminal; it asks them to type their
 name, and it refuses to run from your shell.

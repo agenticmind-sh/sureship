@@ -190,6 +190,7 @@ export function checkRules(text, { file = DEFAULT_RULES_FILE } = {}) {
   if (parsed.sections.Brand != null && /^none yet\b/i.test(visible(parsed.sections.Brand))) {
     notes.push('Brand: there is no brand yet. Make one with a design tool, then record its colours, logo files and fonts in the Brand section.');
   }
+  notes.push(...reviewRuleNotes(text));
   const filled = !problems.length;
   const fillProblems = [...problems];
   let confirmed = false;
@@ -291,4 +292,35 @@ export function addHouseSections(text, bodies) {
   const tail = rest.length ? `\n${rest.join('\n').replace(/\s*$/, '\n')}` : '';
   const out = `${head.length ? `${head.join('\n')}\n\n` : ''}${block}${tail}`;
   return { text: sc.eol === '\n' ? out : out.replace(/\n/g, sc.eol), added: missing, filled };
+}
+
+/** Words that give a rule its reason. */
+const REASON_WORDS = /\b(why|because|since|so that|otherwise|or else)\b/i;
+
+/**
+ * The review rules (the list items under `## Rules` and its `###` groups) that give no reason.
+ * A rule without its why can't be judged on a case it didn't foresee, so `sureship rules check`
+ * notes each one. Notes only: they never stop work.
+ */
+export function reviewRuleNotes(text) {
+  const { sections, scan: sc } = split(text ?? '');
+  const out = [];
+  for (const s of sections) {
+    if (s.name.toLowerCase() !== 'rules') continue;
+    // code blocks and comments are no rules: blank the one, drop the other, then read the list
+    const body = visible(s.lines.map((line, k) => (sc.inFence[s.start + 1 + k] ? '' : line)).join('\n'));
+    const items = [];
+    for (const line of body.split('\n')) {
+      if (/^ {0,3}([-*+]|\d+[.)])[ \t]+\S/.test(line)) items.push([line]);
+      else if (items.length && items[items.length - 1] && /^\s+\S/.test(line)) items[items.length - 1].push(line);
+      else items.push(null);
+    }
+    for (const item of items) {
+      if (!item) continue;
+      const said = item.join('\n').replace(/\s+/g, ' ').replace(/^([-*+]|\d+[.)]) /, '').trim();
+      if (!said || REASON_WORDS.test(said)) continue;
+      out.push(`Rules: "${said.length > 70 ? `${said.slice(0, 67)}...` : said}" gives no reason. Say why it matters (Why: ...), so the reviewer can judge a case the rule didn't foresee.`);
+    }
+  }
+  return out;
 }
