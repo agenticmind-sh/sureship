@@ -156,8 +156,22 @@ test('sign-off gates, the lines that sign them off, and the rounds they count, a
   // rounds: each commit once, and only after the line that lifted the cap
   const v = (sha, decision, at) => ({ verdict: { pr: 7, headSha: sha.repeat(40), decision, createdAt: at, findings: [], summary: 'x'.repeat(12) }, comment: {} });
   const all = [v('1', 'changes', '2026-12-15T10:00:00Z'), v('1', 'changes', '2026-12-15T10:05:00Z'), v('2', 'changes', '2026-12-15T10:10:00Z'), v('3', 'ship', '2026-12-15T12:00:00Z'), { verdict: { pr: 8, headSha: '4'.repeat(40), decision: 'changes', createdAt: '2026-12-15T10:00:00Z' } }];
-  assert.deepEqual([roundsOf(all, 7).rounds.length, roundsOf(all, 7).failed, roundsOf(all, 7).latest.decision], [3, 2, 'ship']);
+  assert.deepEqual([roundsOf(all, 7).reviewed.length, roundsOf(all, 7).failed, roundsOf(all, 7).latest.decision], [3, 2, 'ship']);
   assert.equal(roundsOf(all, 7, Date.parse('2026-12-15T11:00:00Z')).failed, 0);
+  // reviewing a failed commit again, clean this time, doesn't undo its round
+  const again = [...all, v('2', 'ship', '2026-12-15T12:30:00Z')];
+  assert.deepEqual([roundsOf(again, 7).failed, roundsOf(again, 7).latest.headSha], [2, '2'.repeat(40)]);
+  // a copy of a signed verdict is the same verdict, at the time GitHub first got it
+  const signedV = (sha, decision, signedAt, postedAt, sig) => ({ verdict: { pr: 7, headSha: sha.repeat(40), decision, createdAt: signedAt, signature: { value: sig } }, comment: { created_at: postedAt, user: { login: 'eve' } } });
+  const copies = [signedV('1', 'changes', '2026-12-15T10:00:00Z', '2026-12-15T10:00:05Z', 'S1'), signedV('1', 'changes', '2026-12-15T10:00:00Z', '2026-12-15T10:20:00Z', 'S1')];
+  assert.equal(roundsOf(copies, 7, Date.parse('2026-12-15T10:10:00Z')).failed, 0);
+  // one posted over an hour after it was signed is a repost, not a round
+  const late = roundsOf([signedV('1', 'changes', '2026-12-15T10:00:00Z', '2026-12-15T12:00:00Z', 'S2')], 7);
+  assert.equal(late.failed, 0);
+  assert.match(late.ignored[0], /posted over an hour after it was signed/);
+  // GitHub's time places a verdict, not the reviewer's clock
+  const skewed = [signedV('1', 'changes', '2026-12-15T09:00:00Z', '2026-12-15T09:00:10Z', 'S3'), signedV('2', 'ship', '2026-12-15T08:00:00Z', '2026-12-15T08:30:00Z', 'S4')];
+  assert.equal(roundsOf(skewed, 7).latest.headSha, '1'.repeat(40));
   // what keeps failing: a finding raised in two rounds, a row failed in two
   const f = (title, row) => ({ decision: 'changes', summary: `round about ${title}`, findings: [{ severity: 'major', title, file: 'a.js', line: 1 }, { severity: 'nit', title: 'style', file: 'a.js', line: 2 }], verification: [{ id: row, result: 'fail', note: 'no' }] });
   const s = failureSummary([f('Refunds twice', 'V1'), f('refunds twice', 'V1'), f('Other', 'V2')]);
@@ -252,6 +266,10 @@ test('a program runs phase by phase: build, open, review, the round cap, sign-of
   assert.equal(pr1.title, 'Cancel an order: 01-api');
   assert.deepEqual(tableInBody(pr1.body).map((x) => x.id), ['V1']);
   assert.match(pr1.body, /built from phase `phases\/01-api\.md` of `\.sureship\/work\/cancel-order\/program\.md`/);
+  // the review context names the phase and the tasks a person signs off
+  const { prepareReview } = await import('../src/commands/review.js');
+  const { context } = await prepareReview({ root, config: CONFIG, gh, number: 40, log: () => {}, env: ENV });
+  assert.deepEqual([context.spec.phase, context.spec.rows.map((x) => x.id), context.spec.signoffs], ['phases/01-api.md', ['V1'], []]);
   // the next phase can't start while this one is open
   const early = await runProgramBuild(root, { slug: SLUG, gh, config: CONFIG, env: ENV, now: NOW });
   assert.match(early.problems[0], /#40 is already open for phases\/01-api\.md/);
@@ -416,13 +434,14 @@ test('the round cap holds after a clean review, in program next and in the merge
   assert.equal(r.action, 'paused-rounds');
   assert.equal(r.notes.filter((n) => /Sureship-Continue doesn't count/.test(n)).length, 4, r.notes.join('\n'));
   assert.equal((await gate()).ok, false);
-  // a teammate's line lifts it; the clean review before the line doesn't count, so review again
+  // reviewing the capped head again, clean, doesn't lift it either
+  gh.review(40, { verification: [{ id: 'V1', result: 'pass' }] }, '2026-12-15T15:05:00Z');
+  assert.equal((await next(root, gh)).action, 'paused-rounds');
+  assert.equal((await gate()).ok, false);
+  // a teammate's line lifts it: the head's clean review then lets it merge
   gh.says(40, 'ana', 'Sureship-Continue: the spec was unclear, fixed', { at: '2026-12-15T15:10:00Z' });
   r = await next(root, gh);
-  assert.deepEqual([r.action, r.rounds.failed, r.rounds.continuedBy], ['review', 0, 'ana']);
-  gh.review(40, { verification: [{ id: 'V1', result: 'pass' }] }, '2026-12-15T16:00:00Z');
-  r = await next(root, gh);
-  assert.equal(r.action, 'merge', r.problems.join('\n'));
+  assert.deepEqual([r.action, r.rounds.failed, r.rounds.continuedBy], ['merge', 0, 'ana'], r.problems.join('\n'));
   g = await gate();
   assert.equal(g.ok, true, g.problems.join('\n'));
   assert.ok(g.notes.includes('the round cap was lifted by ana'));
@@ -455,6 +474,12 @@ test('program next: plan before the spec check, blocked at the gate, closed with
   // the record names #40, which isn't merged
   const open = await runProgramBuild(wt, { slug: SLUG, gh, config: CONFIG, env: ENV, now: NOW });
   assert.ok(open.problems.some((p) => /phase phases\/01-api\.md is pull request #40, which isn't merged yet/.test(p)), open.problems.join('\n'));
+  // a pull request for the phase on a branch that doesn't name it
+  git(root, 'branch', 'feature/x', 'sureship/cancel-order/01-api');
+  gh.pulls[0].headRef = 'feature/x';
+  const { runDrift } = await import('../src/commands/drift.js');
+  assert.ok((await runDrift(gh, 40)).problems.includes('the branch is feature/x, but .sureship/work/cancel-order/work.json says this pull request builds phases/01-api.md, whose branch is sureship/cancel-order/01-api'));
+  gh.pulls[0].headRef = 'sureship/cancel-order/01-api';
   // a clean review that misses a verification row: the gate blocks it
   gh.review(40, { verification: [] }, '2026-12-15T11:00:00Z');
   r = await next(root, gh);
@@ -465,6 +490,11 @@ test('program next: plan before the spec check, blocked at the gate, closed with
   r = await next(root, gh);
   assert.deepEqual([r.action, r.pr, r.where], ['closed', 40, wt]);
   assert.match(r.waitsOn, /reopen it or build the phase again/);
+  // a closed head this checkout doesn't have: it can't tell the branch was made again, so it stays closed
+  const real = gh.pulls[0].headSha;
+  gh.pulls[0].headSha = 'f'.repeat(40);
+  assert.equal((await next(root, gh)).action, 'closed');
+  gh.pulls[0].headSha = real;
   // the worktree removed, the branch kept
   git(root, 'worktree', 'remove', '--force', wt);
   r = await next(root, gh);

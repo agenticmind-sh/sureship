@@ -106,21 +106,44 @@ export function continueLine(reviews, pr) {
 // GitHub's time for the comment first: the continue line is placed by GitHub's time too, and the
 // reviewer's own clock may be wrong
 const verdictTime = (v) => Date.parse(v.comment?.created_at || '') || Date.parse(v.verdict.createdAt || '') || 0;
+// `review submit` posts a verdict as soon as it signs it: a copy posted much later is a repost
+export const REPOST_MS = 60 * 60 * 1000;
 
 /**
- * The review rounds of one pull request: the signed verdicts for it, oldest first, each commit
- * once (its latest verdict). Only those after `since` (ms) count toward the cap.
- * Returns { rounds: [verdict], failed: n, latest: verdict | null }.
+ * The review rounds of one pull request, from its signed verdicts. Each signed verdict counts
+ * once, at the time GitHub first got it: a copy of the same signed verdict is the same verdict,
+ * and one posted over an hour after it was signed is ignored as a repost. Only verdicts after
+ * `since` (ms) count. A commit is a failed round when any of its verdicts asked for changes:
+ * reviewing it again, or going back to it, doesn't undo that.
+ * Returns { rounds: [failed round's verdict], reviewed: [commit], failed: n, latest: verdict | null, ignored }.
  */
 export function roundsOf(verdicts, prNumber, since = 0) {
-  const byCommit = new Map();
+  const ignored = [];
+  const seen = new Set();
+  const failing = new Map();
+  const reviewed = [];
+  let latest = null;
   for (const v of [...(verdicts || [])].sort((a, b) => verdictTime(a) - verdictTime(b))) {
-    if (v.verdict.pr !== prNumber || verdictTime(v) <= since) continue;
-    byCommit.delete(v.verdict.headSha); // keep insertion order by the latest verdict for the commit
-    byCommit.set(v.verdict.headSha, v.verdict);
+    if (v.verdict.pr !== prNumber) continue;
+    const id = v.verdict.signature?.value ?? JSON.stringify(v.verdict);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const at = verdictTime(v);
+    const signedAt = Date.parse(v.verdict.createdAt || '');
+    if (signedAt && at - signedAt > REPOST_MS) {
+      ignored.push(`the verdict for ${String(v.verdict.headSha).slice(0, 7)} posted by ${v.comment?.user?.login || 'someone'} doesn't count as a round: it was posted over an hour after it was signed`);
+      continue;
+    }
+    if (at <= since) continue;
+    if (!reviewed.includes(v.verdict.headSha)) reviewed.push(v.verdict.headSha);
+    if (v.verdict.decision !== 'ship') {
+      failing.delete(v.verdict.headSha);
+      failing.set(v.verdict.headSha, v.verdict);
+    }
+    latest = v.verdict;
   }
-  const rounds = [...byCommit.values()];
-  return { rounds, failed: rounds.filter((v) => v.decision !== 'ship').length, latest: rounds.at(-1) ?? null };
+  const rounds = [...failing.values()];
+  return { rounds, reviewed, failed: rounds.length, latest, ignored };
 }
 
 /**
@@ -132,7 +155,7 @@ export function roundsOf(verdicts, prNumber, since = 0) {
 export function roundCap(verdicts, reviews, pr, max) {
   const cont = continueLine(reviews, pr);
   const r = roundsOf(verdicts, pr.number, cont.line?.at ?? 0);
-  return { ...r, capped: r.failed >= max, continuedBy: cont.line?.by ?? null, ignored: cont.ignored };
+  return { ...r, capped: r.failed >= max, continuedBy: cont.line?.by ?? null, ignored: [...cont.ignored, ...r.ignored] };
 }
 
 /** The gate's problem for a capped phase, or null. */

@@ -233,8 +233,17 @@ export async function submitReview({ root, config, gh, number, verdictFile, sign
   syncBuild(item, ctx);
   assertCanStart(item, 'review', ctx);
   // the round: one per commit of this pull request that a signed verdict reviewed, as GitHub shows them
-  const before = roundsOf(findVerdicts((await gh.listComments(number)) || [], { repo: gh.repo, keys: config.reviewers.keys }).verdicts, number);
-  const round = verdict.round || 1 + before.rounds.filter((v) => v.headSha !== pr.headSha).length;
+  let round = verdict.round;
+  if (!round) {
+    try {
+      const before = roundsOf(findVerdicts((await gh.listComments(number)) || [], { repo: gh.repo, keys: config.reviewers.keys }).verdicts, number);
+      round = 1 + before.reviewed.filter((sha) => sha !== pr.headSha).length;
+    } catch (e) {
+      // GitHub didn't list the comments: count this checkout's reviews instead
+      round = 1 + item.history.filter((h) => h.step === 'review' && (h.status === 'done' || h.status === 'failed')).length;
+      log(`sureship review: couldn't read #${number}'s comments to number the round (${e.message}); numbered it ${round} from this checkout's history`);
+    }
+  }
   verdict.round = round;
   verdict = signVerdict(verdict, gh.repo, key);
 

@@ -8,6 +8,7 @@
 // program stops and asks a person, with what keeps failing. An exit gate a person signs off
 // (`Gate: sign-off: ...`) stops it too, until a teammate signs it off in a review.
 
+import { spawnSync } from 'node:child_process';
 import { tryGit } from '../git.js';
 import { loadWork, itemForWork, withSigners, workFile } from '../work.js';
 import { nextStep, saveItem, reconcile, short } from '../state.js';
@@ -72,6 +73,17 @@ export const programNextSchema = {
     notes: { type: 'array', items: { type: 'string' } },
   },
 };
+
+/** git's answer to whether `a` is an ancestor of `b`: true, false, or null when git can't tell (an unknown commit). */
+function isAncestor(root, a, b) {
+  const r = spawnSync('git', ['merge-base', '--is-ancestor', a, b], { cwd: root, stdio: 'ignore' });
+  return r.status === 0 ? true : r.status === 1 ? false : null;
+}
+
+/** The branch was made again: the closed pull request's head and the branch's tip are known, and neither holds the other. */
+function unrelated(root, closedHead, ref) {
+  return isAncestor(root, closedHead, ref) === false && isAncestor(root, ref, closedHead) === false;
+}
 
 /** The worktree a branch is checked out in, from `git worktree list`, or null. */
 function worktreeOf(root, branch) {
@@ -143,7 +155,7 @@ export async function runProgramNext(root, { slug, gh, offline = null, config: l
     // a pull request closed without a merge stops the program, until a person builds the phase
     // again: a branch that no longer holds the closed pull request's head is a new build
     const hasBranch = tryGit(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], root) != null;
-    const rebuilt = (p) => hasBranch && Boolean(p.headSha) && tryGit(['merge-base', '--is-ancestor', p.headSha, `refs/heads/${branch}`], root) == null;
+    const rebuilt = (p) => hasBranch && Boolean(p.headSha) && unrelated(root, p.headSha, `refs/heads/${branch}`);
     const closed = pulls.find((p) => p.state === 'closed' && !rebuilt(p));
     const dir = worktreeOf(root, branch);
     if (closed && !dir) return finish('closed', `#${closed.number} for ${phase} was closed without a merge: a person decides whether to build the phase again`, { pr: closed.number });
@@ -172,7 +184,8 @@ export async function runProgramNext(root, { slug, gh, offline = null, config: l
   if (rounds.continuedBy) out.rounds.continuedBy = rounds.continuedBy;
   out.rounds.failed = rounds.failed;
   const head = open.headSha;
-  const latest = rounds.latest?.headSha === head ? rounds.latest : null;
+  // the head's verdict as the check and the merge read it
+  const latest = facts.verdict?.headSha === head && facts.verdict?.pr === open.number ? facts.verdict : null;
   // the cache in this checkout follows the phase's pull request
   item.pr = open.number;
   reconcile(item, { pr: open.number, headSha: head, merged: false, verdict: latest }, ctx);

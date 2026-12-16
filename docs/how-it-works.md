@@ -374,7 +374,9 @@ is one pull request, built, reviewed and merged before the next starts.
   review context names the phase and the tasks a person signs off.
 - A program's merge stage holds only once its last phase is merged.
 
-**Review rounds.** Each signed verdict on a new commit of a phase's pull request is a round.
+**Review rounds.** Each commit of a phase's pull request that a signed verdict reviewed is a
+round, and it asked for changes if any verdict for it did: reviewing it again, or pushing back
+to it, doesn't undo that.
 When `review.maxRounds` rounds have asked for changes, the program
 pauses (`paused-rounds`) with what keeps failing: findings raised in more than one round, and
 verification rows failed in more than one. A teammate who can write to the repo (not the
@@ -385,8 +387,9 @@ Sureship-Continue: the refund rule was unclear in the spec; it is fixed now
 ```
 
 Rounds are counted again from that line. The cap holds in the `sureship/verdict` check and
-`sureship merge` too: a phase that reached it can't merge on a later clean review alone. Rounds
-are placed in time by when GitHub got the verdict comment.
+`sureship merge` (and the deploy check) too: a phase that reached it can't merge on a later
+clean review alone. Rounds are placed in time by when GitHub got the verdict comment; a copy of
+a signed verdict counts once, and one posted more than an hour after it was signed doesn't count.
 
 **Exit gates a person signs off.** A task whose gate starts with `sign-off:` is checked by a
 person, not a test:
