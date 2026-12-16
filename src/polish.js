@@ -149,7 +149,11 @@ export function coloursIn(line, { css = false, script = null } = {}) {
   // (`@include tint(#f00) {`) is read, and so is a line that ends with a comma, which may be
   // part of a value (`box-shadow: ... #f00,` or a gradient's stops).
   if (css) {
+    // SCSS interpolation (`#{$x}`) is no block: blank it out, keeping the line's length
+    text = text.replace(/#\{[^{}]*\}/g, (m) => 'x'.repeat(m.length));
     text = text.replace(/(^|[;{}])([^;{}]*)(?=\{)/g, (all, lead, sel) => {
+      // `background:left #f00 {` and `color: #f00 {` are declarations (SCSS nested properties)
+      if (/:[\s#\d]/.test(sel) || DECLARED_RE.test(sel)) return all;
       // ids inside :not(), :is(), :where() and :has() are part of the selector too
       const bare = sel.replace(/::?(?:not|is|where|has|matches|-webkit-any|-moz-any|nth-child|nth-last-child|nth-of-type|nth-last-of-type|lang|dir|host|host-context|part|slotted|state|cue|highlight)\((?:[^()]|\([^()]*\))*\)/gi, ':x');
       // a declaration (`border:solid #f00 {` in SCSS) or a mixin's call is read; a selector,
@@ -186,12 +190,15 @@ function lineCommentAt(text) {
   return -1;
 }
 
+/** A segment that starts with a property that can hold a colour, then a colon: a declaration, whatever follows. */
+const DECLARED_RE = /^\s*(?:-[a-z]+-)?(?:color|background(?:-[a-z-]+)?|border(?:-[a-z-]+)?|outline(?:-[a-z-]+)?|box-shadow|text-shadow|fill|stroke|caret-color|accent-color|column-rule(?:-[a-z-]+)?|text-decoration(?:-[a-z-]+)?|text-emphasis(?:-[a-z-]+)?|text-stroke(?:-[a-z-]+)?|text-fill-color|scrollbar-color|flood-color|lighting-color|stop-color|font(?:-[a-z-]+)?|mask(?:-[a-z-]+)?|filter|list-style)\s*:/i;
+
 /** Pseudo-classes and pseudo-elements written with one colon, for telling `a:hover {` from `border:solid #f00 {`. */
 const PSEUDO = new Set(['x', 'hover', 'focus', 'focus-visible', 'focus-within', 'active', 'visited', 'link', 'any-link', 'target', 'checked', 'disabled', 'enabled', 'required', 'optional', 'invalid', 'valid', 'placeholder-shown', 'read-only', 'read-write', 'indeterminate', 'default', 'empty', 'root', 'first-child', 'last-child', 'only-child', 'first-of-type', 'last-of-type', 'only-of-type', 'before', 'after', 'first-line', 'first-letter', 'selection', 'placeholder', 'marker', 'backdrop', 'autofill', 'open', 'modal', 'fullscreen', 'defined', 'playing', 'paused', 'popover-open', 'user-invalid', 'user-valid', 'in-range', 'out-of-range', 'scope', 'host', 'global', 'local', 'export', 'deep', 'first', 'left', 'right', 'blank']);
 
 /**
  * Whether a `#` and digits after a `//` reads as an issue number (`// fixes #123`): outside
- * quotes, counted from the `//`, and not where a value goes (after `:`, `=`, `(`, `[`, `,` or `{`).
+ * quotes, counted from the `//`, with no `:` or `;` between (which would mean a declaration follows), and not where a value goes (after `=`, `(`, `[`, `,` or `{`).
  */
 function issueAt(text, from, at) {
   let quote = null;
@@ -203,8 +210,10 @@ function issueAt(text, from, at) {
     } else if (c === '"' || c === "'" || c === '`') quote = c;
   }
   if (quote) return false;
+  // a declaration after the `//` (`a // b; border: 1px solid #222`) means it isn't a comment
+  if (/[:;]/.test(text.slice(from + 2, at))) return false;
   const before = text.slice(from, at).replace(/\s+$/, '').slice(-1);
-  return !':=([,{'.includes(before) || before === '/';
+  return !'=([,{'.includes(before);
 }
 
 function cleanFont(raw) {

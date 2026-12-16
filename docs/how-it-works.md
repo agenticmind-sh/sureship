@@ -521,9 +521,11 @@ declaration:
 What isn't read: named colours (`red`), design tokens, utility classes such as `bg-red-500`,
 `oklch()`, `lab()` and `hwb()`, `hsl()` written without `%`, the `font:` shorthand, colours in
 JSON token files, and the colour code of native apps (`Color(0xFF...)`, `UIColor(...)`). A `#`
-and digits after a `//` comment (`// fixes #123`), outside quotes and not where a value goes,
-is an issue number, not a colour; any other colour after a `//` is still read. An id in a selector, `:not()` and `:is()` included, isn't a
-colour. The check sees values written out; the review
+and digits after a `//` comment (`// fixes #123`), outside quotes, with no `:` or `;` after the
+`//` and not where a value goes, is an issue number, not a colour; any other colour after a `//`
+is still read. An id in a selector, `:not()` and `:is()` included, isn't a colour, but a line
+that starts with a colour property (`background:left #f00 {` in SCSS) is a declaration and is
+read. The check sees values written out; the review
 covers the rest.
 
 A pull request is screen work when its work item names screens. On the item's own branch it

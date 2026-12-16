@@ -676,3 +676,24 @@ test('digits after a // count as a colour where a value goes, and colons decide 
   assert.deepEqual(coloursIn('a:nth-child(2n) #add {', { css: true }), []);
   assert.deepEqual(coloursIn('a::before, b:focus-visible #face {', { css: true }), []);
 });
+
+test('a value that starts like a pseudo-class, SCSS interpolation and a declaration after a // are read', async () => {
+  for (const line of ['  background:left #ff00aa #{$x};', 'background:right #ff00aa { repeat: no-repeat; }', 'background:local #ff00aa {', 'text-emphasis:open #ff00aa {', '  color:state(x) #ff00aa {']) {
+    assert.deepEqual(coloursIn(line, { css: true }).map((c) => c.value), ['#ff00aa'], line);
+  }
+  for (const line of ['  /* see // docs */ box-shadow: inset 0 0 0 1px #222222;', '  a // b; border: 1px solid #222222;']) {
+    assert.equal(coloursIn(line, { script: 'code' }).length, 1, line);
+  }
+  assert.equal(coloursIn('// a b: #222222', { script: 'component' }).length, 1);
+  assert.deepEqual(coloursIn('// fixes #123', { script: 'code' }), []);
+  assert.deepEqual(coloursIn('a:hover #add {', { css: true }), []);
+  // GitHub lists no commits and doesn't say how many there are: refused
+  const { root } = await branded();
+  const { runFixStart } = await import('../src/commands/build.js');
+  const plain = await runFixStart(root, { slug: 'bare', title: 'Bare', config: CONFIG, now: NOW });
+  const pr = { number: 43, baseRef: 'main', headRef: 'sureship/bare', headRepo: REPO, headSha: git(plain.worktree, 'rev-parse', 'HEAD') };
+  const gh = new RepoGitHub(root, pr);
+  gh.pullCommits = async () => [];
+  const p = await polishOfPull(gh, CONFIG, pr, ['src/a.js']);
+  assert.match(p.problems[0], /couldn't read every commit of this pull request/);
+});
