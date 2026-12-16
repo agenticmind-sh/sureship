@@ -8,9 +8,12 @@ import { reconcile, saveItem, itemPr, short } from '../state.js';
 import { listItems, describeItem, withSigners } from '../work.js';
 import { resolveRepo } from '../github.js';
 import { projectTree, hasCommit } from '../tree.js';
+import { evaluate } from '../gate.js';
+import { loadBaseConfig } from './check.js';
 
 export async function statusRows({ root, config, gh = null }) {
   const rows = [];
+  const baseConfigs = new Map(); // one read of the settings per base branch
   // a confirmed concept counts only with a signature from a reviewer key in the settings
   const signers = { keys: config?.reviewers?.keys, repo: gh?.repo || resolveRepo(process.env, root) || undefined };
   for (const { work, item, broken } of listItems(root, signers)) {
@@ -21,9 +24,10 @@ export async function statusRows({ root, config, gh = null }) {
     const pr = itemPr(item);
     const notes = [];
     let ctx = withSigners({ root }, signers);
+    let facts = null;
     if (gh && pr) {
       try {
-        const facts = await gatherFacts(gh, config, pr);
+        facts = await gatherFacts(gh, config, pr);
         reconcile(item, { pr, headSha: facts.pr.headSha, merged: facts.pr.merged, verdict: facts.verdict }, ctx);
         if (facts.pr.state === 'closed' && !facts.pr.merged) notes.push('the pull request is closed without a merge');
         // stage files are judged as they are at the pull request's head, when this clone has it
@@ -41,6 +45,30 @@ export async function statusRows({ root, config, gh = null }) {
       stage = d.stage;
       waitsOn = d.waitsOn;
       if (d.note) notes.push(d.note);
+      // reviewed, yet merge would still refuse (a sensitive path without a person's approval, a
+      // failed gate): it waits on that first, as merge's own strict check says
+      const merged = item.steps.merge?.status === 'done' && item.steps.merge.sha === item.sha;
+      if (stage === 'merge' && facts && !merged) {
+        const then = `, then \`sureship merge ${pr}\`${item.phasesLeft?.length ? `, then the program's next phase (${item.phasesLeft.length} left)` : ''}`;
+        if (facts.pr.state !== 'open') waitsOn = 'the pull request to be reopened: it is closed without a merge';
+        else {
+          try {
+            // merge reads the settings on the base branch and the facts with them, so status does too
+            const ref = facts.pr.baseRef;
+            if (!baseConfigs.has(ref)) baseConfigs.set(ref, await loadBaseConfig(gh, ref));
+            const base = baseConfigs.get(ref);
+            if (!base.config) waitsOn = base.error;
+            else {
+              const strictFacts = await gatherFacts(gh, base.config, pr, facts.pr);
+              const held = evaluate(base.config, strictFacts, { strict: true });
+              if (held.notGuarded) waitsOn = `nothing Sureship can merge: base branch ${ref} is not one Sureship guards (${base.config.baseBranches.join(', ')})`;
+              else if (!held.ok) waitsOn = `${held.problems.join('; ')}${then}`;
+            }
+          } catch (e) {
+            notes.push(`couldn't check what merge would say: ${e.message}`);
+          }
+        }
+      }
     } catch (e) {
       waitsOn = 'a stage file Sureship can read';
       notes.push(e.message);

@@ -1,0 +1,12 @@
+{
+  "name": "demo-dates",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A small order list for the Sureship demo. Its dates show in UTC, which is the bug the demo fixes.",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test"
+  }
+}

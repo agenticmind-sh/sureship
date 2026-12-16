@@ -12,7 +12,8 @@ import { newItem, saveItem, loadItem, markDone, markFailed, moveToCommit, assert
 import { statusRows, renderStatus } from '../src/commands/status.js';
 import { runWorkNew } from '../src/commands/work.js';
 import { prepareReview, submitReview } from '../src/commands/review.js';
-import { config as testConfig, FakeGitHub, pr, SHA, SHA2, KEY, KEYS_SETTING, confirmedRules, signConcept, SIGNERS } from './helpers.js';
+import { config as testConfig, FakeGitHub, pr, SHA, SHA2, KEY, OTHER_KEY, KEYS_SETTING, comment, signed as signedVerdict, verdict, confirmedRules, signConcept, SIGNERS } from './helpers.js';
+import { renderComment } from '../src/verdict.js';
 
 const signed = (root) => withSigners({ root }, SIGNERS);
 
@@ -373,4 +374,58 @@ test('work and status through the CLI', () => {
   assert.equal(json.checkedGitHub, false);
   assert.deepEqual(json.items.map((i) => [i.id, i.stage, i.pr]), [['dates', 'review', 7]]);
   assert.match(run('--help').stdout, /sureship status/);
+});
+
+test('reviewed but held at the merge: status waits on what merge would refuse for', async () => {
+  const root = project();
+  createWork(root, { slug: 'pay', path: 'review-only', pr: 7 });
+  saveItem(root, itemForWork(root, loadWork(root, 'pay')));
+  const cfg = testConfig({ risk: { humanSignoff: ['src/payments/**'] } });
+  const gh = new FakeGitHub({ files: ['src/payments/charge.js'] });
+  let [row] = await statusRows({ root, config: cfg, gh });
+  assert.equal(row.stage, 'merge');
+  assert.match(row.waitsOn, /^changes to sensitive paths \(src\/payments\/charge\.js\) need an approving review from a person on commit aaaaaaa, then `sureship merge 7`$/);
+
+  // a writer's approval on the head: it waits on the merge alone again
+  gh.reviews = [{ state: 'APPROVED', commitId: gh.pr.headSha, login: 'sam', userType: 'User' }];
+  gh.perms = { sam: 'write' };
+  [row] = await statusRows({ root, config: cfg, gh });
+  assert.equal(row.waitsOn, '`sureship merge 7` on aaaaaaa');
+});
+
+test('status goes by the base branch settings, and says when the base is not guarded', async () => {
+  const root = project();
+  createWork(root, { slug: 'side', path: 'review-only', pr: 7 });
+  saveItem(root, itemForWork(root, loadWork(root, 'side')));
+  // the local settings name no sensitive path; the base branch's settings do
+  const local = testConfig({ risk: { humanSignoff: [] } });
+  const gh = new FakeGitHub({ files: ['src/billing/plan.js'] });
+  gh.configText = JSON.stringify({ version: 1, baseBranches: ['main'], reviewers: { keys: KEYS_SETTING }, gates: [{ name: 'test', run: 'npm test' }], risk: { humanSignoff: ['src/billing/**'] } });
+  let [row] = await statusRows({ root, config: local, gh });
+  assert.match(row.waitsOn, /^changes to sensitive paths \(src\/billing\/plan\.js\)/);
+
+  gh.files = ['src/date.js'];
+  gh.pr = { ...gh.pr, baseRef: 'release' };
+  [row] = await statusRows({ root, config: local, gh });
+  assert.equal(row.waitsOn, 'nothing Sureship can merge: base branch release is not one Sureship guards (main)');
+
+  gh.configText = null;
+  [row] = await statusRows({ root, config: local, gh });
+  assert.equal(row.waitsOn, 'no .sureship/config.json on release: run `npx sureship init` and merge it first');
+});
+
+test('status finds the verdict with the base branch keys, as merge does, and says when the pull request is closed', async () => {
+  const root = project();
+  createWork(root, { slug: 'keys', path: 'review-only', pr: 7 });
+  saveItem(root, itemForWork(root, loadWork(root, 'keys')));
+  // the branch's own settings trust a key the base branch doesn't: the verdict is signed with it
+  const local = testConfig({ reviewers: { keys: [{ name: 'branch key', publicKey: OTHER_KEY.publicKey }] } });
+  const gh = new FakeGitHub({ comments: [comment(renderComment(signedVerdict(verdict(), OTHER_KEY)))] });
+  let [row] = await statusRows({ root, config: local, gh });
+  assert.equal(row.stage, 'merge', 'the local settings accept the verdict');
+  assert.match(row.waitsOn, /no Sureship review|no signed/i, `merge reads the base keys and refuses: ${row.waitsOn}`);
+
+  gh.pr = { ...gh.pr, state: 'closed', merged: false };
+  [row] = await statusRows({ root, config: local, gh });
+  assert.equal(row.waitsOn, 'the pull request to be reopened: it is closed without a merge');
 });

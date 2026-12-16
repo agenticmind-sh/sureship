@@ -101,9 +101,12 @@ yourself by copying its `skills/security-audit` folder to `~/.claude/skills/secu
 ## Learn more
 
 - [Getting started](docs/getting-started.md)
+- [The three-minute demo](docs/demo.md), with its project in [examples/demo-dates](examples/demo-dates)
+- [Commands](docs/commands.md)
 - [Settings reference](docs/config.md)
 - [Writing your project's rules](docs/rules.md)
 - [How the check works, and its trust model](docs/how-it-works.md)
+- [Evals](docs/evals.md): the stage chain on three projects of different sizes (`npm run evals`)
 
 ## What's next
 

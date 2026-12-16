@@ -667,6 +667,8 @@ main(process.argv.slice(2)).then(
   (code) => process.exit(code ?? 0),
   (e) => {
     console.error(`sureship: ${e.message}`);
+    // SURESHIP_DEBUG=1 shows where a bug in Sureship itself was thrown, for a report or the evals
+    if (process.env.SURESHIP_DEBUG && [TypeError, ReferenceError, RangeError].some((C) => e instanceof C)) console.error(e.stack);
     process.exit(1);
   },
 );

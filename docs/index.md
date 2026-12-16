@@ -12,9 +12,25 @@ head commit and every required gate passed.
 
 **Status: 0.1, not released yet.**
 
+Start here:
+
 - [Getting started](getting-started.md)
+- [The three-minute demo](demo.md): one real bug, from a fresh repo to a merged pull request
+
+Reference:
+
+- [Commands](commands.md)
 - [Settings reference](config.md)
 - [Writing your project's rules](rules.md)
 - [How the check works](how-it-works.md)
+
+Proof:
+
+- [Evals](evals.md): the whole stage chain on three projects of different sizes
+- [Examples](https://github.com/agenticmind-sh/sureship/tree/main/examples): the demo project,
+  a deploy workflow and example rule files
+
+Also:
+
 - [Brand guide](brand.md)
 - [Source on GitHub](https://github.com/agenticmind-sh/sureship)

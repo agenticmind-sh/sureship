@@ -111,8 +111,9 @@ test('every example that ships is filled in, gives every rule a reason, and its 
     const r = checkRules(text);
     assert.equal(r.filled, true, `${name}: ${r.fillProblems.join('; ')}`);
     assert.equal(r.confirmed, false, `${name}: an example is never confirmed; each project confirms its own`);
-    assert.deepEqual(r.notes, [], name);
     const brand = brandOf(text);
+    // "no brand yet" is a note by design; any other note is a rule the example got wrong
+    assert.deepEqual(r.notes.filter((n) => !(brand.none && /^Brand: there is no brand yet/.test(n))), [], name);
     assert.ok(brand.none || (brand.colours?.length && brand.fonts?.length), `${name}: the Brand section names colours and fonts`);
     // the sign-off section carries the config setting in a json block
     const json = /## Paths that need a person's sign-off[\s\S]*?```json\n([\s\S]*?)\n```/.exec(text);
@@ -200,4 +201,12 @@ test('a broken config never stops the template from being written', () => {
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /To use this file, set "rules": "docs\/r\.md"/);
   assert.ok(existsSync(join(root, 'docs/r.md')));
+});
+
+test('rules check names every line left to fill in, not only the first in a section', () => {
+  const text = filled(TEMPLATE).replace('What is true of Stack here.', `- Runs on: ${TO_FILL}: where it runs\n- Language: Go\n- Track: ${TO_FILL}: Lite, Standard or Program`);
+  const r = checkRules(text);
+  assert.equal(r.filled, false);
+  assert.deepEqual(r.fillProblems, [`Stack: still has a line to fill in: - Runs on: ${TO_FILL}: where it runs`, `Stack: still has a line to fill in: - Track: ${TO_FILL}: Lite, Standard or Program`]);
+  assert.equal(checkRules(filled(TEMPLATE)).filled, true, 'and passes once every line is filled');
 });

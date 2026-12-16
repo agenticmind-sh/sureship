@@ -33,7 +33,7 @@ export function renderMatch({ matched, total, errors }, files) {
   const out = [];
   const n = matched.length;
   if (!total) out.push(`sureship lessons: no lessons yet in ${LESSONS_DIR}/`);
-  else out.push(`sureship lessons: ${n} of ${total} lesson${total === 1 ? '' : 's'} apply to the ${files.length} file${files.length === 1 ? '' : 's'} given`);
+  else out.push(`sureship lessons: ${n} of ${total} lesson${total === 1 ? '' : 's'} ${n === 1 ? 'applies' : 'apply'} to the ${files.length} file${files.length === 1 ? '' : 's'} given`);
   let area = null;
   for (const l of matched) {
     if (l.area !== area) {
