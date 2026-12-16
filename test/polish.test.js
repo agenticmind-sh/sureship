@@ -697,3 +697,14 @@ test('a value that starts like a pseudo-class, SCSS interpolation and a declarat
   const p = await polishOfPull(gh, CONFIG, pr, ['src/a.js']);
   assert.match(p.problems[0], /couldn't read every commit of this pull request/);
 });
+
+test('a colour beside SCSS interpolation, in an @if, at the end of a call or after a url is read', () => {
+  for (const line of ['  background: #ff00aa#{$a};', '  border: 1px solid #{$w}#ff00aa;', '@if $c == #ff00aa {', '@else if $c != #ff00aa {', 'if color == #ff00aa {', '  #ff00aa) {', '.m(1; #ff00aa) {', '/* old */ background:left #ff00aa {', '  *background:left #ff00aa {', '  #ff00aa #{if($a, #{$b}, c)},']) {
+    assert.deepEqual(coloursIn(line, { css: true }).map((c) => c.value), ['#ff00aa'], line);
+  }
+  for (const line of ['  background: url( //cdn.example.com/a.png) #000000;', '  mask: url( //x/m.svg) no-repeat #222222;']) {
+    assert.equal(coloursIn(line, { script: 'code' }).length, 1, line);
+  }
+  assert.deepEqual(coloursIn('.btn:not(#fade) {', { css: true }), []);
+  assert.deepEqual(coloursIn('const x = 1; // fixes #123', { script: 'code' }), []);
+});

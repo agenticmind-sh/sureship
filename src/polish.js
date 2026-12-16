@@ -150,16 +150,16 @@ export function coloursIn(line, { css = false, script = null } = {}) {
   // part of a value (`box-shadow: ... #f00,` or a gradient's stops).
   if (css) {
     // SCSS interpolation (`#{$x}`) is no block: blank it out, keeping the line's length
-    text = text.replace(/#\{[^{}]*\}/g, (m) => 'x'.repeat(m.length));
+    for (let prev; prev !== text; ) { prev = text; text = text.replace(/#\{[^{}]*\}/g, (m) => ' '.repeat(m.length)); }
     text = text.replace(/(^|[;{}])([^;{}]*)(?=\{)/g, (all, lead, sel) => {
       // `background:left #f00 {` and `color: #f00 {` are declarations (SCSS nested properties)
-      if (/:[\s#\d]/.test(sel) || DECLARED_RE.test(sel)) return all;
+      if (/:[\s#\d]/.test(sel) || DECLARED_RE.test(sel.replace(/\/\*.*?\*\/|^\s*[*_]/g, '')) || /^\s*@|[=!<>]=/.test(sel)) return all;
       // ids inside :not(), :is(), :where() and :has() are part of the selector too
       const bare = sel.replace(/::?(?:not|is|where|has|matches|-webkit-any|-moz-any|nth-child|nth-last-child|nth-of-type|nth-last-of-type|lang|dir|host|host-context|part|slotted|state|cue|highlight)\((?:[^()]|\([^()]*\))*\)/gi, ':x');
       // a declaration (`border:solid #f00 {` in SCSS) or a mixin's call is read; a selector,
       // whose every colon starts a pseudo-class or pseudo-element, isn't
       const declaration = [...bare.matchAll(/:(:?)([\w-]*)/g)].some((c) => !c[1] && !PSEUDO.has(c[2].toLowerCase()) && bare[c.index - 1] !== ':');
-      return declaration || bare.includes('(') ? all : lead;
+      return declaration || /[()]/.test(bare) ? all : lead;
     });
   }
   // after a line comment, a `#` and digits is an issue, not a colour: `// fixes #123`. In a
@@ -185,7 +185,7 @@ function lineCommentAt(text) {
       if (c === '\\') i++;
       else if (c === quote) quote = null;
     } else if (c === '"' || c === "'" || c === '`') quote = c;
-    else if (c === '/' && text[i + 1] === '/' && (i === 0 || /\s/.test(text[i - 1]))) return i;
+    else if (c === '/' && text[i + 1] === '/' && (i === 0 || /\s/.test(text[i - 1])) && !/[(=:,[{]\s*$/.test(text.slice(0, i))) return i;
   }
   return -1;
 }
