@@ -108,7 +108,10 @@ class RepoGitHub {
     const p = this.pulls.find((x) => x.number === n);
     const head = this.view(p).headSha;
     const fork = git(this.root, 'merge-base', p.baseRef, head);
-    return git(this.root, 'rev-list', '--reverse', `${fork}..${head}`).split('\n').filter(Boolean).map((sha) => ({ sha }));
+    return git(this.root, 'rev-list', '--reverse', '--parents', `${fork}..${head}`).split('\n').filter(Boolean).map((l) => {
+      const [sha, ...parents] = l.split(' ');
+      return { sha, parents };
+    });
   }
   async pathCommits(path, ref) {
     return git(this.root, 'rev-list', ref, '--', path).split('\n').filter(Boolean);

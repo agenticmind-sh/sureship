@@ -143,14 +143,20 @@ const NOT_COLOUR_BEFORE = /(?:[\w&#/\\-]|(?:href|to|xlink:href|src|action)\s*=\s
  * The colours written in a line, as [{ value, rgb: [r, g, b], at }]. With `css`, a line that
  * opens or continues a selector is skipped, so `#add {` is an id, not a colour.
  */
-export function coloursIn(line, { css = false, script = false } = {}) {
+export function coloursIn(line, { css = false, script = null } = {}) {
   let text = String(line);
   // a selector before a `{` is no colour: `#add, #face {`. A selector with brackets
   // (`@include tint(#f00) {`) is read, and so is a line that ends with a comma, which may be
   // part of a value (`box-shadow: ... #f00,` or a gradient's stops).
-  if (css) text = text.replace(/(^|[;{}])([^;{}()]*)(?=\{)/g, (all, lead, sel) => (/:\s/.test(sel) ? all : lead));
-  // in a script, a line comment shows nothing: `// fixes #123`
-  if (script) text = text.replace(/(^|\s)\/\/.*$/, '$1');
+  if (css) {
+    // ids inside :not(), :is(), :where() and :has() are part of the selector too
+    text = text.replace(/:(?:not|is|where|has|matches|-webkit-any|-moz-any)\([^(){};]*\)/gi, ':x');
+    text = text.replace(/(^|[;{}])([^;{}()]*)(?=\{)/g, (all, lead, sel) => (/:[\s#\d]/.test(sel) ? all : lead));
+  }
+  // a line comment shows nothing: `// fixes #123`. In a script, a `//` outside quotes starts
+  // one; in a component or template file, only a line that starts with `//` is one.
+  if (script === 'code') text = withoutLineComment(text);
+  else if (script === 'component' && /^\s*\/\//.test(text)) text = '';
   const out = [];
   for (const m of text.matchAll(HEX_RE)) {
     if (NOT_COLOUR_BEFORE.test(text.slice(0, m.index))) continue;
@@ -159,6 +165,20 @@ export function coloursIn(line, { css = false, script = false } = {}) {
   for (const m of text.matchAll(RGB_RE)) out.push({ value: m[0], rgb: [channel(m[1]), channel(m[2]), channel(m[3])], at: m.index });
   for (const m of text.matchAll(HSL_RE)) out.push({ value: m[0], rgb: hslRgb(parseFloat(m[1]), parseFloat(m[2]), parseFloat(m[3])), at: m.index });
   return out.sort((a, b) => a.at - b.at);
+}
+
+/** A line of code without its `// comment`, reading quotes so a `//` in a string stays. */
+function withoutLineComment(text) {
+  let quote = null;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quote) {
+      if (c === '\\') i++;
+      else if (c === quote) quote = null;
+    } else if (c === '"' || c === "'" || c === '`') quote = c;
+    else if (c === '/' && text[i + 1] === '/' && (i === 0 || /\s/.test(text[i - 1]))) return text.slice(0, i);
+  }
+  return text;
 }
 
 function cleanFont(raw) {
@@ -215,7 +235,8 @@ export function onBrandFont(brand, name) {
 
 const STYLE_EXT = /\.(css|scss|sass|less|styl|pcss|postcss|js|jsx|ts|tsx|mjs|cjs|vue|svelte|astro|html?|erb|hbs|handlebars|ejs|liquid|njk|twig|svg|dart|swift|kt|xml)$/i;
 const CSS_EXT = /\.(css|scss|sass|less|styl|pcss|postcss)$/i;
-const SCRIPT_EXT = /\.(js|jsx|ts|tsx|mjs|cjs|vue|svelte|astro|dart|swift|kt)$/i;
+const SCRIPT_EXT = /\.(js|jsx|ts|tsx|mjs|cjs|dart|swift|kt)$/i;
+const COMPONENT_EXT = /\.(vue|svelte|astro)$/i;
 const SKIP_DIR = new Set(['node_modules', 'vendor', 'dist', 'build', 'out', 'coverage', '.sureship', '.git', 'test', 'tests', '__tests__', 'spec', 'specs', 'e2e', 'fixtures']);
 
 /** Whether a changed file is one the brand check reads. */
@@ -302,7 +323,7 @@ export function brandCheck(brand, added) {
     const reason = allow ? allow[1].replace(/(\*\/|-->|\}|#\}|%\}|\*\/\s*\})[\s\S]*$/, '').trim().slice(0, 200) : '';
     const accepted = REASON_RE.test(reason) ? reason : null;
     const css = CSS_EXT.test(a.file);
-    const script = SCRIPT_EXT.test(a.file);
+    const script = SCRIPT_EXT.test(a.file) ? 'code' : COMPONENT_EXT.test(a.file) ? 'component' : null;
     if (brand.colours) {
       for (const c of coloursIn(a.text, { css, script })) if (!onBrandColour(brand, c.rgb)) findings.push({ file: a.file, line: a.line, kind: 'colour', value: c.value, accepted, marked: Boolean(allow) });
     }
@@ -451,12 +472,17 @@ export async function polishOfPull(gh, config, pr, files, opts = {}) {
       if (!gone) {
         // any commit of this pull request that named screens in work.json makes it screen work
         const file = `${WORK_DIR}/${slug}/${WORK_FILE}`;
-        const own = await gh.pullCommits(pr.number);
-        const touched = own && pr.headSha ? await gh.pathCommits(file, pr.headSha) : null;
-        if (!own || !touched) gone = `couldn't read the history of ${file}, so the check can't tell whether this is screen work`;
+        const prCommits = await gh.pullCommits(pr.number);
+        const listedAll = Array.isArray(prCommits) && (typeof pr.commits !== 'number' || prCommits.length >= pr.commits);
+        // a straight history: the commits that changed work.json are all of them. A merge can
+        // hide a side's commits from that listing, so then every commit is read.
+        const merges = listedAll && prCommits.some((c) => (c.parents?.length ?? 1) > 1);
+        const touched = listedAll && !merges ? await gh.pathCommits(file, pr.headSha) : null;
+        if (!listedAll || (!merges && !touched)) gone = `couldn't read the history of ${file}, so the check can't tell whether this is screen work`;
         else {
-          const mine = new Set(own.map((c) => c.sha));
-          for (const sha of touched.filter((x) => mine.has(x))) {
+          const inPr = new Set(prCommits.map((c) => c.sha));
+          const toRead = merges ? prCommits.map((c) => c.sha) : touched.filter((x) => inPr.has(x));
+          for (const sha of toRead) {
             const then = parseJson(await gh.getFile(file, sha));
             if (then?.polish) {
               gone = `this branch named screens for ${then.polish.screens?.map((x) => x.id).join(', ') || 'its screens'} at ${sha.slice(0, 7)}, but ${file} no longer names them: screen work keeps naming its screens`;

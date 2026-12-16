@@ -253,10 +253,10 @@ export class GitHub {
     return { total: c.total_commits ?? c.ahead_by ?? 0, commits: (c.commits || []).map((x) => ({ sha: x.sha, parents: (x.parents || []).map((p) => p.sha) })) };
   }
 
-  /** A pull request's own commits, oldest first, as [{ sha, message, authorDate }] (GitHub lists at most 250). */
+  /** A pull request's own commits, oldest first, as [{ sha, message, authorDate, parents }] (GitHub lists at most 250). */
   async pullCommits(number) {
     const list = await this.paginate(this.r(`/pulls/${number}/commits`), undefined, 3);
-    return list.map((c) => ({ sha: c.sha, message: c.commit?.message || '', authorDate: c.commit?.author?.date || null }));
+    return list.map((c) => ({ sha: c.sha, message: c.commit?.message || '', authorDate: c.commit?.author?.date || null, parents: (c.parents || []).map((p) => p.sha) }));
   }
 
   /** The commits that changed a file, newest first, reachable from `ref`, as shas (at most 100), or null. */

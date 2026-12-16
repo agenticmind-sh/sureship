@@ -121,7 +121,10 @@ class RepoGitHub {
     const p = this.pr ?? null;
     const head = p?.headSha;
     const fork = git(this.root, 'merge-base', p.baseRef, head);
-    return git(this.root, 'rev-list', '--reverse', `${fork}..${head}`).split('\n').filter(Boolean).map((sha) => ({ sha }));
+    return git(this.root, 'rev-list', '--reverse', '--parents', `${fork}..${head}`).split('\n').filter(Boolean).map((l) => {
+      const [sha, ...parents] = l.split(' ');
+      return { sha, parents };
+    });
   }
   async pathCommits(path, ref) {
     return git(this.root, 'rev-list', ref, '--', path).split('\n').filter(Boolean);
@@ -527,8 +530,8 @@ test('the brand reader takes the ways people write a brand and a stylesheet', as
   assert.deepEqual(coloursIn("  'accent': #ff0000,", { css: true }).map((c) => c.value), ['#ff0000']);
   assert.deepEqual(coloursIn('a:hover, #add {', { css: true }), []);
   // a script's comment shows no colour
-  assert.deepEqual(coloursIn('const x = 1; // fixes #123', { script: true }), []);
-  assert.deepEqual(coloursIn("const c = '#123'; // brand", { script: true }).map((c) => c.value), ['#123']);
+  assert.deepEqual(coloursIn('const x = 1; // fixes #123', { script: 'code' }), []);
+  assert.deepEqual(coloursIn("const c = '#123'; // brand", { script: 'code' }).map((c) => c.value), ['#123']);
   assert.equal(unquotePath('"b/src/caf\\303\\251.css"'), 'b/src/café.css');
   const brand = brandOf(rulesWith(BRAND));
   // a reason of a few words, not a stray mark
@@ -611,5 +614,47 @@ test('the brand reader reads a rule on one line, a mixin, a font for a use, and 
   assert.deepEqual(coloursIn('#add, #face {', { css: true }), []);
   assert.deepEqual(brandOf(rulesWith('- Colours: #0F172A\n- Fonts: Inter for body, Playfair Display for headings')).fonts, ['inter', 'playfair display']);
   const brand = brandOf(rulesWith(BRAND));
-  assert.deepEqual(brandCheck(brand, [{ file: 'src/Cart.vue', line: 1, text: '  total() { return 1 } // fixes #123' }]).problems, []);
+  assert.deepEqual(brandCheck(brand, [{ file: 'src/Cart.vue', line: 1, text: '  // fixes #123' }]).problems, []);
+});
+
+test("a merge doesn't hide the commits that named screens, and a history GitHub cuts short is refused", async () => {
+  const { root, shots } = await branded();
+  const { runFixStart } = await import('../src/commands/build.js');
+  const f = await runFixStart(root, { slug: 'side', title: 'Side', config: CONFIG, now: NOW });
+  const wt = f.worktree;
+  const start = git(wt, 'rev-parse', 'HEAD');
+  const item = '.sureship/work/side';
+  const before = readFileSync(join(wt, item, 'work.json'), 'utf8');
+  runPolishScreens(wt, { slug: 'side', screens: ['cart'] });
+  runPolishShot(wt, { slug: 'side', screen: 'cart', when: 'before', image: image(shots, 'b.png', 1), now: NOW });
+  // the record put back as it was, and the shots gone, on one side
+  writeFileSync(join(wt, item, 'work.json'), before);
+  git(wt, 'rm', '-q', '-r', `${item}/shots.json`, `${item}/shots`);
+  commitAll(wt, 'put it back');
+  const side = git(wt, 'rev-parse', 'HEAD');
+  // the change on the other side, then a merge of the two
+  git(wt, 'checkout', '-q', '-B', 'sureship/side', start);
+  writeFileSync(join(wt, 'src/ui/cart.css'), '.cart {\n  color: #ff00aa;\n}\n');
+  commitAll(wt, 'pink');
+  git(wt, 'merge', '-q', '--no-edit', side);
+  const pr = { number: 41, baseRef: 'main', headRef: 'sureship/side', headRepo: REPO, headSha: git(wt, 'rev-parse', 'HEAD') };
+  const gh = new RepoGitHub(root, pr);
+  assert.equal(git(root, 'rev-list', pr.headSha, '--', `${item}/work.json`).split('\n').filter(Boolean).length, 1, 'the path listing sees only the start');
+  const p = await polishOfPull(gh, CONFIG, pr, ['src/ui/cart.css']);
+  assert.ok(p, 'the merge doesn\'t make it ordinary work');
+  assert.match(p.problems[0], /this branch named screens for cart at [0-9a-f]{7}/);
+  // more commits than GitHub listed: refused
+  const plain = await runFixStart(root, { slug: 'plain', title: 'Plain', config: CONFIG, now: NOW });
+  const pr2 = { number: 42, baseRef: 'main', headRef: 'sureship/plain', headRepo: REPO, headSha: git(plain.worktree, 'rev-parse', 'HEAD'), commits: 300 };
+  const p2 = await polishOfPull(new RepoGitHub(root, pr2), CONFIG, pr2, ['src/a.js']);
+  assert.match(p2.problems[0], /couldn't read the history of/);
+  assert.equal(await polishOfPull(new RepoGitHub(root, { ...pr2, commits: 1 }), CONFIG, { ...pr2, commits: 1 }, ['src/a.js']), null);
+});
+
+test('ids in :not() and :is() are a selector, and a // in a string or a template is no comment', () => {
+  assert.deepEqual(coloursIn('.btn:not(#fade) {', { css: true }), []);
+  assert.deepEqual(coloursIn('a:is(#cafe, #bad) > b {', { css: true }), []);
+  assert.deepEqual(coloursIn('const s = " //", c = "#e11d48"', { script: 'code' }).map((c) => c.value), ['#e11d48']);
+  assert.deepEqual(coloursIn('<b>a // b</b><i style="color:#e11d48">', { script: 'component' }).map((c) => c.value), ['#e11d48']);
+  assert.deepEqual(coloursIn('  // fixes #123', { script: 'component' }), []);
 });
