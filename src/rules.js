@@ -269,7 +269,8 @@ export function addHouseSections(text, bodies) {
     const name = SECTION_NAMES.find((n) => n.toLowerCase() === sc.names[k].toLowerCase());
     if (!name || !bodies[name] || !String(bodies[name]).trim()) continue;
     if (parsed.duplicates.includes(name)) continue;
-    if (parsed.sections[name] !== placeholderFor(name)) continue;
+    // untouched: only the placeholder, with or without the template's guidance comment
+    if (visible(parsed.sections[name]) !== placeholderFor(name)) continue;
     const from = sc.heads[k] + 1;
     const to = k + 1 < sc.heads.length ? sc.heads[k + 1] : lines.length;
     lines.splice(from, to - from, '', ...String(bodies[name]).trim().split('\n'), '');
@@ -310,14 +311,31 @@ export function reviewRuleNotes(text) {
     // code blocks and comments are no rules: blank the one, drop the other, then read the list
     const body = visible(s.lines.map((line, k) => (sc.inFence[s.start + 1 + k] ? '' : line)).join('\n'));
     const items = [];
+    let open = null; // the item being read: { lines, indent } where indent is where its text starts
+    let blank = false;
     for (const line of body.split('\n')) {
-      if (/^ {0,3}([-*+]|\d+[.)])[ \t]+\S/.test(line)) items.push([line]);
-      else if (items.length && items[items.length - 1] && /^\s+\S/.test(line)) items[items.length - 1].push(line);
-      else items.push(null);
+      const marker = /^( {0,3})([-*+]|\d+[.)])([ \t]+)\S/.exec(line);
+      const indent = line.length - line.trimStart().length;
+      if (!line.trim()) {
+        blank = true;
+        continue;
+      }
+      if (/^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(line) || /^ {0,3}#/.test(line)) {
+        open = null; // a thematic break or a heading ends the list
+      } else if (open && indent >= open.indent) {
+        open.lines.push(line); // a nested item or a continuation belongs to the item it is under
+      } else if (marker) {
+        open = { lines: [line], indent: marker[1].length + marker[2].length + marker[3].length };
+        items.push(open.lines);
+      } else if (open && !blank) {
+        open.lines.push(line); // a lazy continuation of the item's paragraph
+      } else {
+        open = null;
+      }
+      blank = false;
     }
     for (const item of items) {
-      if (!item) continue;
-      const said = item.join('\n').replace(/\s+/g, ' ').replace(/^([-*+]|\d+[.)]) /, '').trim();
+      const said = item.join('\n').replace(/\s+/g, ' ').trim().replace(/^([-*+]|\d+[.)]) (\[[ xX]\] )?/, '').trim();
       if (!said || REASON_WORDS.test(said)) continue;
       out.push(`Rules: "${said.length > 70 ? `${said.slice(0, 67)}...` : said}" gives no reason. Say why it matters (Why: ...), so the reviewer can judge a case the rule didn't foresee.`);
     }

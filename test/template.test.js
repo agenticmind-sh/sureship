@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { checkRules, confirmRulesText, parseRules, placeholderFor, renderRulesFile, reviewRuleNotes, SECTION_NAMES, TO_FILL } from '../src/rules.js';
+import { addHouseSections, checkRules, confirmRulesText, parseRules, placeholderFor, renderRulesFile, reviewRuleNotes, scan, visible, SECTION_NAMES, TO_FILL } from '../src/rules.js';
 import { runRulesTemplate, ruleExamples } from '../src/commands/rules.js';
 import { REVIEW_RULES } from '../src/commands/init.js';
 import { brandOf } from '../src/polish.js';
@@ -41,7 +41,7 @@ test('the template has the six house sections with the placeholders init writes,
   // the template opens the way the file init writes does
   const init = renderRulesFile({}, REVIEW_RULES);
   assert.ok(TEMPLATE.startsWith(init.split('\n## ')[0].trimEnd() + '\n'));
-  assert.ok(TEMPLATE.includes('\n## Rules\n') && TEMPLATE.includes('\n## Paths that need a person\'s sign-off\n'));
+  assert.deepEqual(scan(TEMPLATE).names, scan(init).names, 'the template has the headings init writes, in the same order');
 });
 
 test('the template, filled in and confirmed by a person, passes', () => {
@@ -120,4 +120,56 @@ test('every example that ships is filled in, gives every rule a reason, and its 
     const cfg = normalizeConfig({ version: 1, ...JSON.parse(json[1]) });
     assert.ok(cfg.risk.humanSignoff.length > 0, name);
   }
+});
+
+test('the guidance comments count toward the confirmation, as the template says', () => {
+  const strip = (t) => t.replace(/\n<!--[\s\S]*?-->\n/g, '\n');
+  const confirmed = confirmRulesText(filled(TEMPLATE), { by: 'Ana', date: '2026-12-16' });
+  assert.equal(checkRules(confirmed).ok, true);
+  const later = checkRules(strip(confirmed));
+  assert.equal(later.ok, false, 'deleting a comment after the confirmation is an edit');
+  assert.match(later.problems.join('\n'), /changed after Ana confirmed them/);
+  assert.equal(checkRules(confirmRulesText(strip(filled(TEMPLATE)), { by: 'Ana', date: '2026-12-16' })).ok, true, 'deleted first, then confirmed');
+});
+
+test('init fills the sections of a file written from the template, and never one someone wrote in', () => {
+  const bodies = { Stack: '- Go 1.25', Folders: '- cmd/ for binaries' };
+  const mine = TEMPLATE.replace(placeholderFor('Folders'), 'Ours: src/ only.');
+  const r = addHouseSections(mine, bodies);
+  assert.deepEqual(r.filled, ['Stack']);
+  const p = parseRules(r.text);
+  assert.equal(visible(p.sections.Stack), '- Go 1.25');
+  assert.match(p.sections.Folders, /^Ours: src\/ only\./);
+  assert.ok(p.sections.Naming.startsWith(placeholderFor('Naming')), 'a section init has no answer for keeps its placeholder and its note');
+});
+
+test('--out takes only a new .md file in the project, outside .git', () => {
+  const root = project();
+  mkdirSync(join(root, 'docs'));
+  assert.throws(() => runRulesTemplate(root, { out: 'rules.txt' }), /ends in \.md/);
+  assert.throws(() => runRulesTemplate(root, { out: '.git/hooks/pre-commit.md' }), /never writes inside \.git/);
+  assert.throws(() => runRulesTemplate(root, { out: join(root, 'abs.md') }));
+  assert.throws(() => runRulesTemplate(root, { out: 'docs' }));
+  assert.equal(existsSync(join(root, 'abs.md')), false);
+  const run = (...a) => spawnSync(process.execPath, [BIN, ...a], { cwd: root, encoding: 'utf8' });
+  const both = run('rules', 'template', '--list', '--out', 'x.md');
+  assert.equal(both.status, 1);
+  assert.match(both.stderr, /--list goes alone/);
+  assert.equal(existsSync(join(root, 'x.md')), false);
+  const other = run('rules', 'template', '--out', 'docs/rules.md');
+  assert.equal(other.status, 0, other.stderr);
+  assert.match(other.stdout, /set "rules": "docs\/rules\.md" in \.sureship\/config\.json/);
+  const main = run('rules', 'template', '--out', '.sureship/rules.md');
+  assert.doesNotMatch(main.stdout, /set "rules"/);
+});
+
+test('the note on a rule with no reason reads lists the way markdown does', () => {
+  const notes = (list) => reviewRuleNotes(`# Rules\n\n## Rules\n\n${list}\n`);
+  assert.deepEqual(notes('- Parent. Why: x.\n  - child detail'), [], 'a nested item belongs to its parent');
+  assert.deepEqual(notes('- Rule A.\n\n  Why: a reason in a second paragraph.'), [], 'a loose item keeps its reason');
+  assert.deepEqual(notes('- Rule B, written over two lines\nbecause it is long.'), [], 'a lazy continuation keeps its reason');
+  assert.deepEqual(notes('- One. Why: x.\n\n* * *\n\n- Two. Why: y.'), [], 'a thematic break is no rule');
+  assert.deepEqual(notes('- [ ] Ship it.'), ['Rules: "Ship it." gives no reason. Say why it matters (Why: ...), so the reviewer can judge a case the rule didn\'t foresee.']);
+  assert.match(notes('Some words first.\n\n  - Two.')[0] ?? '', /^Rules: "Two\."/, 'an indented marker is stripped too');
+  assert.equal(notes('1. First.\r\n2) Second, because.').length, 1);
 });

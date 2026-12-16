@@ -14,8 +14,9 @@ How to use this template (`sureship rules template` prints it):
   real commands. A rule that says "follow best practices" checks nothing.
 - Keep it short. Every stage loads this file, so put long how-tos in your own guides
   (CLAUDE.md, AGENTS.md, docs/) and point to them.
-- Comments like this one are for the person filling the file in. Readers and the
-  confirmation see past them, so delete them once you're done.
+- Comments like this one are for the person filling the file in, and readers don't see
+  them. Delete them before you confirm: the confirmation covers the sections as written,
+  comments included, so deleting one later counts as an edit.
 -->
 
 ## Stack

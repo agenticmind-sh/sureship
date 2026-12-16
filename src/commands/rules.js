@@ -116,7 +116,16 @@ export function runRulesTemplate(root, { example = null, out = null } = {}) {
   }
   const text = readFileSync(url, 'utf8');
   if (out == null) return { text, source, wrote: null };
-  if (readPlainText(root, out) != null) throw new Error(`${out} already exists; Sureship never writes over a rule file. Move it, or print the template and copy what you need`);
-  writePlainText(root, out, text);
-  return { text, source, wrote: out };
+  const rel = String(out).replace(/\\/g, '/');
+  if (!/\.md$/i.test(rel)) throw new Error(`--out ${out}: a rule file is markdown, so its name ends in .md`);
+  if (/(^|\/)\.git(\/|$)/i.test(rel)) throw new Error(`--out ${out}: Sureship never writes inside .git`);
+  const exists = `${out} already exists; Sureship never writes over a rule file. Move it, or print the template and copy what you need`;
+  if (readPlainText(root, rel) != null) throw new Error(exists);
+  try {
+    writePlainText(root, rel, text, { exclusive: true });
+  } catch (e) {
+    if (e.code === 'EEXIST') throw new Error(exists);
+    throw e;
+  }
+  return { text, source, wrote: rel };
 }

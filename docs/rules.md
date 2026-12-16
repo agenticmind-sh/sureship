@@ -18,7 +18,9 @@ npx sureship rules template --list           # the filled-in examples that ship
 npx sureship rules template --example <name> # print one
 ```
 
-`--out` writes only a file that isn't there yet. If you already have a rule file, print the
+`--out` takes a path from the project's root, ending in `.md`, and writes only a file that
+isn't there yet. The guidance in the template is in HTML comments: delete them before you
+confirm, because the confirmation covers them too. If you already have a rule file, print the
 template and copy what you need; `sureship init` adds any house-rule section a file is missing
 and keeps every other line.
 
@@ -48,8 +50,8 @@ Write each rule in three parts:
 
 - **The rule**, said plainly enough that a newcomer, person or agent, can follow it.
 - **Why**: what goes wrong when it is broken. A reviewer judges cases the rule didn't foresee
-  by its reason, so `sureship rules check` notes every review rule that gives none. The note
-  never stops work.
+  by its reason, so `sureship rules check` notes every rule under `## Rules` that gives none
+  (the rules retro adds have their own format). The note never stops work.
 - **See**: the file that shows the right way, or the check that enforces it.
 
 Start with the rules that have already cost you something, and keep the file short: every
