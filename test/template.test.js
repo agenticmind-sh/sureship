@@ -111,8 +111,9 @@ test('every example that ships is filled in, gives every rule a reason, and its 
     const r = checkRules(text);
     assert.equal(r.filled, true, `${name}: ${r.fillProblems.join('; ')}`);
     assert.equal(r.confirmed, false, `${name}: an example is never confirmed; each project confirms its own`);
-    assert.deepEqual(r.notes, [], name);
     const brand = brandOf(text);
+    // "no brand yet" is a note by design; any other note is a rule the example got wrong
+    assert.deepEqual(r.notes.filter((n) => !(brand.none && /^Brand: there is no brand yet/.test(n))), [], name);
     assert.ok(brand.none || (brand.colours?.length && brand.fonts?.length), `${name}: the Brand section names colours and fonts`);
     // the sign-off section carries the config setting in a json block
     const json = /## Paths that need a person's sign-off[\s\S]*?```json\n([\s\S]*?)\n```/.exec(text);

@@ -8,6 +8,7 @@ import { reconcile, saveItem, itemPr, short } from '../state.js';
 import { listItems, describeItem, withSigners } from '../work.js';
 import { resolveRepo } from '../github.js';
 import { projectTree, hasCommit } from '../tree.js';
+import { evaluate } from '../gate.js';
 
 export async function statusRows({ root, config, gh = null }) {
   const rows = [];
@@ -21,9 +22,10 @@ export async function statusRows({ root, config, gh = null }) {
     const pr = itemPr(item);
     const notes = [];
     let ctx = withSigners({ root }, signers);
+    let facts = null;
     if (gh && pr) {
       try {
-        const facts = await gatherFacts(gh, config, pr);
+        facts = await gatherFacts(gh, config, pr);
         reconcile(item, { pr, headSha: facts.pr.headSha, merged: facts.pr.merged, verdict: facts.verdict }, ctx);
         if (facts.pr.state === 'closed' && !facts.pr.merged) notes.push('the pull request is closed without a merge');
         // stage files are judged as they are at the pull request's head, when this clone has it
@@ -41,6 +43,17 @@ export async function statusRows({ root, config, gh = null }) {
       stage = d.stage;
       waitsOn = d.waitsOn;
       if (d.note) notes.push(d.note);
+      // reviewed, yet merge would still refuse (a sensitive path without a person's approval, a
+      // failed gate): it waits on that first, as merge's own strict check says
+      if (stage === 'merge' && facts && config && !item.phasesLeft?.length) {
+        let held = null;
+        try {
+          held = evaluate(config, facts, { strict: true });
+        } catch (e) {
+          notes.push(`couldn't check what merge would say: ${e.message}`);
+        }
+        if (held && !held.ok && !held.notGuarded) waitsOn = `${held.problems.join('; ')}, then \`sureship merge ${pr}\``;
+      }
     } catch (e) {
       waitsOn = 'a stage file Sureship can read';
       notes.push(e.message);

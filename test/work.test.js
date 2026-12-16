@@ -374,3 +374,20 @@ test('work and status through the CLI', () => {
   assert.deepEqual(json.items.map((i) => [i.id, i.stage, i.pr]), [['dates', 'review', 7]]);
   assert.match(run('--help').stdout, /sureship status/);
 });
+
+test('reviewed but held at the merge: status waits on what merge would refuse for', async () => {
+  const root = project();
+  createWork(root, { slug: 'pay', path: 'review-only', pr: 7 });
+  saveItem(root, itemForWork(root, loadWork(root, 'pay')));
+  const cfg = testConfig({ risk: { humanSignoff: ['src/payments/**'] } });
+  const gh = new FakeGitHub({ files: ['src/payments/charge.js'] });
+  let [row] = await statusRows({ root, config: cfg, gh });
+  assert.equal(row.stage, 'merge');
+  assert.match(row.waitsOn, /^changes to sensitive paths \(src\/payments\/charge\.js\) need an approving review from a person on commit aaaaaaa, then `sureship merge 7`$/);
+
+  // a writer's approval on the head: it waits on the merge alone again
+  gh.reviews = [{ state: 'APPROVED', commitId: gh.pr.headSha, login: 'sam', userType: 'User' }];
+  gh.perms = { sam: 'write' };
+  [row] = await statusRows({ root, config: cfg, gh });
+  assert.equal(row.waitsOn, '`sureship merge 7` on aaaaaaa');
+});

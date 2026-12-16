@@ -126,7 +126,7 @@ test('lessons match reports what applies and what could not be read', () => {
   assert.equal(r.total, 3);
   assert.equal(r.matched.length, 1);
   const text = renderMatch(r, files);
-  assert.match(text, /1 of 3 lessons apply to the 1 file given/);
+  assert.match(text, /1 of 3 lessons applies to the 1 file given/);
   assert.match(text, /ui \(\.sureship\/lessons\/ui\.md\)\n  2026-12-01 Dates shown in UTC \(from #12\)\n    rule: Format dates/);
   assert.match(text, /could not be read, so they were not checked:\n  \.sureship\/lessons\/broken\.md:1/);
   assert.match(renderMatch(runLessonsMatch(project(), files), files), /no lessons yet/);
@@ -333,7 +333,7 @@ test('review prepare gives the reviewer only the lessons for the files the chang
   assert.deepEqual(context.lessons.map((l) => [l.title, l.topic, l.rule, l.matched]), [['Dates shown in UTC', 'timezone', "Format dates in the viewer's time zone.", ['src/ui/order.jsx']]]);
   assert.deepEqual(context.lessonErrors, []);
   assert.match(context.note, /and the lessons/);
-  assert.match(logs[0], /1 lesson apply/);
+  assert.match(logs[0], /1 lesson applies/);
 
   // with no base branch to read, it says so and falls back to the checked-out files
   execFileSync('git', ['remote', 'remove', 'origin'], { cwd: root });
@@ -424,7 +424,7 @@ test('the CLI matches lessons, checks them, and decides draft rules', () => {
   const run = (...a) => spawnSync(process.execPath, [BIN, ...a], { cwd: root, encoding: 'utf8', env: { ...process.env, GITHUB_TOKEN: '', GH_TOKEN: '' } });
   const m = run('lessons', 'match', 'db/migrations/1.sql');
   assert.equal(m.status, 0, m.stderr);
-  assert.match(m.stdout, /1 of 3 lessons apply/);
+  assert.match(m.stdout, /1 of 3 lessons applies/);
   const j = JSON.parse(run('lessons', 'match', 'db/migrations/1.sql', '--json').stdout);
   assert.equal(j.matched[0].topic, 'migration-lock');
   assert.match(run('lessons', 'match').stderr, /give the files to match/);

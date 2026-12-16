@@ -1,0 +1,8 @@
+{
+  "timeZone": "Africa/Addis_Ababa",
+  "orders": [
+    { "id": "A-1001", "customer": "Hana", "total": 42.5, "placedAt": "2026-12-15T21:30:00Z" },
+    { "id": "A-1002", "customer": "Sam", "total": 18, "placedAt": "2026-12-16T06:05:00Z" },
+    { "id": "A-1003", "customer": "Liya", "total": 120, "placedAt": "2026-12-16T13:45:00Z" }
+  ]
+}

@@ -206,7 +206,7 @@ export async function prepareReview({ root, config, gh, number, log = console.lo
   const file = join(dir, `pr-${number}.context.json`);
   writeFileSync(file, JSON.stringify(context, null, 2) + '\n');
   saveItem(root, item);
-  const learned = lessons.length ? `, ${lessons.length} lesson${lessons.length === 1 ? '' : 's'} apply` : '';
+  const learned = lessons.length ? `, ${lessons.length} ${lessons.length === 1 ? 'lesson applies' : 'lessons apply'}` : '';
   const specced = drift.spec ? `, built from ${drift.spec.file ?? drift.spec.slug} (${drift.spec.rows.length} verification rows, ${drift.findings.length} drift finding${drift.findings.length === 1 ? '' : 's'})` : '';
   log(`sureship review: context for #${number}${work ? ` (work item ${work.slug})` : ''} at ${short(pr.headSha)}${learned}${specced} written to ${file}`);
   return { context, file };
