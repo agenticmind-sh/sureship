@@ -1,5 +1,6 @@
-// A tiny argument parser: positionals plus --flag, --key value and --key=value.
-export function parseArgs(argv, { boolean = [] } = {}) {
+// A tiny argument parser: positionals plus --flag, --key value and --key=value. A key in
+// `multi` may be given more than once, and is then a list of every value given.
+export function parseArgs(argv, { boolean = [], multi = [] } = {}) {
   const out = { _: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -10,9 +11,12 @@ export function parseArgs(argv, { boolean = [] } = {}) {
     if (a.startsWith('--')) {
       const eq = a.indexOf('=');
       const key = (eq === -1 ? a.slice(2) : a.slice(2, eq)).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
-      if (eq !== -1) out[key] = a.slice(eq + 1);
-      else if (boolean.includes(key) || argv[i + 1] === undefined || argv[i + 1].startsWith('--')) out[key] = true;
-      else out[key] = argv[++i];
+      let value;
+      if (eq !== -1) value = a.slice(eq + 1);
+      else if (boolean.includes(key) || argv[i + 1] === undefined || argv[i + 1].startsWith('--')) value = true;
+      else value = argv[++i];
+      if (multi.includes(key)) (out[key] ||= []).push(value);
+      else out[key] = value;
     } else {
       out._.push(a);
     }

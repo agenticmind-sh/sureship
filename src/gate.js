@@ -30,6 +30,7 @@ export function clip(text, max = 140) {
  *   rejected: how many verdict comments did not count,
  *   reviews: [{ login, state, commitId, userType, writer }] (writer: the author can write to the repo),
  *   drift: what the spec and the drift check found (src/drift.js), or null,
+ *   polish: the screens, shots and brand check of screen work (src/polish.js), or null,
  * }
  * opts.strict: ignore mode and the skip label (used by merge, which never relaxes).
  */
@@ -120,6 +121,11 @@ export function evaluate(config, facts, opts = {}) {
     const signed = signoffProblems(drift.spec, reviews, pr);
     problems.push(...signed.problems);
     notes.push(...signed.notes);
+  }
+  if (facts.polish) {
+    // screen work: a before and an after shot of every screen, and nothing off the brand
+    problems.push(...facts.polish.problems.map((p) => `polish: ${p}`));
+    notes.push(...facts.polish.notes.map((n) => `polish: ${n}`));
   }
   if (drift?.spec?.phase) {
     // a program phase: past review.maxRounds rounds of changes, only a teammate's continue line goes on

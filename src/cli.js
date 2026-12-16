@@ -89,6 +89,15 @@ Usage:
   sureship program build <name> [--base <branch>] [--json]
       Start the program's next phase: branch sureship/<name>/<phase> in its own worktree,
       once the phase before it is merged and pulled. Then build it and \`sureship build open\`.
+  sureship polish start <name> --screen <screen>[=<where>]... [--title <t>] [--base <branch>] [--json]
+  sureship polish screens <name> --screen <screen>[=<where>]... [--json]
+  sureship polish shot <name> <screen> --before|--after <image> [--at <commit>] [--json]
+  sureship polish check <name> [--json]
+      Screen work: start makes a fix that names the screens it changes (screens names them for
+      a fix or build that has started). Each screen gets a before shot of the code as the base
+      has it and an after shot of the committed change, recorded in the work folder. check,
+      which \`fix open\` and \`build open\` run too, passes when every screen has both shots and
+      the colours and fonts the change adds are in the Brand section of the house rules.
   sureship investigate start <name> --title <the symptom>
   sureship investigate check <name> [--json]
   sureship investigate done <name> [--json]
@@ -181,7 +190,7 @@ function github(root) {
 }
 
 async function main(argv) {
-  const args = parseArgs(argv, { boolean: ['dryRun', 'force', 'post', 'help', 'offline', 'json', 'new', 'fromCode', 'questions', 'program', 'draft'] });
+  const args = parseArgs(argv, { boolean: ['dryRun', 'force', 'post', 'help', 'offline', 'json', 'new', 'fromCode', 'questions', 'program', 'draft', 'before', 'after'], multi: ['screen'] });
   const [cmd, ...rest] = args._;
   if (args.version && cmd !== 'qa' && cmd !== 'audit') return console.log(VERSION); // qa and audit take --version <v> for the release
   if (!cmd || args.help || cmd === 'help') return console.log(HELP);
@@ -490,6 +499,33 @@ async function main(argv) {
         return r.ok ? 0 : 1;
       }
       throw new Error('use `sureship program next|build <name>`');
+    }
+    case 'polish': {
+      const [sub, slug, screen] = rest;
+      const pol = await import('./commands/polish.js');
+      const { polishCheckSchema, polishShotSchema, polishScreensSchema } = await import('./polish.js');
+      const str = (v) => (typeof v === 'string' ? v : undefined);
+      const show = (r, schema, verb, ok = true) => {
+        if (args.json) console.log(JSON.stringify(assertValid(r, schema, `polish ${verb}`), null, 2));
+        else (ok ? console.log : console.error)(pol.renderPolish(r, verb));
+        return ok ? 0 : 1;
+      };
+      if (sub === 'start') {
+        const r = await pol.runPolishStart(root, { slug, title: str(args.title), screens: args.screen, config: loadConfig(root), base: str(args.base) });
+        return show(r, buildResultSchema, 'start', r.ok);
+      }
+      if (sub === 'screens') return show(pol.runPolishScreens(root, { slug, screens: args.screen }), polishScreensSchema, 'screens');
+      if (sub === 'shot') {
+        if (Boolean(args.before) === Boolean(args.after)) throw new Error('say which shot it is: --before <image> or --after <image>');
+        const when = args.before ? 'before' : 'after';
+        const image = str(args[when]) ?? rest[3];
+        return show(pol.runPolishShot(root, { slug, screen, when, image, at: str(args.at) ?? null }), polishShotSchema, 'shot');
+      }
+      if (sub === 'check') {
+        const r = pol.runPolishCheck(root, { slug });
+        return show(r, polishCheckSchema, 'check', r.ok);
+      }
+      throw new Error('use `sureship polish start|screens|shot|check <name>`');
     }
     case 'investigate': {
       const [sub, slug] = rest;

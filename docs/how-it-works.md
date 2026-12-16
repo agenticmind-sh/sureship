@@ -467,6 +467,57 @@ Only `review-only` runs end to end in this version. The engine already enforces 
 chain; the idea, spec and build stages run now, and review against the spec arrives with the
 drift check.
 
+### Polish
+
+Screen work is a fix or a build whose `work.json` names the screens it changes (`polish`).
+`sureship polish start <name> --screen <screen>[=<where>]...` starts it as a fix;
+`sureship polish screens <name> --screen ...`, run in a started build's or fix's worktree,
+names the screens of bigger, spec'd work.
+
+**Shots.** `sureship polish shot <name> <screen> --before|--after <image>` records a PNG, JPEG or
+WebP (at most 5 MB) at `.sureship/work/<name>/shots/<screen>-<before|after>.<ext>`, and in
+`shots.json` its git blob and the commit whose code it shows. It commits both.
+
+- A before shot shows the base's code: `HEAD` while the branch has changed no code and nothing
+  is uncommitted, or `--at <commit>` for a commit between where the branch left the base and
+  `HEAD` that changes no code.
+- An after shot shows `HEAD`, with every change committed, and needs the branch to change some
+  code.
+- Code here is every file outside the work folder and `.sureship/investigations/`. A shot is
+  the tool's or the person's; Sureship records which image it was and which code it claims to
+  show, and can't tell that the picture is of that screen. The reviewer looks at them.
+
+**The check.** `sureship polish check <name>` passes when every named screen has both shots,
+each file at the head is the blob that was recorded, the before and after shots differ, the
+before shot's commit has the base's code, no code changed after the after shot, and nothing the
+change adds is off the brand. `fix open` and `build open` run it and refuse until it passes,
+then put the shots side by side in the pull request body. The `sureship/verdict` check,
+`sureship merge` and the deploy check run it again on GitHub, from the pull request's files and
+its diff, and fail the pull request with what it finds. A file whose diff GitHub leaves out is
+a problem, never a pass.
+
+**The brand.** The Brand section of the house rules where the branch left the base gives the
+colours (every hex, `rgb()` and `hsl()` written in it) and the fonts (its `Fonts:` line). The
+rules must be filled and confirmed there; the branch's own copy of the rules is never read, so
+a new colour goes into the Brand section in a pull request of its own. Every line the change
+adds to a file that styles a screen (stylesheets, components, templates, SVGs; tests, builds
+and vendored folders left out) is read for colour values and for the first font of each font
+declaration:
+
+- a colour is on the brand when its red, green and blue are a brand colour's, whatever its
+  opacity, or pure black or white;
+- a font is on the brand when it is a brand font (or starts with one, such as `Inter Variable`),
+  or a kind of font such as `sans-serif` or `system-ui`;
+- a line with `sureship-brand-ok: <why>` is accepted, and the reason shows as a note;
+- with no brand yet, or no colours or no `Fonts:` line, that part isn't checked, and the check
+  says so.
+
+Named colours (`red`), design tokens and utility classes such as `bg-red-500` aren't read: the
+check sees values written out, and the review covers the rest.
+
+A pull request is screen work when its work item at the head names screens. A record edited to
+drop them isn't caught by the check; the review sees the change to `work.json`.
+
 ### Investigations
 
 `sureship investigate start <name>` writes `.sureship/investigations/<name>.md`: a report

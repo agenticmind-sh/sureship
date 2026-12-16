@@ -107,6 +107,12 @@ export class GitHub {
     return Object.defineProperty([...names], 'listed', { value: files.length });
   }
 
+  /** A pull request's changed files with their diff, as [{ file, status, patch }]; patch is null where GitHub leaves it out. */
+  async listPatches(number) {
+    const files = await this.paginate(this.r(`/pulls/${number}/files`));
+    return files.map((f) => ({ file: f.filename, status: f.status, patch: typeof f.patch === 'string' ? f.patch : null }));
+  }
+
   listComments(number) {
     return this.paginate(this.r(`/issues/${number}/comments`));
   }
@@ -140,7 +146,19 @@ export class GitHub {
     const t = await this.request('GET', this.r(`/git/trees/${encodeURIComponent(ref)}?recursive=1`), undefined, { allow404: true });
     if (!t) return { paths: [], truncated: false };
     // files, and submodules (a commit entry), which a spec's task may name
-    return { paths: (t.tree || []).filter((e) => e.type === 'blob' || e.type === 'commit').map((e) => e.path), truncated: Boolean(t.truncated) };
+    const entries = (t.tree || []).filter((e) => e.type === 'blob' || e.type === 'commit');
+    // shas: each file's git blob, for a check that a recorded file is the one at the commit
+    return { paths: entries.map((e) => e.path), shas: Object.fromEntries(entries.map((e) => [e.path, e.sha])), truncated: Boolean(t.truncated) };
+  }
+
+  /**
+   * How `head` stands against `base`: { status (ahead, behind, identical, diverged), files },
+   * or null when either is unknown. GitHub lists at most 300 files.
+   */
+  async changedBetween(base, head) {
+    const c = await this.request('GET', this.r(`/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}`), undefined, { allow404: true });
+    if (!c) return null;
+    return { status: c.status, files: (c.files || []).map((f) => f.filename) };
   }
 
   /** The commit where `head` left `base`, or null when GitHub can't say. */
@@ -436,5 +454,16 @@ export async function gatherFacts(gh, config, number, pr) {
     drift = { spec: null, findings: [], problems: [`couldn't read the spec this pull request is built from: ${e.message}`], signoff: [], notes: [] };
   }
   const rounds = drift?.spec?.phase ? await phaseRounds(gh, config, pr, { comments, reviews }) : null;
-  return { pr, files, comments, verdict, verdicts, rounds, verdictComment: comment, ignored, rejected, reviews, drift };
+  const polish = await polishFacts(gh, config, pr, files);
+  return { pr, files, comments, verdict, verdicts, rounds, polish, verdictComment: comment, ignored, rejected, reviews, drift };
+}
+
+/** The polish of a pull request (src/polish.js), with a read error as a problem. */
+export async function polishFacts(gh, config, pr, files, opts = {}) {
+  const { polishOfPull } = await import('./polish.js');
+  try {
+    return await polishOfPull(gh, config, pr, files, opts);
+  } catch (e) {
+    return { slug: null, screens: [], shots: [], findings: [], problems: [`couldn't read the screens and shots of this pull request: ${e.message}`], notes: [] };
+  }
 }

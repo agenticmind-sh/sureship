@@ -7,7 +7,7 @@
 // no checkout.
 
 import { driftOfPull } from '../drift.js';
-import { withWriters, phaseRounds } from '../github.js';
+import { withWriters, phaseRounds, polishFacts } from '../github.js';
 import { evaluate, skipReason } from '../gate.js';
 import { loadBaseConfig } from './check.js';
 import { findVerdict, findVerdicts } from '../verdict.js';
@@ -95,6 +95,8 @@ async function proveMerge(gh, pr, mergedAt, views, notes, baseSha) {
   } catch (e) {
     drift = { spec: null, findings: [], problems: [`couldn't read the spec #${pr.number} is built from: ${e.message}`], signoff: [], notes: [] };
   }
+  // screen work: its shots and the brand, read against the base just before the merge
+  const polish = await polishFacts(gh, views[0].config, pr, files, { base: baseSha });
   const reasons = [];
   // a phase's earlier pull requests, as they stood when this one merged
   const roundsOf = drift?.spec?.phase ? await phaseRounds(gh, views[0].config, pr, { comments: early, reviews, before: merged }) : null;
@@ -103,7 +105,7 @@ async function proveMerge(gh, pr, mergedAt, views, notes, baseSha) {
     const found = findVerdict(early, { repo: gh.repo, keys });
     const { verdicts } = findVerdicts(early, { repo: gh.repo, keys });
     const rounds = roundsOf && { ...roundsOf, verdicts: roundsOf.problem ? [] : findVerdicts(roundsOf.comments || [], { repo: gh.repo, keys }).verdicts };
-    const result = evaluate(view.config, { pr, files, reviews, drift, verdicts, rounds, ...found }, { strict: true });
+    const result = evaluate(view.config, { pr, files, reviews, drift, verdicts, rounds, polish, ...found }, { strict: true });
     for (const n of result.notes) if (!notes.includes(n)) notes.push(n);
     if (result.ok) continue;
     if (!found.verdict && findVerdict(comments, { repo: gh.repo, keys }).verdict) {
