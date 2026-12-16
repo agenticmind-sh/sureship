@@ -521,14 +521,15 @@ declaration:
 What isn't read: named colours (`red`), design tokens, utility classes such as `bg-red-500`,
 `oklch()`, `lab()` and `hwb()`, `hsl()` written without `%`, the `font:` shorthand, colours in
 JSON token files, and the colour code of native apps (`Color(0xFF...)`, `UIColor(...)`). A `#`
-in a script's line comment (outside quotes), or on a line of a component that starts with
-`//`, isn't a colour; neither is an id in a selector, `:not()` and `:is()` included. The check sees values written out; the review
+and digits after a `//` comment (`// fixes #123`) is an issue number, not a colour; any other
+colour in a comment is still read. An id in a selector, `:not()` and `:is()` included, isn't a
+colour. The check sees values written out; the review
 covers the rest.
 
 A pull request is screen work when its work item names screens. On the item's own branch it
 stays screen work if `work.json` breaks, if `shots.json` is still there, or if any commit of the
-pull request named screens in `work.json` (with a merge in the branch, every commit is read),
-so dropping the record fails the check instead of skipping it. A pull request with more commits
+pull request named screens in `work.json` (every commit of the pull request is read), so
+dropping the record fails the check instead of skipping it. A pull request with more commits
 than GitHub lists (250) fails too. A branch whose history was rewritten to drop those commits
 isn't caught; the review sees the pull request as it is. In a program, screen work belongs to its phase: the next
 phase starts without the screens and the shots.

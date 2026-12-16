@@ -113,9 +113,6 @@ class RepoGitHub {
       return { sha, parents };
     });
   }
-  async pathCommits(path, ref) {
-    return git(this.root, 'rev-list', ref, '--', path).split('\n').filter(Boolean);
-  }
   async getFile(path, ref) {
     return show(this.root, ref, path);
   }

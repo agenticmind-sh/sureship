@@ -126,9 +126,6 @@ class RepoGitHub {
       return { sha, parents };
     });
   }
-  async pathCommits(path, ref) {
-    return git(this.root, 'rev-list', ref, '--', path).split('\n').filter(Boolean);
-  }
   async listDir(path, ref) {
     const out = spawnSync('git', ['ls-tree', `${ref}:${path}`], { cwd: this.root, encoding: 'utf8' });
     if (out.status !== 0) return null;
@@ -593,8 +590,8 @@ test('screens named after the start still count, and the gate and the deploy che
   const p = await polishOfPull(gh, CONFIG, pr, ['src/ui/cart.css']);
   assert.match(p.problems[0], /this branch named screens for cart at [0-9a-f]{7}/);
   // history GitHub won't give is refused, not passed
-  gh.pathCommits = async () => null;
-  assert.match((await polishOfPull(gh, CONFIG, pr, ['src/ui/cart.css'])).problems[0], /couldn't read the history of/);
+  gh.pullCommits = async () => null;
+  assert.match((await polishOfPull(gh, CONFIG, pr, ['src/ui/cart.css'])).problems[0], /couldn't read every commit of this pull request/);
 
   // the required check gathers it: the gate fails
   const { gatherFacts } = await import('../src/github.js');
@@ -639,7 +636,6 @@ test("a merge doesn't hide the commits that named screens, and a history GitHub 
   git(wt, 'merge', '-q', '--no-edit', side);
   const pr = { number: 41, baseRef: 'main', headRef: 'sureship/side', headRepo: REPO, headSha: git(wt, 'rev-parse', 'HEAD') };
   const gh = new RepoGitHub(root, pr);
-  assert.equal(git(root, 'rev-list', pr.headSha, '--', `${item}/work.json`).split('\n').filter(Boolean).length, 1, 'the path listing sees only the start');
   const p = await polishOfPull(gh, CONFIG, pr, ['src/ui/cart.css']);
   assert.ok(p, 'the merge doesn\'t make it ordinary work');
   assert.match(p.problems[0], /this branch named screens for cart at [0-9a-f]{7}/);
@@ -647,7 +643,7 @@ test("a merge doesn't hide the commits that named screens, and a history GitHub 
   const plain = await runFixStart(root, { slug: 'plain', title: 'Plain', config: CONFIG, now: NOW });
   const pr2 = { number: 42, baseRef: 'main', headRef: 'sureship/plain', headRepo: REPO, headSha: git(plain.worktree, 'rev-parse', 'HEAD'), commits: 300 };
   const p2 = await polishOfPull(new RepoGitHub(root, pr2), CONFIG, pr2, ['src/a.js']);
-  assert.match(p2.problems[0], /couldn't read the history of/);
+  assert.match(p2.problems[0], /couldn't read every commit of this pull request/);
   assert.equal(await polishOfPull(new RepoGitHub(root, { ...pr2, commits: 1 }), CONFIG, { ...pr2, commits: 1 }, ['src/a.js']), null);
 });
 
@@ -657,4 +653,14 @@ test('ids in :not() and :is() are a selector, and a // in a string or a template
   assert.deepEqual(coloursIn('const s = " //", c = "#e11d48"', { script: 'code' }).map((c) => c.value), ['#e11d48']);
   assert.deepEqual(coloursIn('<b>a // b</b><i style="color:#e11d48">', { script: 'component' }).map((c) => c.value), ['#e11d48']);
   assert.deepEqual(coloursIn('  // fixes #123', { script: 'component' }), []);
+});
+
+test('a colour after a // in JSX text, in a call or in a nested SCSS property is read; an issue number in a comment is not', () => {
+  assert.deepEqual(coloursIn("<p>Price // month</p><b style={{ color: '#ff00aa' }}>", { script: 'code' }).map((c) => c.value), ['#ff00aa']);
+  assert.deepEqual(coloursIn('const x = 1; // fixes #123', { script: 'code' }), []);
+  assert.deepEqual(coloursIn('const x = 1; // was #ff00aa', { script: 'code' }).map((c) => c.value), ['#ff00aa'], 'a colour in a comment is still read');
+  assert.deepEqual(coloursIn('  color:is(#ff00aa);', { css: true }).map((c) => c.value), ['#ff00aa']);
+  assert.deepEqual(coloursIn('  border:solid #ff00aa {', { css: true }).map((c) => c.value), ['#ff00aa']);
+  assert.deepEqual(coloursIn('a:not(:nth-child(2n), #abc) {', { css: true }), []);
+  assert.deepEqual(coloursIn('a:hover, #add {', { css: true }), []);
 });

@@ -149,17 +149,21 @@ export function coloursIn(line, { css = false, script = null } = {}) {
   // (`@include tint(#f00) {`) is read, and so is a line that ends with a comma, which may be
   // part of a value (`box-shadow: ... #f00,` or a gradient's stops).
   if (css) {
-    // ids inside :not(), :is(), :where() and :has() are part of the selector too
-    text = text.replace(/:(?:not|is|where|has|matches|-webkit-any|-moz-any)\([^(){};]*\)/gi, ':x');
-    text = text.replace(/(^|[;{}])([^;{}()]*)(?=\{)/g, (all, lead, sel) => (/:[\s#\d]/.test(sel) ? all : lead));
+    text = text.replace(/(^|[;{}])([^;{}]*)(?=\{)/g, (all, lead, sel) => {
+      // ids inside :not(), :is(), :where() and :has() are part of the selector too
+      const bare = sel.replace(/:(?:not|is|where|has|matches|-webkit-any|-moz-any)\((?:[^()]|\([^()]*\))*\)/gi, ':x');
+      // a declaration (`border:solid #f00 {` in SCSS) or a mixin's call is read; a selector isn't
+      const declaration = /:[\s#\d]/.test(bare) || new RegExp(`(^|[\\s,;])(${PROPERTIES})\\s*:`, 'i').test(bare);
+      return declaration || bare.includes('(') ? all : lead;
+    });
   }
-  // a line comment shows nothing: `// fixes #123`. In a script, a `//` outside quotes starts
-  // one; in a component or template file, only a line that starts with `//` is one.
-  if (script === 'code') text = withoutLineComment(text);
-  else if (script === 'component' && /^\s*\/\//.test(text)) text = '';
+  // after a line comment, a `#` and digits is an issue, not a colour: `// fixes #123`. In a
+  // script, a `//` outside quotes starts one; in a component, a line that starts with `//`.
+  const comment = script === 'code' ? lineCommentAt(text) : script === 'component' && /^\s*\/\//.test(text) ? 0 : -1;
   const out = [];
   for (const m of text.matchAll(HEX_RE)) {
     if (NOT_COLOUR_BEFORE.test(text.slice(0, m.index))) continue;
+    if (comment !== -1 && m.index > comment && /^\d+$/.test(m[1])) continue;
     out.push({ value: m[0], rgb: hexRgb(m[1]), at: m.index });
   }
   for (const m of text.matchAll(RGB_RE)) out.push({ value: m[0], rgb: [channel(m[1]), channel(m[2]), channel(m[3])], at: m.index });
@@ -167,8 +171,8 @@ export function coloursIn(line, { css = false, script = null } = {}) {
   return out.sort((a, b) => a.at - b.at);
 }
 
-/** A line of code without its `// comment`, reading quotes so a `//` in a string stays. */
-function withoutLineComment(text) {
+/** Where a line of code's `// comment` starts, reading quotes so a `//` in a string isn't one; -1 when it has none. */
+function lineCommentAt(text) {
   let quote = null;
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
@@ -176,10 +180,13 @@ function withoutLineComment(text) {
       if (c === '\\') i++;
       else if (c === quote) quote = null;
     } else if (c === '"' || c === "'" || c === '`') quote = c;
-    else if (c === '/' && text[i + 1] === '/' && (i === 0 || /\s/.test(text[i - 1]))) return text.slice(0, i);
+    else if (c === '/' && text[i + 1] === '/' && (i === 0 || /\s/.test(text[i - 1]))) return i;
   }
-  return text;
+  return -1;
 }
+
+/** CSS properties that take a colour, for telling `border:solid #f00 {` (SCSS) from `a:hover {`. */
+const PROPERTIES = 'color|background(?:-color)?|border(?:-[a-z-]+)?|outline(?:-color)?|box-shadow|text-shadow|fill|stroke|caret-color|accent-color|column-rule(?:-color)?|text-decoration(?:-color)?|font(?:-family)?';
 
 function cleanFont(raw) {
   return String(raw).trim().replace(/^["'`]+|["'`]+$/g, '').replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
@@ -473,16 +480,13 @@ export async function polishOfPull(gh, config, pr, files, opts = {}) {
         // any commit of this pull request that named screens in work.json makes it screen work
         const file = `${WORK_DIR}/${slug}/${WORK_FILE}`;
         const prCommits = await gh.pullCommits(pr.number);
-        const listedAll = Array.isArray(prCommits) && (typeof pr.commits !== 'number' || prCommits.length >= pr.commits);
-        // a straight history: the commits that changed work.json are all of them. A merge can
-        // hide a side's commits from that listing, so then every commit is read.
-        const merges = listedAll && prCommits.some((c) => (c.parents?.length ?? 1) > 1);
-        const touched = listedAll && !merges ? await gh.pathCommits(file, pr.headSha) : null;
-        if (!listedAll || (!merges && !touched)) gone = `couldn't read the history of ${file}, so the check can't tell whether this is screen work`;
+        // GitHub lists at most 250: with fewer than the pull request has, some went unread
+        const listedAll = Array.isArray(prCommits) && (typeof pr.commits === 'number' ? prCommits.length >= pr.commits : prCommits.length < 250);
+        if (!listedAll) gone = `couldn't read every commit of this pull request, so the check can't tell whether this is screen work`;
         else {
-          const inPr = new Set(prCommits.map((c) => c.sha));
-          const toRead = merges ? prCommits.map((c) => c.sha) : touched.filter((x) => inPr.has(x));
-          for (const sha of toRead) {
+          // every commit, not a listing of the ones that changed the file, which a merge or a
+          // long history can leave short
+          for (const sha of prCommits.map((c) => c.sha)) {
             const then = parseJson(await gh.getFile(file, sha));
             if (then?.polish) {
               gone = `this branch named screens for ${then.polish.screens?.map((x) => x.id).join(', ') || 'its screens'} at ${sha.slice(0, 7)}, but ${file} no longer names them: screen work keeps naming its screens`;
