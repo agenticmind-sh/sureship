@@ -21,7 +21,9 @@ node evals/run.js large --keep
 
 The run prints one line per expectation, with `pass` or `FAIL` and the reason, then the time
 each project took, its slowest commands, and how many times each command was seen passing and
-refusing. It exits 1 when any expectation fails. `--keep` leaves the temp folder in place, so
+refusing. It exits 1 when any expectation fails. A refusal counts only when its output says what it
+should, and never when it holds a stack trace: the evals set `SURESHIP_DEBUG=1`, so a bug in
+Sureship prints its stack instead of passing for a refusal. `--keep` leaves the temp folder in place, so
 you can look at the project, its bare origin and the work it did.
 
 `npm test` runs them too: `test/evals.test.js` runs the three projects side by side and fails

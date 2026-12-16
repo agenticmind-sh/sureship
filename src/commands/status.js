@@ -13,6 +13,7 @@ import { loadBaseConfig } from './check.js';
 
 export async function statusRows({ root, config, gh = null }) {
   const rows = [];
+  const baseConfigs = new Map(); // one read of the settings per base branch
   // a confirmed concept counts only with a signature from a reviewer key in the settings
   const signers = { keys: config?.reviewers?.keys, repo: gh?.repo || resolveRepo(process.env, root) || undefined };
   for (const { work, item, broken } of listItems(root, signers)) {
@@ -48,17 +49,24 @@ export async function statusRows({ root, config, gh = null }) {
       // failed gate): it waits on that first, as merge's own strict check says
       const merged = item.steps.merge?.status === 'done' && item.steps.merge.sha === item.sha;
       if (stage === 'merge' && facts && !merged) {
-        try {
-          // merge goes by the settings on the base branch, so status does too
-          const base = await loadBaseConfig(gh, facts.pr.baseRef);
-          if (!base.config) waitsOn = `${base.error}, then \`sureship merge ${pr}\``;
-          else {
-            const held = evaluate(base.config, facts, { strict: true });
-            if (held.notGuarded) waitsOn = `nothing Sureship can merge: base branch ${facts.pr.baseRef} is not one Sureship guards (${base.config.baseBranches.join(', ')})`;
-            else if (!held.ok) waitsOn = `${held.problems.join('; ')}, then \`sureship merge ${pr}\``;
+        const then = `, then \`sureship merge ${pr}\`${item.phasesLeft?.length ? `, then the program's next phase (${item.phasesLeft.length} left)` : ''}`;
+        if (facts.pr.state !== 'open') waitsOn = 'the pull request to be reopened: it is closed without a merge';
+        else {
+          try {
+            // merge reads the settings on the base branch and the facts with them, so status does too
+            const ref = facts.pr.baseRef;
+            if (!baseConfigs.has(ref)) baseConfigs.set(ref, await loadBaseConfig(gh, ref));
+            const base = baseConfigs.get(ref);
+            if (!base.config) waitsOn = base.error;
+            else {
+              const strictFacts = await gatherFacts(gh, base.config, pr, facts.pr);
+              const held = evaluate(base.config, strictFacts, { strict: true });
+              if (held.notGuarded) waitsOn = `nothing Sureship can merge: base branch ${ref} is not one Sureship guards (${base.config.baseBranches.join(', ')})`;
+              else if (!held.ok) waitsOn = `${held.problems.join('; ')}${then}`;
+            }
+          } catch (e) {
+            notes.push(`couldn't check what merge would say: ${e.message}`);
           }
-        } catch (e) {
-          notes.push(`couldn't check what merge would say: ${e.message}`);
         }
       }
     } catch (e) {

@@ -60,6 +60,8 @@ export class World {
       LANG: 'C.UTF-8',
       // npm's update check would reach the registry on every gate run: the evals stay offline
       NO_UPDATE_NOTIFIER: '1',
+      // a bug in Sureship prints its stack, so a crash never passes for a refusal
+      SURESHIP_DEBUG: '1',
       npm_config_update_notifier: 'false',
       TZ: 'UTC',
       NO_COLOR: '1',

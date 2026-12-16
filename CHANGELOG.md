@@ -12,6 +12,9 @@
 - `sureship status` says what a reviewed pull request still waits on before the merge, such as
   a person's approval on a sensitive path, going by the base branch's settings as `merge`
   does, instead of only `sureship merge`.
+- `SURESHIP_DEBUG=1` prints the stack of an error that is a bug in Sureship itself (a
+  TypeError, ReferenceError or RangeError), for a bug report. The evals set it, so a crash
+  never passes for a refusal.
 - `sureship rules check` and `init` list every house-rule line left to fill in, not only the
   first one in each section.
 
