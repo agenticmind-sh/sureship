@@ -7,7 +7,7 @@
 // no checkout.
 
 import { driftOfPull } from '../drift.js';
-import { withWriters } from '../github.js';
+import { withWriters, phaseRounds } from '../github.js';
 import { evaluate, skipReason } from '../gate.js';
 import { loadBaseConfig } from './check.js';
 import { findVerdict, findVerdicts } from '../verdict.js';
@@ -100,7 +100,8 @@ async function proveMerge(gh, pr, mergedAt, views, notes, baseSha) {
     const keys = view.config.reviewers.keys;
     const found = findVerdict(early, { repo: gh.repo, keys });
     const { verdicts } = findVerdicts(early, { repo: gh.repo, keys });
-    const result = evaluate(view.config, { pr, files, reviews, drift, verdicts, ...found }, { strict: true });
+    const rounds = drift?.spec?.phase ? await phaseRounds(gh, view.config, pr, { comments: early, reviews }) : null;
+    const result = evaluate(view.config, { pr, files, reviews, drift, verdicts, rounds, ...found }, { strict: true });
     for (const n of result.notes) if (!notes.includes(n)) notes.push(n);
     if (result.ok) continue;
     if (!found.verdict && findVerdict(comments, { repo: gh.repo, keys }).verdict) {

@@ -124,7 +124,8 @@ export function evaluate(config, facts, opts = {}) {
   if (drift?.spec?.phase) {
     // a program phase: past review.maxRounds rounds of changes, only a teammate's continue line goes on
     const max = config.review.maxRounds;
-    const cap = roundCap(facts.verdicts || [], reviews, pr, max);
+    const all = facts.rounds || { prs: [pr.number], verdicts: facts.verdicts || [], reviews };
+    const cap = roundCap(all.verdicts, all.reviews, pr, max, all.prs);
     const p = capProblem(cap, max, pr.number);
     if (p) problems.push(p);
     if (cap.continuedBy) notes.push(`the round cap was lifted by ${cap.continuedBy}`);

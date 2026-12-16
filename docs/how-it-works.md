@@ -389,7 +389,13 @@ Sureship-Continue: the refund rule was unclear in the spec; it is fixed now
 Rounds are counted again from that line. The cap holds in the `sureship/verdict` check and
 `sureship merge` (and the deploy check) too: a phase that reached it can't merge on a later
 clean review alone. Rounds are placed in time by when GitHub got the verdict comment; a copy of
-a signed verdict counts once, and one posted more than an hour after it was signed doesn't count.
+a signed verdict counts once, and an old verdict posted again after a continue line doesn't
+count. The rounds of every pull request from the phase's branch count together, so closing one
+and opening another doesn't start the count again.
+
+The cap counts the verdict comments GitHub shows. Someone who can delete comments in the repo
+can delete old verdicts and hide rounds; the cap is a stop for a person to look, not a lock.
+What stays locked is the merge itself: it still needs a clean verdict signed by a reviewer key.
 
 **Exit gates a person signs off.** A task whose gate starts with `sign-off:` is checked by a
 person, not a test:

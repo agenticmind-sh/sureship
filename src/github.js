@@ -391,6 +391,27 @@ export async function withWriters(gh, reviews) {
 }
 
 /** Everything the merge gate needs, read from GitHub in one place. */
+/**
+ * The review rounds of a program phase across its pull requests: this one and every earlier one
+ * from the same branch that was closed without a merge, so closing a pull request and opening
+ * another doesn't start the count again. Returns { prs, verdicts, reviews }; reviews carry
+ * whether their author can write to the repo.
+ */
+export async function phaseRounds(gh, config, pr, { comments, reviews }) {
+  const { findVerdicts } = await import('./verdict.js');
+  const prs = [pr.number];
+  const allComments = [...comments];
+  const allReviews = [...reviews];
+  const earlier = gh.findPulls ? (await gh.findPulls(pr.headRef)).filter((p) => p.number !== pr.number && !p.merged && p.state === 'closed') : [];
+  for (const p of earlier) {
+    prs.push(p.number);
+    const [c, r] = await Promise.all([gh.listComments(p.number), gh.listReviews(p.number)]);
+    allComments.push(...c);
+    allReviews.push(...(await withWriters(gh, r)));
+  }
+  return { prs, verdicts: findVerdicts(allComments, { repo: gh.repo, keys: config.reviewers.keys }).verdicts, reviews: allReviews };
+}
+
 export async function gatherFacts(gh, config, number, pr) {
   pr ||= await gh.getPR(number);
   const [files, comments, listed] = await Promise.all([gh.listFiles(number), gh.listComments(number), gh.listReviews(number)]);
@@ -405,5 +426,6 @@ export async function gatherFacts(gh, config, number, pr) {
   } catch (e) {
     drift = { spec: null, findings: [], problems: [`couldn't read the spec this pull request is built from: ${e.message}`], signoff: [], notes: [] };
   }
-  return { pr, files, comments, verdict, verdicts, verdictComment: comment, ignored, rejected, reviews, drift };
+  const rounds = drift?.spec?.phase ? await phaseRounds(gh, config, pr, { comments, reviews }) : null;
+  return { pr, files, comments, verdict, verdicts, rounds, verdictComment: comment, ignored, rejected, reviews, drift };
 }

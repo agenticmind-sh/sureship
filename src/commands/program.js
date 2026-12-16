@@ -157,6 +157,9 @@ export async function runProgramNext(root, { slug, gh, offline = null, config: l
     const hasBranch = tryGit(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], root) != null;
     const rebuilt = (p) => hasBranch && Boolean(p.headSha) && unrelated(root, p.headSha, `refs/heads/${branch}`);
     const closed = pulls.find((p) => p.state === 'closed' && !rebuilt(p));
+    if (closed && hasBranch && closed.headSha && isAncestor(root, closed.headSha, `refs/heads/${branch}`) === null) {
+      out.notes.push(`this checkout doesn't have ${short(closed.headSha)}, the head of #${closed.number}, so it can't tell whether ${branch} was built again: \`git fetch origin pull/${closed.number}/head\``);
+    }
     const dir = worktreeOf(root, branch);
     if (closed && !dir) return finish('closed', `#${closed.number} for ${phase} was closed without a merge: a person decides whether to build the phase again`, { pr: closed.number });
     if (hasBranch) {
@@ -179,7 +182,8 @@ export async function runProgramNext(root, { slug, gh, offline = null, config: l
   out.rounds.max = config.review.maxRounds;
   const facts = await gatherFacts(gh, config, open.number, open);
   out.notes.push(...(facts.ignored || []));
-  const rounds = roundCap(facts.verdicts || [], facts.reviews, open, out.rounds.max);
+  const all = facts.rounds || { prs: [open.number], verdicts: facts.verdicts || [], reviews: facts.reviews };
+  const rounds = roundCap(all.verdicts, all.reviews, open, out.rounds.max, all.prs);
   out.notes.push(...rounds.ignored);
   if (rounds.continuedBy) out.rounds.continuedBy = rounds.continuedBy;
   out.rounds.failed = rounds.failed;

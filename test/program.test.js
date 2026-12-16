@@ -163,14 +163,20 @@ test('sign-off gates, the lines that sign them off, and the rounds they count, a
   assert.deepEqual([roundsOf(again, 7).failed, roundsOf(again, 7).latest.headSha], [2, '2'.repeat(40)]);
   // a copy of a signed verdict is the same verdict, at the time GitHub first got it
   const signedV = (sha, decision, signedAt, postedAt, sig) => ({ verdict: { pr: 7, headSha: sha.repeat(40), decision, createdAt: signedAt, signature: { value: sig } }, comment: { created_at: postedAt, user: { login: 'eve' } } });
-  const copies = [signedV('1', 'changes', '2026-12-15T10:00:00Z', '2026-12-15T10:00:05Z', 'S1'), signedV('1', 'changes', '2026-12-15T10:00:00Z', '2026-12-15T10:20:00Z', 'S1')];
+  const copies = [signedV('1', 'changes', '2026-12-15T10:00:00Z', '2026-12-15T10:00:05Z', 'QUFB'), signedV('1', 'changes', '2026-12-15T10:00:00Z', '2026-12-15T10:20:00Z', 'QUFB')];
   assert.equal(roundsOf(copies, 7, Date.parse('2026-12-15T10:10:00Z')).failed, 0);
-  // one posted over an hour after it was signed is a repost, not a round
-  const late = roundsOf([signedV('1', 'changes', '2026-12-15T10:00:00Z', '2026-12-15T12:00:00Z', 'S2')], 7);
+  // a copy written with the other base64 alphabet is the same signature
+  const alt = [signedV('1', 'changes', '2026-12-15T10:00:00Z', '2026-12-15T10:00:05Z', 'ab+/cd=='), signedV('1', 'changes', '2026-12-15T10:00:00Z', '2026-12-15T10:20:00Z', 'ab-_cd==')];
+  assert.equal(roundsOf(alt, 7, Date.parse('2026-12-15T10:10:00Z')).failed, 0);
+  // an old verdict posted after the count started again doesn't count; one signed late but before it does
+  const late = roundsOf([signedV('1', 'changes', '2026-12-15T10:00:00Z', '2026-12-15T12:00:00Z', 'QkJC')], 7, Date.parse('2026-12-15T11:00:00Z'));
   assert.equal(late.failed, 0);
-  assert.match(late.ignored[0], /posted over an hour after it was signed/);
+  assert.match(late.ignored[0], /signed before the review round count started again/);
+  assert.equal(roundsOf([signedV('1', 'changes', '2026-12-15T07:00:00Z', '2026-12-15T12:00:00Z', 'RUVF')], 7).failed, 1);
+  // rounds across the pull requests of one phase
+  assert.equal(roundsOf([v('1', 'changes', '2026-12-15T10:00:00Z'), { ...v('2', 'changes', '2026-12-15T10:10:00Z'), verdict: { ...v('2', 'changes', '2026-12-15T10:10:00Z').verdict, pr: 9 } }], [7, 9]).failed, 2);
   // GitHub's time places a verdict, not the reviewer's clock
-  const skewed = [signedV('1', 'changes', '2026-12-15T09:00:00Z', '2026-12-15T09:00:10Z', 'S3'), signedV('2', 'ship', '2026-12-15T08:00:00Z', '2026-12-15T08:30:00Z', 'S4')];
+  const skewed = [signedV('1', 'changes', '2026-12-15T09:00:00Z', '2026-12-15T09:00:10Z', 'Q0ND'), signedV('2', 'ship', '2026-12-15T08:00:00Z', '2026-12-15T08:30:00Z', 'RERE')];
   assert.equal(roundsOf(skewed, 7).latest.headSha, '1'.repeat(40));
   // what keeps failing: a finding raised in two rounds, a row failed in two
   const f = (title, row) => ({ decision: 'changes', summary: `round about ${title}`, findings: [{ severity: 'major', title, file: 'a.js', line: 1 }, { severity: 'nit', title: 'style', file: 'a.js', line: 2 }], verification: [{ id: row, result: 'fail', note: 'no' }] });
@@ -423,6 +429,23 @@ test('the round cap holds after a clean review, in program next and in the merge
   let g = await gate();
   assert.equal(g.ok, false);
   assert.ok(g.problems.includes('3 review rounds of #40 asked for changes (the cap is 3): a person looks at what keeps failing, and a teammate who can write to the repo adds "Sureship-Continue: <why>" to a review to go on'), g.problems.join('\n'));
+  // closing the pull request and opening another for the phase keeps the count
+  Object.assign(gh.pulls[0], { headSha: gh.head(gh.pulls[0]), state: 'closed' });
+  writeFileSync(join(wt, 'src/orders/cancel.js'), 'export const cancel = () => 9;\n');
+  commitAll(wt, 'amend');
+  const reopened = await gh.createPull({ title: 't', head: 'sureship/cancel-order/01-api', base: 'main', body: gh.pulls[0].body });
+  gh.review(reopened.number, { verification: [{ id: 'V1', result: 'pass' }] }, '2026-12-15T14:30:00Z');
+  const pr41 = await next(root, gh);
+  assert.deepEqual([pr41.action, pr41.pr, pr41.rounds.failed], ['paused-rounds', 41, 3]);
+  const g41 = await (async () => {
+    const { config } = await loadBaseConfig(gh, 'main');
+    return evaluate(config, await gatherFacts(gh, config, 41, await gh.getPR(41)), { strict: true });
+  })();
+  assert.equal(g41.ok, false);
+  assert.ok(g41.problems.some((p) => /3 review rounds of #41 asked for changes/.test(p)), g41.problems.join('\n'));
+  // back to #40 for the rest
+  gh.pulls.pop();
+  Object.assign(gh.pulls[0], { state: 'open' });
   // refusals: a bot, someone who can't write, a dismissed review, the author
   gh.perms.eve = 'read';
   gh.says(40, 'ana', 'Sureship-Continue: bot says go', { at: '2026-12-15T15:00:00Z' });
@@ -493,7 +516,9 @@ test('program next: plan before the spec check, blocked at the gate, closed with
   // a closed head this checkout doesn't have: it can't tell the branch was made again, so it stays closed
   const real = gh.pulls[0].headSha;
   gh.pulls[0].headSha = 'f'.repeat(40);
-  assert.equal((await next(root, gh)).action, 'closed');
+  r = await next(root, gh);
+  assert.equal(r.action, 'closed');
+  assert.ok(r.notes.some((n) => /this checkout doesn't have fffffff, the head of #40, .*git fetch origin pull\/40\/head/.test(n)), r.notes.join('\n'));
   gh.pulls[0].headSha = real;
   // the worktree removed, the branch kept
   git(root, 'worktree', 'remove', '--force', wt);
@@ -502,6 +527,8 @@ test('program next: plan before the spec check, blocked at the gate, closed with
   assert.match(r.waitsOn, /a person decides whether to build the phase again/);
   // the person builds it again: the old pull request's commits aren't on the new branch
   git(root, 'branch', '-D', 'sureship/cancel-order/01-api');
+  writeFileSync(join(root, 'NOTES.md'), 'main moved on\n');
+  commitAll(root, 'main moves on');
   const rebuilt = await runProgramBuild(root, { slug: SLUG, gh, config: CONFIG, env: ENV, now: NOW });
   assert.equal(rebuilt.ok, true, rebuilt.problems.join('\n'));
   r = await next(root, gh);

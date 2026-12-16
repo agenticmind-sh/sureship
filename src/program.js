@@ -106,35 +106,40 @@ export function continueLine(reviews, pr) {
 // GitHub's time for the comment first: the continue line is placed by GitHub's time too, and the
 // reviewer's own clock may be wrong
 const verdictTime = (v) => Date.parse(v.comment?.created_at || '') || Date.parse(v.verdict.createdAt || '') || 0;
-// `review submit` posts a verdict as soon as it signs it: a copy posted much later is a repost
-export const REPOST_MS = 60 * 60 * 1000;
+// two copies of one signature: the same bytes, however the base64 is written
+const sigId = (v) => {
+  const raw = v.verdict.signature?.value;
+  if (typeof raw !== 'string') return JSON.stringify(v.verdict);
+  return Buffer.from(raw, 'base64').toString('base64');
+};
 
 /**
- * The review rounds of one pull request, from its signed verdicts. Each signed verdict counts
- * once, at the time GitHub first got it: a copy of the same signed verdict is the same verdict,
- * and one posted over an hour after it was signed is ignored as a repost. Only verdicts after
- * `since` (ms) count. A commit is a failed round when any of its verdicts asked for changes:
- * reviewing it again, or going back to it, doesn't undo that.
+ * The review rounds of a pull request, from its signed verdicts (`prNumbers`: its number, or
+ * the numbers of every pull request of the same phase). Each signed verdict counts once, at the
+ * time GitHub first got it: a copy of it is the same verdict. Only verdicts after `since` (ms)
+ * count, by GitHub's time and by the time it was signed, so an old verdict posted again after a
+ * continue line doesn't count. A commit is a failed round when any of its verdicts asked for
+ * changes: reviewing it again, or going back to it, doesn't undo that.
  * Returns { rounds: [failed round's verdict], reviewed: [commit], failed: n, latest: verdict | null, ignored }.
  */
-export function roundsOf(verdicts, prNumber, since = 0) {
+export function roundsOf(verdicts, prNumbers, since = 0) {
+  const prs = new Set([prNumbers].flat());
   const ignored = [];
   const seen = new Set();
   const failing = new Map();
   const reviewed = [];
   let latest = null;
   for (const v of [...(verdicts || [])].sort((a, b) => verdictTime(a) - verdictTime(b))) {
-    if (v.verdict.pr !== prNumber) continue;
-    const id = v.verdict.signature?.value ?? JSON.stringify(v.verdict);
+    if (!prs.has(v.verdict.pr)) continue;
+    const id = sigId(v);
     if (seen.has(id)) continue;
     seen.add(id);
-    const at = verdictTime(v);
-    const signedAt = Date.parse(v.verdict.createdAt || '');
-    if (signedAt && at - signedAt > REPOST_MS) {
-      ignored.push(`the verdict for ${String(v.verdict.headSha).slice(0, 7)} posted by ${v.comment?.user?.login || 'someone'} doesn't count as a round: it was posted over an hour after it was signed`);
+    const signedAt = Date.parse(v.verdict.createdAt || '') || 0;
+    if (verdictTime(v) <= since) continue;
+    if (since && signedAt && signedAt <= since) {
+      ignored.push(`the verdict for ${String(v.verdict.headSha).slice(0, 7)} posted by ${v.comment?.user?.login || 'someone'} was signed before the review round count started again, so it doesn't count`);
       continue;
     }
-    if (at <= since) continue;
     if (!reviewed.includes(v.verdict.headSha)) reviewed.push(v.verdict.headSha);
     if (v.verdict.decision !== 'ship') {
       failing.delete(v.verdict.headSha);
@@ -148,13 +153,14 @@ export function roundsOf(verdicts, prNumber, since = 0) {
 
 /**
  * The round cap of a program phase's pull request: the rounds after the latest continue line from
- * a teammate, and whether `max` of them asked for changes. Once capped, a later `ship` doesn't lift
- * it: only a teammate's `Sureship-Continue:` line does.
+ * a teammate, and whether `max` of them asked for changes. Once capped, a later `ship` doesn't
+ * lift it: only a teammate's `Sureship-Continue:` line does. `verdicts` and `reviews` cover every
+ * pull request of the phase (`prNumbers`), so closing one and opening another resets nothing.
  * Returns { rounds, failed, latest, capped, continuedBy, ignored }.
  */
-export function roundCap(verdicts, reviews, pr, max) {
+export function roundCap(verdicts, reviews, pr, max, prNumbers = [pr.number]) {
   const cont = continueLine(reviews, pr);
-  const r = roundsOf(verdicts, pr.number, cont.line?.at ?? 0);
+  const r = roundsOf(verdicts, prNumbers, cont.line?.at ?? 0);
   return { ...r, capped: r.failed >= max, continuedBy: cont.line?.by ?? null, ignored: [...cont.ignored, ...r.ignored] };
 }
 
