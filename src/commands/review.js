@@ -20,6 +20,7 @@ import { tryGit } from '../git.js';
 import { driftOfPull } from '../drift.js';
 import { validate } from '../schema.js';
 import { withWriters, polishFacts } from '../github.js';
+import { reviewShots } from '../polish.js';
 import { findSkill, fromDiffAudit, nothingToReview, acceptances, auditProblems, printOf, INSTALL_HINT, SKILL_REPO, TOOL, AUDIT_MODES } from '../security.js';
 import { CONFIG_FILE, parseConfigText } from '../config.js';
 
@@ -193,7 +194,7 @@ export async function prepareReview({ root, config, gh, number, log = console.lo
     polish: polish && {
       slug: polish.slug,
       screens: polish.screens,
-      shots: polish.shots.map((x) => ({ screen: x.screen, when: x.when, file: x.file, sha: x.sha, show: `git show ${pr.headSha}:${x.file} > ${x.screen}-${x.when}.${x.type === 'jpeg' ? 'jpg' : x.type}` })),
+      shots: reviewShots(polish.slug, polish.shots, pr.headSha),
       findings: polish.findings,
       problems: polish.problems,
       notes: polish.notes,

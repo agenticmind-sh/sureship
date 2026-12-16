@@ -110,7 +110,7 @@ export class GitHub {
   /** A pull request's changed files with their diff, as [{ file, status, patch }]; patch is null where GitHub leaves it out. */
   async listPatches(number) {
     const files = await this.paginate(this.r(`/pulls/${number}/files`));
-    return files.map((f) => ({ file: f.filename, status: f.status, patch: typeof f.patch === 'string' ? f.patch : null }));
+    return files.map((f) => ({ file: f.filename, status: f.status, changes: typeof f.changes === 'number' ? f.changes : null, patch: typeof f.patch === 'string' ? f.patch : null }));
   }
 
   listComments(number) {
@@ -158,7 +158,17 @@ export class GitHub {
   async changedBetween(base, head) {
     const c = await this.request('GET', this.r(`/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}`), undefined, { allow404: true });
     if (!c) return null;
-    return { status: c.status, files: (c.files || []).map((f) => f.filename) };
+    // commits: oldest first, as GitHub lists them (at most 250)
+    return { status: c.status, files: (c.files || []).map((f) => f.filename), commits: (c.commits || []).map((x) => x.sha) };
+  }
+
+  /** The entries of a folder at a ref, as [{ path, type (file, dir, ...), sha }], or null when it isn't there. */
+  async listDir(path, ref) {
+    const q = ref ? `?ref=${encodeURIComponent(ref)}` : '';
+    const list = await this.request('GET', this.r(`/contents/${path.split('/').map(encodeURIComponent).join('/')}${q}`), undefined, { allow404: true });
+    if (!list) return null;
+    if (!Array.isArray(list)) return [];
+    return list.map((e) => ({ path: e.path, type: e.type, sha: e.sha }));
   }
 
   /** The commit where `head` left `base`, or null when GitHub can't say. */

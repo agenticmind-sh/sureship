@@ -11,7 +11,7 @@
 // request body; the required check runs it again on GitHub (src/polish.js, polishOfPull).
 
 import { readFileSync, writeFileSync, mkdirSync, unlinkSync, existsSync, statSync } from 'node:fs';
-import { join, dirname, resolve } from 'node:path';
+import { join, dirname, resolve, relative, sep } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { git, tryGit } from '../git.js';
 import { loadWork, saveWork, workFile, assertSlug, WORK_FILE } from '../work.js';
@@ -82,9 +82,22 @@ function codeBetween(root, a, b, slug) {
   return codePaths(lines(tryGit(['diff', '--name-only', a, b], root)), slug);
 }
 
-/** Changed or new code in the checkout that isn't committed. */
-function uncommittedCode(root, slug) {
-  const files = lines(tryGit(['status', '--porcelain', '--untracked-files=all'], root)).map((l) => l.replace(/^\S+\s+/, '').replace(/^"|"$/g, '').split(' -> ').pop());
+/**
+ * Changed or new code in the checkout that isn't committed. A screenshot saved in the checkout
+ * isn't a change to the code: `except` (the image being recorded) and new files that are copies
+ * of a recorded shot are left out.
+ */
+function uncommittedCode(root, slug, except = null) {
+  const rows = lines(tryGit(['-c', 'core.quotePath=false', 'status', '--porcelain', '--untracked-files=all'], root));
+  const shots = readShots(tryGit(['show', `HEAD:${shotsFile(slug)}`], root), slug).shots;
+  const blobs = new Set(shots.map((x) => x.blob));
+  const files = [];
+  for (const row of rows) {
+    const file = row.replace(/^\S+\s+/, '').replace(/^"|"$/g, '').split(' -> ').pop();
+    if (file === except) continue;
+    if (row.startsWith('??') && blobs.size && blobs.has(tryGit(['hash-object', '--', file], root)?.trim())) continue;
+    files.push(file);
+  }
   return codePaths(files, slug);
 }
 
@@ -109,6 +122,9 @@ export function runPolishShot(root, { slug, screen, when, image, at = null, by, 
   const size = statSync(abs).size;
   if (size > MAX_SHOT_BYTES) throw new Error(`${image} is ${Math.round(size / 1024)} KB; a shot is at most ${MAX_SHOT_BYTES / 1024 / 1024} MB: take it smaller, or as JPEG or WebP`);
   const buf = readFileSync(abs);
+  // a screenshot saved inside the checkout isn't a change to the code
+  const inside = relative(resolve(root), abs);
+  const self = inside && !inside.startsWith('..') && !inside.startsWith(sep) ? inside.split(sep).join('/') : null;
   const type = imageType(buf);
   if (!type) throw new Error(`${image} isn't a PNG, JPEG or WebP image`);
   const { fork, ref } = forkPoint(root, work.build.base);
@@ -126,13 +142,13 @@ export function runPolishShot(root, { slug, screen, when, image, at = null, by, 
         : `this branch already changes code (${list3(changed)}), so HEAD isn't the screen before the change. Run the app from ${fork.slice(0, 7)} (where the branch left ${ref}, for example in another worktree), take the shot there, and record it with --at ${fork.slice(0, 7)}`);
     }
     if (!at) {
-      const dirty = uncommittedCode(root, slug);
+      const dirty = uncommittedCode(root, slug, self);
       if (dirty.length) throw new Error(`there are changes that aren't committed (${list3(dirty)}), so the screen may already show them: take the before shot from the base's code, then make the change`);
     }
     sha = target;
   } else {
     if (at) throw new Error('an after shot shows HEAD: --at is only for a before shot');
-    const dirty = uncommittedCode(root, slug);
+    const dirty = uncommittedCode(root, slug, self);
     if (dirty.length) throw new Error(`there are changes that aren't committed (${list3(dirty)}): commit the change, then take the after shot of what is committed`);
     if (!codeBetween(root, fork, head, slug).length) throw new Error(`the branch doesn't change any code yet: make the change and commit it, then take the after shot`);
     sha = head;
@@ -205,15 +221,16 @@ export function runPolishCheck(root, { slug } = {}) {
       }
     }
   }
-  // the brand: the confirmed house rules where the branch left the base, never the branch's own
+  // the brand: the confirmed house rules on the base as it stands, never the branch's own
   const rulesFile = rulesFileOf(root);
-  const rulesText = tryGit(['show', `${fork}:${rulesFile}`], root);
+  const rulesText = tryGit(['show', `${ref}:${rulesFile}`], root);
   const rules = checkRules(rulesText, { file: rulesFile });
   if (!rules.ok) out.problems.push(`the house rules on ${ref} aren't filled and confirmed (${rules.problems[0]}), so the screens can't be checked against the brand`);
   else {
     let diff = null;
     try {
-      diff = execFileSync('git', ['diff', '-U0', '--no-color', '--no-ext-diff', '--no-renames', fork, head], { cwd: root, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+      // renames found, so a file that only moved adds nothing; paths written as they are
+      diff = execFileSync('git', ['-c', 'core.quotePath=false', 'diff', '-U0', '--no-color', '--no-ext-diff', '-M', fork, head], { cwd: root, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
     } catch (e) {
       out.problems.push(`couldn't read what this branch changes (${String(e.message).split('\n')[0]}), so the brand wasn't checked`);
     }

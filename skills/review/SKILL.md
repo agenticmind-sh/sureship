@@ -38,7 +38,8 @@ Run the CLI as the init skill describes (`node "$CLAUDE_PLUGIN_ROOT/src/cli.js"`
    the reviewer doesn't judge those gates, a teammate does.
    When the pull request is screen work, the context has `polish`: the screens, each one's
    before and after shot (`show` is the command that writes the image out of the head commit;
-   run it in a folder outside the checkout) and what the brand check found. Give the reviewer
+   run it in a folder outside the checkout; it is null for a shot recorded anywhere else, which
+   the check refuses, so don't build a command of your own) and what the brand check found. Give the reviewer
    the image files to open side by side: a
    screen that looks broken, cut off or unlike the brand in the after shot is a finding, and so
    is a `sureship-brand-ok` reason a person wouldn't accept.

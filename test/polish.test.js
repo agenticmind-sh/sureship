@@ -114,7 +114,16 @@ class RepoGitHub {
     if (git(this.root, 'rev-parse', base) === git(this.root, 'rev-parse', head)) status = 'identical';
     else if (ok(base, head)) status = 'ahead';
     else if (ok(head, base)) status = 'behind';
-    return { status, files: git(this.root, 'diff', '--name-only', `${base}...${head}`).split('\n').filter(Boolean) };
+    const commits = status === 'ahead' ? git(this.root, 'rev-list', '--reverse', `${base}..${head}`).split('\n').filter(Boolean) : [];
+    return { status, files: git(this.root, 'diff', '--name-only', `${base}...${head}`).split('\n').filter(Boolean), commits };
+  }
+  async listDir(path, ref) {
+    const out = spawnSync('git', ['ls-tree', `${ref}:${path}`], { cwd: this.root, encoding: 'utf8' });
+    if (out.status !== 0) return null;
+    return out.stdout.split('\n').filter(Boolean).map((l) => {
+      const [, type, sha, name] = l.split(/\s+/);
+      return { path: `${path}/${name}`, type: type === 'blob' ? 'file' : 'dir', sha };
+    });
   }
   async listPatches() {
     const fork = await this.mergeBase(this.pr.baseRef, this.pr.headSha);
@@ -391,7 +400,7 @@ test('a polish GitHub won\'t let the check read fails the check, never passes it
   const { polishFacts } = await import('../src/github.js');
   const { root, pr } = await openedPolish();
   const gh = new RepoGitHub(root, pr);
-  gh.listTree = async () => {
+  gh.listDir = async () => {
     throw new Error('HTTP 502');
   };
   const p = await polishFacts(gh, CONFIG, pr, ['src/ui/cart.css']);
@@ -399,4 +408,154 @@ test('a polish GitHub won\'t let the check read fails the check, never passes it
   const g = evaluate(CONFIG, factsFor(pr, p));
   assert.equal(g.ok, false);
   assert.ok(g.problems.some((x) => /^polish: couldn't read the screens/.test(x)));
+});
+
+// ---- review findings: the deploy check, detection, the review context, the brand reader ---------
+
+test('the deploy check passes a proven polish after main moved on, and reads a brand that landed there', async () => {
+  const { root, wt, pr } = await openedPolish();
+  // other work lands on main, and the brand gains an accent in a pull request of its own
+  writeFileSync(join(root, 'README.md'), 'more\n');
+  writeFileSync(join(root, '.sureship/rules.md'), rulesWith(`${BRAND}\n- Accent: #ff00aa`));
+  commitAll(root, 'other work, and an accent');
+  const tip = git(root, 'rev-parse', 'HEAD');
+  const gh = new RepoGitHub(root, pr);
+  assert.deepEqual((await polishOfPull(gh, CONFIG, pr, ['src/ui/cart.css'], { base: tip })).problems, []);
+  // the accent counts once it is on the base, without the branch catching up
+  writeFileSync(join(wt, 'src/ui/cart.css'), '.cart {\n  color: #ff00aa;\n}\n');
+  commitAll(wt, 'accent cart');
+  const head = git(wt, 'rev-parse', 'HEAD');
+  const p = await polishOfPull(new RepoGitHub(root, { ...pr, headSha: head }), CONFIG, { ...pr, headSha: head }, ['src/ui/cart.css'], { base: tip });
+  assert.ok(!p.problems.some((x) => /off-brand/.test(x)), p.problems.join('\n'));
+  assert.match(p.problems.join('\n'), /the code changed after the after shot/);
+});
+
+test('the required check refuses a before shot of changed or older code, an unknown fork and unconfirmed rules', async () => {
+  const { root, wt, pr } = await openedPolish();
+  const file = join(wt, '.sureship/work/cart-colours/shots.json');
+  const data = JSON.parse(readFileSync(file, 'utf8'));
+  const edit = (sha) => {
+    const d = structuredClone(data);
+    d.shots.find((s) => s.when === 'before').sha = sha;
+    writeFileSync(file, JSON.stringify(d, null, 2) + '\n');
+    commitAll(wt, `before at ${sha.slice(0, 7)}`);
+    return { ...pr, headSha: git(wt, 'rev-parse', 'HEAD') };
+  };
+  // the before shot pointed at the commit that changed the code
+  let p2 = edit(git(wt, 'rev-parse', 'HEAD~1'));
+  let p = await polishOfPull(new RepoGitHub(root, p2), CONFIG, p2, ['src/ui/cart.css']);
+  assert.match(p.problems.join('\n'), /the before shot of "cart" shows changed code \(src\/ui\/cart\.css\)/);
+  // ... or at a commit older than where the branch left main
+  p2 = edit(git(root, 'rev-parse', 'HEAD~1'));
+  p = await polishOfPull(new RepoGitHub(root, p2), CONFIG, p2, ['src/ui/cart.css']);
+  assert.match(p.problems.join('\n'), /the before shot of "cart" was taken at [0-9a-f]{7}, which isn't on top of where the branch left main/);
+  // GitHub can't say where the branch left: refused, not passed
+  const gh = new RepoGitHub(root, pr);
+  gh.mergeBase = async () => null;
+  gh.listPatches = async () => [];
+  assert.match((await polishOfPull(gh, CONFIG, pr, ['src/ui/cart.css'])).problems.join('\n'), /couldn't find where this branch left main/);
+  // unconfirmed house rules on the base
+  writeFileSync(join(root, '.sureship/rules.md'), readFileSync(join(root, '.sureship/rules.md'), 'utf8').replace('#16A34A', '#16A34B'));
+  commitAll(root, 'edit the brand without confirming');
+  p = await polishOfPull(new RepoGitHub(root, pr), CONFIG, pr, ['src/ui/cart.css']);
+  assert.match(p.problems.join('\n'), /the house rules on main aren't filled and confirmed/);
+});
+
+test('screen work stays screen work: a broken work.json, dropped screens or two polish items are refused', async () => {
+  const { root, wt, pr } = await openedPolish();
+  const item = '.sureship/work/cart-colours';
+  const at = async (label, change) => {
+    change();
+    commitAll(wt, label);
+    const p2 = { ...pr, headSha: git(wt, 'rev-parse', 'HEAD') };
+    return polishOfPull(new RepoGitHub(root, p2), CONFIG, p2, ['src/ui/cart.css']);
+  };
+  const work = JSON.parse(readFileSync(join(wt, item, 'work.json'), 'utf8'));
+  let p = await at('break work.json', () => writeFileSync(join(wt, item, 'work.json'), '{ not json'));
+  assert.ok(p, 'a broken work.json is not "not a polish"');
+  assert.match(p.problems[0], /work\.json isn't JSON/);
+  const { polish, ...without } = work;
+  assert.ok(polish);
+  p = await at('drop the screens', () => writeFileSync(join(wt, item, 'work.json'), JSON.stringify(without, null, 2) + '\n'));
+  assert.match(p.problems[0], /shots\.json records shots, but .*work\.json names no screens/);
+  p = await at('drop the shots too', () => git(wt, 'rm', '-q', '-r', `${item}/shots.json`, `${item}/shots`));
+  assert.match(p.problems[0], /this branch started as screen work for cart, but .*no longer names them/);
+  // a plain fix on its own branch is not screen work
+  const { runFixStart } = await import('../src/commands/build.js');
+  const f = await runFixStart(root, { slug: 'tidy', title: 'Tidy', config: CONFIG, now: NOW });
+  writeFileSync(join(f.worktree, 'src/ui/cart.css'), '.cart {\n  color: #ff00aa;\n}\n');
+  commitAll(f.worktree, 'pink');
+  const plain = { ...pr, headRef: 'sureship/tidy', headSha: git(f.worktree, 'rev-parse', 'HEAD') };
+  assert.equal(await polishOfPull(new RepoGitHub(root, plain), CONFIG, plain, ['src/ui/cart.css']), null);
+  // two polish items in one pull request
+  const two = await openedPolish();
+  const other = JSON.parse(readFileSync(join(two.wt, item, 'work.json'), 'utf8'));
+  mkdirSync(join(two.wt, '.sureship/work/second'), { recursive: true });
+  writeFileSync(join(two.wt, '.sureship/work/second/work.json'), JSON.stringify({ ...other, slug: 'second', pr: 41 }, null, 2) + '\n');
+  commitAll(two.wt, 'second item');
+  const p3 = { ...two.pr, headSha: git(two.wt, 'rev-parse', 'HEAD') };
+  p = await polishOfPull(new RepoGitHub(two.root, p3), CONFIG, p3, ['.sureship/work/second/work.json']);
+  assert.match(p.problems[0], /more than one polish item/);
+});
+
+test('the review gets a command only for a shot recorded where it belongs, and the shots format says where that is', async () => {
+  const { reviewShots } = await import('../src/polish.js');
+  const sha = 'a'.repeat(40);
+  const good = { screen: 'cart', when: 'after', file: shotPath('p', 'cart', 'after', 'png'), blob: 'b'.repeat(40), bytes: 1, type: 'png', sha, at: 'now', by: null };
+  const evil = { ...good, file: 'x; touch /tmp/pwned #' };
+  assert.deepEqual(reviewShots('p', [good, evil], sha).map((x) => x.show), [`git show ${sha}:.sureship/work/p/shots/cart-after.png > cart-after.png`, null]);
+  assert.match(validate({ schema: 'sureship/shots@1', shots: [evil] }, shotsSchema).join('\n'), /file/);
+  assert.deepEqual(validate({ schema: 'sureship/shots@1', shots: [good] }, shotsSchema), []);
+});
+
+test('the brand reader takes the ways people write a brand and a stylesheet', async () => {
+  const { unquotePath } = await import('../src/polish.js');
+  assert.deepEqual(brandOf(rulesWith('- Colours: #0F172A\n- **Fonts:** Inter, Space Grotesk')).fonts, ['inter', 'space grotesk']);
+  assert.deepEqual(brandOf(rulesWith('- Colours: #0F172A\n- Typography: Inter')).fonts, ['inter']);
+  assert.deepEqual(brandOf(rulesWith('- Colours: #0F172A\n- Font family: *Inter*')).fonts, ['inter']);
+  // a value that goes on to the next line is read; a selector isn't
+  assert.deepEqual(coloursIn('  box-shadow: 0 1px 2px #ff0000,', { css: true }).map((c) => c.value), ['#ff0000']);
+  assert.deepEqual(coloursIn("  'accent': #ff0000,", { css: true }).map((c) => c.value), ['#ff0000']);
+  assert.deepEqual(coloursIn('a:hover, #add {', { css: true }), []);
+  // a script's comment shows no colour
+  assert.deepEqual(coloursIn('const x = 1; // fixes #123', { script: true }), []);
+  assert.deepEqual(coloursIn("const c = '#123'; // brand", { script: true }).map((c) => c.value), ['#123']);
+  assert.equal(unquotePath('"b/src/caf\\303\\251.css"'), 'b/src/café.css');
+  const brand = brandOf(rulesWith(BRAND));
+  // a reason of a few words, not a stray mark
+  const r = brandCheck(brand, [{ file: 'src/a.css', line: 1, text: 'color: #ff0000; /* sureship-brand-ok: } */' }]);
+  assert.match(r.problems[0], /marked sureship-brand-ok without a reason/);
+  assert.deepEqual(brandCheck(brand, [{ file: 'src/a.css', line: 1, text: 'color: #ff0000; /* sureship-brand-ok: the error state */' }]).problems, []);
+});
+
+test('a moved stylesheet adds nothing, a shot saved in the checkout is no change, and screens have their own shots', async () => {
+  const { root, shots } = await branded();
+  // the base already has an old off-brand colour; the polish only moves that file
+  writeFileSync(join(root, 'src/ui/legacy.css'), '.old {\n  color: #ff00aa;\n}\n');
+  writeFileSync(join(root, 'src/ui/café.css'), '.c {\n  color: #0f172a;\n}\n');
+  commitAll(root, 'legacy');
+  git(root, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  const s = await runPolishStart(root, { slug: 'move', screens: ['cart', 'home'], config: CONFIG, now: NOW });
+  const wt = s.worktree;
+  // a shot saved inside the worktree before it is recorded
+  const inside = join(wt, 'shot.png');
+  writeFileSync(inside, readFileSync(image(shots, 'x.png', 1)));
+  runPolishShot(wt, { slug: 'move', screen: 'cart', when: 'before', image: inside, now: NOW });
+  runPolishShot(wt, { slug: 'move', screen: 'home', when: 'before', image: image(shots, 'h.png', 5), now: NOW });
+  git(wt, 'mv', 'src/ui/legacy.css', 'src/ui/old.css');
+  writeFileSync(join(wt, 'src/ui/café.css'), '.c {\n  color: #abcdef;\n}\n');
+  commitAll(wt, 'move and change');
+  writeFileSync(inside, readFileSync(image(shots, 'y.png', 2)));
+  runPolishShot(wt, { slug: 'move', screen: 'cart', when: 'after', image: inside, now: NOW });
+  runPolishShot(wt, { slug: 'move', screen: 'home', when: 'after', image: inside, now: NOW });
+  const c = runPolishCheck(wt, { slug: 'move' });
+  const all = c.problems.join('\n');
+  assert.ok(!/legacy|old\.css/.test(all), 'a moved file adds no lines');
+  assert.match(all, /off-brand colour #abcdef at src\/ui\/café\.css:2/, 'a path git quotes is still read');
+  assert.match(all, /the after shots of "cart" and "home" are the same image/);
+  // GitHub leaves a moved file's patch out: it adds nothing, so it isn't refused
+  const pr = { number: 41, baseRef: 'main', headRef: 'sureship/move', headRepo: REPO, headSha: git(wt, 'rev-parse', 'HEAD') };
+  const gh = new RepoGitHub(root, pr);
+  gh.listPatches = async () => [{ file: 'src/ui/old.css', status: 'renamed', changes: 0, patch: null }];
+  assert.ok(!(await polishOfPull(gh, CONFIG, pr, ['src/ui/old.css'])).problems.some((x) => /didn't show/.test(x)));
 });

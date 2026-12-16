@@ -25,8 +25,9 @@ Run the CLI as the init skill describes (`node "$CLAUDE_PLUGIN_ROOT/src/cli.js"`
 - **No brand yet?** The check says so and checks nothing against it. Don't invent one: tell the
   user to make one with a design tool and record it in the Brand section.
 - **A real exception** (an error red the design kit names, a third party's logo colour) can
-  stay with a comment on the same line: `sureship-brand-ok: <why>`. The review and the check
-  both show the reason, so it has to be a reason a person would accept.
+  stay with a comment on the same line: `sureship-brand-ok: <why>`, the reason in a few words.
+  The review and the check both show the reason, so it has to be a reason a person would accept.
+  Never mark a line just to get past the check.
 - **Shots show the real screen.** Take them with the tool the project or the user has for it
   (a Playwright script, a browser tool, the simulator), at the same size and in the same state
   before and after. Never draw, edit or reuse an image as a shot.

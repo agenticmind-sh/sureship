@@ -6,12 +6,13 @@
 // the base's, and one after, taken from the code the pull request ends with. shots.json records
 // each shot's git blob, so a shot swapped in later is noticed.
 //
-// The brand check reads the Brand section of the house rules on the base (the confirmed ones,
-// never the pull request's own copy) and every line the change adds to a file that styles a
-// screen. A colour that is not a brand colour, or a font that is not a brand font, is a finding.
+// The brand check reads the Brand section of the house rules on the base branch as it stands
+// (the confirmed ones, never the pull request's own copy, so a brand colour added in a pull
+// request of its own counts once that merges) and every line the change adds to a file that
+// styles a screen. A colour that is not a brand colour, or a font that is not a brand font, is a finding.
 // The brand colour with another alpha, pure black and pure white count as brand colours. A line
-// that says `sureship-brand-ok: <reason>` is accepted with its reason, which the review and the
-// check both show.
+// that says `sureship-brand-ok: <reason>`, with a reason of a few words, is accepted with that
+// reason, which the review and the check both show.
 //
 // This module only reads text and bytes. The commands are in src/commands/polish.js, and the
 // GitHub side (the required check) is polishOfPull below.
@@ -28,7 +29,9 @@ export const WHEN = Object.freeze(['before', 'after']);
 export const MAX_SHOT_BYTES = 5 * 1024 * 1024;
 /** A polish names at most this many screens. */
 export const MAX_SCREENS = 12;
-export const ALLOW_RE = /sureship-brand-ok:[ \t]*(\S[^\n]*)/i;
+export const ALLOW_RE = /sureship-brand-ok:[ \t]*([^\n]*)/i;
+/** A reason to accept an off-brand value: at least two words of letters. */
+const REASON_RE = /\p{L}{2,}[^\p{L}]+\p{L}{2,}/u;
 
 const SHA_PATTERN = '^[0-9a-f]{40}$';
 
@@ -42,7 +45,8 @@ export const shotSchema = {
   properties: {
     screen: { type: 'string', pattern: SCREEN_PATTERN },
     when: { type: 'string', enum: WHEN },
-    file: { type: 'string', minLength: 1 },
+    // where the image is committed: shotPath() of its screen, moment and type
+    file: { type: 'string', pattern: '^\\.sureship/work/[a-z0-9][a-z0-9-]{0,62}/shots/[a-z0-9][a-z0-9-]{0,62}-(before|after)\\.(png|jpg|webp)$' },
     // the git blob of the image, as `git hash-object` gives it
     blob: { type: 'string', pattern: SHA_PATTERN },
     bytes: { type: 'integer', min: 1 },
@@ -139,9 +143,13 @@ const NOT_COLOUR_BEFORE = /(?:[\w&#/\\-]|(?:href|to|xlink:href|src|action)\s*=\s
  * The colours written in a line, as [{ value, rgb: [r, g, b], at }]. With `css`, a line that
  * opens or continues a selector is skipped, so `#add {` is an id, not a colour.
  */
-export function coloursIn(line, { css = false } = {}) {
-  const text = String(line);
-  if (css && /[{,]\s*$/.test(text.replace(/\/\*.*?\*\//g, '').trimEnd()) && !/:\s*[^{]*;/.test(text)) return [];
+export function coloursIn(line, { css = false, script = false } = {}) {
+  let text = String(line);
+  // a selector: `#add, #face {`. A line that only ends with a comma may be part of a value
+  // (`box-shadow: ... #f00,` or a gradient's stops), so it is read as one.
+  if (css && /\{\s*$/.test(text.replace(/\/\*.*?\*\//g, '').trimEnd()) && !/^\s*["']?[\w$@-]+["']?\s*:[\s#\d(]/.test(text)) return [];
+  // in a script, a line comment shows nothing: `// fixes #123`
+  if (script) text = text.replace(/(^|\s)\/\/.*$/, '$1');
   const out = [];
   for (const m of text.matchAll(HEX_RE)) {
     if (NOT_COLOUR_BEFORE.test(text.slice(0, m.index))) continue;
@@ -178,12 +186,13 @@ export function brandOf(rulesText) {
   const colours = coloursIn(text).map((c) => c.rgb);
   let fonts = null;
   for (const line of text.split('\n')) {
-    const m = /^[\s>*-]*\**fonts?\**\s*:\s*(.+)$/i.exec(line);
+    // "Fonts: Inter", "- **Fonts:** Inter", "Typography: Inter", "Font family: Inter"
+    const m = /^[\s>*+-]*(?:\*\*|__|\*|_)?\s*(?:fonts?|typefaces?|typography|font famil(?:y|ies))\s*(?:\*\*|__|\*|_)?\s*:\s*(?:\*\*|__|\*|_)?\s*(.+)$/i.exec(line);
     if (!m) continue;
     fonts ||= [];
     // "Inter, Space Grotesk (font files in public/fonts/)": names before a note in brackets
     for (const part of m[1].replace(/\([^)]*\)/g, '').split(/[,;]| and /)) {
-      const name = cleanFont(part.replace(/`/g, '')).toLowerCase();
+      const name = cleanFont(part.replace(/`|\*\*|__|^\s*[*_]|[*_]\s*$/g, '')).toLowerCase();
       if (name && !GENERIC.has(name)) fonts.push(name);
     }
   }
@@ -205,6 +214,7 @@ export function onBrandFont(brand, name) {
 
 const STYLE_EXT = /\.(css|scss|sass|less|styl|pcss|postcss|js|jsx|ts|tsx|mjs|cjs|vue|svelte|astro|html?|erb|hbs|handlebars|ejs|liquid|njk|twig|svg|dart|swift|kt|xml)$/i;
 const CSS_EXT = /\.(css|scss|sass|less|styl|pcss|postcss)$/i;
+const SCRIPT_EXT = /\.(js|jsx|ts|tsx|mjs|cjs|dart|swift|kt)$/i;
 const SKIP_DIR = new Set(['node_modules', 'vendor', 'dist', 'build', 'out', 'coverage', '.sureship', '.git', 'test', 'tests', '__tests__', 'spec', 'specs', 'e2e', 'fixtures']);
 
 /** Whether a changed file is one the brand check reads. */
@@ -240,12 +250,39 @@ export function addedLines(file, patch) {
 export function addedInDiff(text) {
   const out = [];
   for (const part of String(text ?? '').split(/^diff --git /m).slice(1)) {
-    const m = /^\+\+\+ (?:b\/)?(.+)$/m.exec(part);
-    if (!m || m[1] === '/dev/null') continue;
+    const m = /^\+\+\+ (.+)$/m.exec(part);
+    if (!m) continue;
+    const name = unquotePath(m[1].replace(/\t.*$/, ''));
+    if (name === '/dev/null') continue;
     const body = part.slice(part.search(/^@@/m));
-    if (body.startsWith('@@')) out.push(...addedLines(m[1].replace(/\t.*$/, ''), body));
+    if (body.startsWith('@@')) out.push(...addedLines(name.replace(/^b\//, ''), body));
   }
   return out;
+}
+
+/** A path as git writes it in a diff: "b/caf\303\251.css" in quotes when it has odd characters. */
+export function unquotePath(raw) {
+  const t = String(raw);
+  if (!(t.length >= 2 && t.startsWith('"') && t.endsWith('"'))) return t;
+  const bytes = [];
+  const ESC = { n: 10, t: 9, r: 13, a: 7, b: 8, f: 12, v: 11, '"': 34, '\\': 92 };
+  const body = t.slice(1, -1);
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i];
+    if (c !== '\\') {
+      bytes.push(...Buffer.from(c, 'utf8'));
+      continue;
+    }
+    const oct = /^[0-7]{3}/.exec(body.slice(i + 1));
+    if (oct) {
+      bytes.push(parseInt(oct[0], 8));
+      i += 3;
+    } else {
+      bytes.push(ESC[body[i + 1]] ?? body.charCodeAt(i + 1));
+      i += 1;
+    }
+  }
+  return Buffer.from(bytes).toString('utf8');
 }
 
 /**
@@ -261,22 +298,25 @@ export function brandCheck(brand, added) {
   for (const a of added) {
     if (!styled(a.file)) continue;
     const allow = ALLOW_RE.exec(a.text);
-    const accepted = allow ? allow[1].replace(/\s*(\*\/|-->|\}\s*$)\s*$/, '').trim().slice(0, 200) || null : null;
+    const reason = allow ? allow[1].replace(/(\*\/|-->|\}|#\}|%\}|\*\/\s*\})[\s\S]*$/, '').trim().slice(0, 200) : '';
+    const accepted = REASON_RE.test(reason) ? reason : null;
     const css = CSS_EXT.test(a.file);
+    const script = SCRIPT_EXT.test(a.file);
     if (brand.colours) {
-      for (const c of coloursIn(a.text, { css })) if (!onBrandColour(brand, c.rgb)) findings.push({ file: a.file, line: a.line, kind: 'colour', value: c.value, accepted });
+      for (const c of coloursIn(a.text, { css, script })) if (!onBrandColour(brand, c.rgb)) findings.push({ file: a.file, line: a.line, kind: 'colour', value: c.value, accepted, marked: Boolean(allow) });
     }
     if (brand.fonts) {
-      for (const f of fontsIn(a.text)) if (!onBrandFont(brand, f.value)) findings.push({ file: a.file, line: a.line, kind: 'font', value: f.value, accepted });
+      for (const f of fontsIn(a.text)) if (!onBrandFont(brand, f.value)) findings.push({ file: a.file, line: a.line, kind: 'font', value: f.value, accepted, marked: Boolean(allow) });
     }
   }
   const problems = [];
   for (const f of findings) {
     const what = `${f.kind === 'colour' ? 'colour' : 'font'} ${f.value} at ${f.file}:${f.line}`;
     if (f.accepted) notes.push(`off-brand ${what} is marked sureship-brand-ok: ${f.accepted}`);
+    else if (f.marked) problems.push(`off-brand ${what} is marked sureship-brand-ok without a reason: say why in a few words, \`sureship-brand-ok: <why>\``);
     else problems.push(`off-brand ${what}: the Brand section of the house rules doesn't have it. Use a brand ${f.kind}, add it to the Brand section in a pull request of its own (a person confirms the rules again), or mark the line \`sureship-brand-ok: <why>\``);
   }
-  return { findings, problems, notes };
+  return { findings: findings.map(({ marked, ...f }) => f), problems, notes };
 }
 
 // ---- the shots ----------------------------------------------------------------------------
@@ -315,6 +355,7 @@ export function shotProblems({ slug, polish, shots, blobAt }) {
   const dup = ids.find((id, i) => ids.indexOf(id) !== i);
   if (dup) problems.push(`the polish names screen "${dup}" twice`);
   const folder = `${WORK_DIR}/${slug}/${SHOTS_DIR}/`;
+  const seen = {};
   for (const id of ids) {
     const pair = {};
     for (const when of WHEN) {
@@ -333,7 +374,9 @@ export function shotProblems({ slug, polish, shots, blobAt }) {
       else pair[when] = s;
     }
     if (pair.before && pair.after && pair.before.blob === pair.after.blob) problems.push(`the before and after shots of "${id}" are the same image: the after shot shows the screen once the change is made`);
+    for (const when of WHEN) if (pair[when]) (seen[`${when} ${pair[when].blob}`] ||= []).push(id);
   }
+  for (const [key, list] of Object.entries(seen)) if (list.length > 1) problems.push(`the ${key.split(' ')[0]} shots of ${list.map((x) => `"${x}"`).join(' and ')} are the same image: each screen has its own shots`);
   for (const s of shots) if (!ids.includes(s.screen)) notes.push(`a shot of "${s.screen}" is recorded, but the polish doesn't name that screen`);
   return { problems, notes };
 }
@@ -375,39 +418,67 @@ function parseJson(text) {
 /**
  * The polish of a pull request, read from GitHub: null when it isn't a polish item's own pull
  * request, otherwise { slug, screens, shots, findings, problems, notes }.
- * opts.base is the base commit to read the house rules from (default: where the branch left).
+ * opts.base is the base commit as it stands (the deploy check passes the base just before the
+ * merge); without it, the base branch's tip. The house rules are read there; the before shots
+ * are checked against where the branch left it.
  */
 export async function polishOfPull(gh, config, pr, files, opts = {}) {
   const sameRepo = !pr.headRepo || pr.headRepo === gh.repo;
   const m = sameRepo ? BRANCH.exec(pr.headRef || '') : null;
-  const slugs = new Set(m ? [m[1]] : []);
+  const own = m?.[1] ?? null;
+  const slugs = new Set(own ? [own] : []);
   for (const f of files) {
-    const x = /^\.sureship\/work\/([a-z0-9][a-z0-9-]{0,62})\/work\.json$/.exec(f);
+    const x = /^\.sureship\/work\/([a-z0-9][a-z0-9-]{0,62})\/(?:work|shots)\.json$/.exec(f);
     if (x) slugs.add(x[1]);
   }
+  const baseRef = opts.base || pr.baseRef;
+  let fork;
+  const forkOf = async () => (fork === undefined ? (fork = (await gh.mergeBase(baseRef, pr.headSha)) || null) : fork);
   let found = null;
   for (const slug of [...slugs].sort()) {
-    const work = parseJson(await gh.getFile(`${WORK_DIR}/${slug}/${WORK_FILE}`, pr.headSha));
-    if (!work || work.polish == null) continue;
-    if (!(slug === m?.[1] || (sameRepo && work.pr === pr.number))) continue;
+    const text = await gh.getFile(`${WORK_DIR}/${slug}/${WORK_FILE}`, pr.headSha);
+    const work = text == null ? null : parseJson(text);
+    const mine = slug === own || (sameRepo && work?.pr === pr.number);
+    let polish = work?.polish ?? null;
+    let gone = null;
+    if (polish == null && slug === own) {
+      // the item's own branch: it is screen work when it started as one or still has shots,
+      // whatever its work.json says now
+      if (text != null && work == null) gone = `${WORK_DIR}/${slug}/${WORK_FILE} isn't JSON, so the check can't tell which screens this changes`;
+      const shots = await gh.getFile(shotsFile(slug), pr.headSha);
+      if (shots != null) gone ||= `${shotsFile(slug)} records shots, but ${WORK_DIR}/${slug}/${WORK_FILE} names no screens: screen work keeps naming its screens`;
+      if (!gone) {
+        const f = await forkOf();
+        const range = f ? await gh.changedBetween(f, pr.headSha) : null;
+        if (!range || !Array.isArray(range.commits)) gone = 'couldn\'t read the first commit of this branch, so the check can\'t tell whether this is screen work';
+        else if (range.commits.length) {
+          const first = parseJson(await gh.getFile(`${WORK_DIR}/${slug}/${WORK_FILE}`, range.commits[0]));
+          if (first?.polish) gone = `this branch started as screen work for ${first.polish.screens?.map((x) => x.id).join(', ') || 'its screens'}, but ${WORK_DIR}/${slug}/${WORK_FILE} no longer names them: screen work keeps naming its screens`;
+        }
+      }
+      if (gone) polish = { screens: [] };
+    }
+    if (polish == null || !mine) continue;
     if (found) return { slug: `${found.slug}, ${slug}`, screens: [], shots: [], findings: [], problems: ['this pull request carries more than one polish item: one pull request polishes one'], notes: [] };
-    found = { slug, work };
+    found = { slug, polish, gone };
   }
   if (!found) return null;
-  const { slug, work } = found;
+  const { slug, polish, gone } = found;
+  if (gone) return { slug, screens: [], shots: [], findings: [], problems: [gone], notes: [] };
   const problems = [];
   const notes = [];
   const read = readShots(await gh.getFile(shotsFile(slug), pr.headSha), slug);
   problems.push(...read.problems);
-  const tree = await gh.listTree(pr.headSha);
-  const blobs = tree.shas || {};
-  if (!tree.shas) problems.push(`couldn't read the files at ${pr.headSha.slice(0, 7)}, so the shots weren't checked`);
-  const s = shotProblems({ slug, polish: work.polish, shots: read.shots, blobAt: (p) => blobs[p] ?? null });
-  if (tree.shas) problems.push(...s.problems);
+  // the shots' blobs at the head: one listing of the shots folder
+  const folder = await gh.listDir(`${WORK_DIR}/${slug}/${SHOTS_DIR}`, pr.headSha);
+  const blobs = Object.fromEntries((folder || []).filter((e) => e.type === 'file').map((e) => [e.path, e.sha]));
+  const s = shotProblems({ slug, polish, shots: read.shots, blobAt: (p) => blobs[p] ?? null });
+  problems.push(...s.problems);
   notes.push(...s.notes);
   // the code each shot shows: before is the base's code, after is the head's
-  const base = opts.base || (await gh.mergeBase?.(pr.baseRef, pr.headSha)) || null;
-  for (const screen of work.polish.screens || []) {
+  const base = await forkOf();
+  if (!base) problems.push(`couldn't find where this branch left ${baseRef}, so the before shots weren't checked`);
+  for (const screen of polish.screens || []) {
     for (const when of WHEN) {
       const shot = shotOf(read.shots, screen.id, when);
       if (!shot) continue;
@@ -422,24 +493,25 @@ export async function polishOfPull(gh, config, pr, files, opts = {}) {
       } else if (base) {
         const fromBase = await gh.changedBetween(base, shot.sha);
         const moved = fromBase ? codePaths(fromBase.files, slug) : null;
-        if (!fromBase || !['ahead', 'identical'].includes(fromBase.status)) problems.push(`the before shot of "${screen.id}" was taken at ${shot.sha.slice(0, 7)}, which isn't on top of the base: take it from the base's code`);
+        if (!fromBase || !['ahead', 'identical'].includes(fromBase.status)) problems.push(`the before shot of "${screen.id}" was taken at ${shot.sha.slice(0, 7)}, which isn't on top of where the branch left ${baseRef}: take it from the base's code`);
         else if (moved.length) problems.push(`the before shot of "${screen.id}" shows changed code (${moved.slice(0, 3).join(', ')}${moved.length > 3 ? ', ...' : ''}): take it from the base's code`);
       }
     }
   }
-  // the brand, from the confirmed house rules on the base
+  // the brand, from the confirmed house rules on the base as it stands
   const rulesFile = config.rules || DEFAULT_RULES_FILE;
-  const rulesText = base ? await gh.getFile(rulesFile, base) : null;
+  const rulesText = await gh.getFile(rulesFile, baseRef);
   const rules = checkRules(rulesText, { file: rulesFile });
   let findings = [];
-  if (!base) problems.push('couldn\'t find where the branch left the base, so the screens weren\'t checked against the brand');
-  else if (!rules.ok) problems.push(`the house rules on the base aren't filled and confirmed (${rules.problems[0]}), so the screens can't be checked against the brand`);
+  if (!rules.ok) problems.push(`the house rules on ${baseRef} aren't filled and confirmed (${rules.problems[0]}), so the screens can't be checked against the brand`);
   else {
     const patches = await gh.listPatches(pr.number);
     const added = [];
     for (const p of patches) {
       if (p.status === 'removed' || !styled(p.file)) continue;
       if (p.patch == null) {
+        // a file only moved or with its mode changed adds no lines
+        if (p.changes === 0) continue;
         problems.push(`GitHub didn't show the change to ${p.file}, so its colours and fonts weren't checked: split the change up`);
         continue;
       }
@@ -450,7 +522,19 @@ export async function polishOfPull(gh, config, pr, files, opts = {}) {
     problems.push(...b.problems);
     notes.push(...b.notes);
   }
-  return { slug, screens: work.polish.screens || [], shots: read.shots, findings, problems, notes };
+  return { slug, screens: polish.screens || [], shots: read.shots, findings, problems, notes };
+}
+
+/**
+ * The shots for the review, each with the command that writes its image to a file. Only a shot
+ * recorded where shotPath puts it gets a command, built from its screen, moment and type.
+ */
+export function reviewShots(slug, shots, headSha) {
+  return shots.map((x) => {
+    const file = shotPath(slug, x.screen, x.when, x.type);
+    const ok = x.file === file && /^[0-9a-f]{40}$/.test(String(headSha)) && new RegExp(SCREEN_PATTERN).test(x.screen) && new RegExp(SLUG_PATTERN).test(slug);
+    return { screen: x.screen, when: x.when, file: x.file, sha: x.sha, show: ok ? `git show ${headSha}:${file} > ${x.screen}-${x.when}.${x.type === 'jpeg' ? 'jpg' : x.type}` : null };
+  });
 }
 
 export const polishShotSchema = {

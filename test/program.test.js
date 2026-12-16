@@ -96,6 +96,14 @@ class RepoGitHub {
   async mergeBase(base, head) {
     return git(this.root, 'merge-base', base, head);
   }
+  async changedBetween(base, head) {
+    const files = git(this.root, 'diff', '--name-only', `${base}...${head}`).split('\n').filter(Boolean);
+    const commits = git(this.root, 'rev-list', '--reverse', `${base}..${head}`).split('\n').filter(Boolean);
+    return { status: commits.length ? 'ahead' : 'identical', files, commits };
+  }
+  async listDir() {
+    return null;
+  }
   async getFile(path, ref) {
     return show(this.root, ref, path);
   }
