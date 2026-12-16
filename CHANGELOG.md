@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **Programs.** Work bigger than one pull request is built phase by phase.
+  `sureship program build <name>` starts the next phase on `sureship/<name>/<phase>` once the
+  phase before is merged, and its pull request carries only that phase's paths and rows.
+  `sureship program next <name>` says what the program needs now (build, open, review, fix,
+  merge, pull, a pause for a person, or done) and exits 2 when it waits on a person. After
+  `review.maxRounds` rounds of changes the program pauses with what keeps failing, and the
+  check and `sureship merge` refuse the phase, until a teammate adds `Sureship-Continue: <why>`
+  to a review. A task whose gate is
+  `sign-off: <what>` blocks the check and the merge until a teammate adds
+  `Sureship-Signoff T<n>: <what they checked>` to a review on the head commit. The
+  `/sureship:program` skill runs the loop. `build start` refuses a program and points to
+  `program build`.
+
 - **Investigations.** `sureship investigate start <name>` writes a root-cause report in
   `.sureship/investigations/`, `investigate done` marks the cause found only when it rests on
   evidence (every request answered or skipped, one hypothesis confirmed and none open, a place

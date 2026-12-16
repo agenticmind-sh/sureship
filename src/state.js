@@ -18,7 +18,7 @@ import { join, dirname } from 'node:path';
 import { assertValid } from './schema.js';
 import { projectTree, insideProject, digestOf as digestBuf } from './tree.js';
 import { checkRules, DEFAULT_RULES_FILE } from './rules.js';
-import { stageDigest } from './spec.js';
+import { stageDigest, PHASE_RE } from './spec.js';
 
 /** The whole chain, in order. Every path is this chain with some stages switched off. */
 export const STAGES = Object.freeze(['idea', 'spec', 'build', 'review', 'merge', 'qa']);
@@ -72,6 +72,8 @@ export const stateSchema = {
     path: { type: 'string', enum: Object.keys(PATHS) },
     sha: { type: ['string', 'null'] },
     pr: { type: ['integer', 'null'] },
+    // a program's phases still to build after the current one (src/program.js)
+    phasesLeft: { type: 'array', items: { type: 'string', pattern: PHASE_RE.source } },
     steps: { type: 'object', additionalProperties: false, properties: Object.fromEntries(STAGES.map((st) => [st, stepSchema])) },
     history: { type: 'array', items: { type: 'object', required: ['step', 'status'] } },
   },
@@ -147,6 +149,11 @@ export function stepHolds(item, step, ctx = {}) {
   }
   if (info.binds === 'commit') {
     if (!item.sha || s.sha !== item.sha) return { ok: false, reason: `${step} is not done for commit ${short(item.sha)}` };
+    // a program is merged once its last phase is: until then each merge is one phase
+    if (step === 'merge' && item.phasesLeft?.length) {
+      const n = item.phasesLeft.length;
+      return { ok: false, reason: `merge is not done: the program has ${n} phase${n === 1 ? '' : 's'} left to build (${item.phasesLeft.slice(0, 3).join(', ')}${n > 3 ? ', ...' : ''})` };
+    }
     return { ok: true };
   }
   if (info.binds === 'pr') {

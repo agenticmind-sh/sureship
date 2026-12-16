@@ -12,7 +12,7 @@ export async function runDrift(gh, number) {
     schema: 'sureship/drift@1',
     pr: number,
     headSha: pr.headSha,
-    spec: spec && { slug: spec.slug, file: spec.file, rows: spec.rows, paths: spec.paths, gateFiles: spec.gateFiles || [] },
+    spec: spec && { slug: spec.slug, file: spec.file, rows: spec.rows, paths: spec.paths, gateFiles: spec.gateFiles || [], phase: spec.phase ?? null, signoffs: spec.signoffs || [] },
     findings,
     problems,
     signoff,
@@ -25,7 +25,7 @@ export function renderDrift(r) {
   const lines = [];
   if (!r.spec) lines.push(`sureship drift #${r.pr}: not built from a spec, so there is nothing to compare (at ${at}).`);
   else if (!r.findings.length && !r.problems.length) {
-    lines.push(`sureship drift #${r.pr}: no drift. Every changed file is named in ${r.spec.file}, and every path it names is there (at ${at}).`);
+    lines.push(`sureship drift #${r.pr}: no drift. Every changed file is named in ${r.spec.phase ? `${r.spec.phase} of ` : ''}${r.spec.file}, and every path it names is there (at ${at}).`);
   } else {
     lines.push(`sureship drift #${r.pr}: ${r.findings.length} finding${r.findings.length === 1 ? '' : 's'} against ${r.spec.file ?? `"${r.spec.slug}"`} (at ${at}).`);
     for (const p of r.problems) lines.push(`  - ${p}`);

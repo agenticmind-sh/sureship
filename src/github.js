@@ -4,6 +4,7 @@
 
 import { execFileSync } from 'node:child_process';
 import { hasAcceptance } from './security.js';
+import { hasSignoff, hasContinue } from './program.js';
 
 export class GitHubError extends Error {
   constructor(method, path, status, message) {
@@ -159,6 +160,13 @@ export class GitHub {
     const owner = this.repo.split('/')[0];
     const list = await this.request('GET', this.r(`/pulls?state=open&head=${encodeURIComponent(`${owner}:${branch}`)}&per_page=1`));
     return list?.length ? normalizePR(list[0]) : null;
+  }
+
+  /** Every pull request from `branch` in this repository, open, closed or merged, newest first. */
+  async findPulls(branch) {
+    const owner = this.repo.split('/')[0];
+    const list = await this.paginate(this.r(`/pulls?state=all&head=${encodeURIComponent(`${owner}:${branch}`)}`), null, 10);
+    return (list || []).map((p) => ({ ...normalizePR(p), merged: Boolean(p.merged_at) }));
   }
 
   /** Replace a pull request's body. */
@@ -354,6 +362,7 @@ export function normalizePR(p) {
     headSha: p.head?.sha,
     headRepo: p.head?.repo?.full_name || null,
     author: p.user?.login,
+    createdAt: p.created_at ?? null,
     labels: (p.labels || []).map((l) => (typeof l === 'string' ? l : l.name)),
     url: p.html_url,
   };
@@ -370,7 +379,8 @@ export async function withWriters(gh, reviews) {
   const out = [];
   for (const r of reviews) {
     // an approval signs off; an acceptance of a security finding counts only from a teammate too
-    if ((r.state !== 'APPROVED' && !hasAcceptance(r)) || !r.login) {
+    // so do a sign-off of an exit gate and a line that lifts the cap on review rounds (src/program.js)
+    if ((r.state !== 'APPROVED' && !hasAcceptance(r) && !hasSignoff(r) && !hasContinue(r)) || !r.login) {
       out.push(r);
       continue;
     }
@@ -382,12 +392,42 @@ export async function withWriters(gh, reviews) {
 }
 
 /** Everything the merge gate needs, read from GitHub in one place. */
+/**
+ * The review rounds of a program phase across its pull requests: this one and every earlier one
+ * from the same branch that was closed without a merge, so closing a pull request and opening
+ * another doesn't start the count again. Returns { prs, verdicts, reviews }; reviews carry
+ * whether their author can write to the repo.
+ */
+export async function phaseRounds(gh, config, pr, { comments, reviews, before = null }) {
+  const { findVerdicts } = await import('./verdict.js');
+  const prs = [pr.number];
+  const allComments = [...comments];
+  // a line counts only from someone who wrote none of the phase's pull requests
+  const authors = new Set([pr.author].filter(Boolean));
+  const allReviews = reviews.map((r) => ({ ...r, prAuthors: authors }));
+  const until = (t) => before == null || Date.parse(t || '') <= before;
+  try {
+    const earlier = gh.findPulls ? (await gh.findPulls(pr.headRef)).filter((p) => p.number !== pr.number && !p.merged && p.state === 'closed' && (before == null || !p.createdAt || Date.parse(p.createdAt) <= before)) : [];
+    for (const p of earlier) {
+      prs.push(p.number);
+      if (p.author) authors.add(p.author);
+      const [c, r] = await Promise.all([gh.listComments(p.number), gh.listReviews(p.number)]);
+      allComments.push(...c.filter((x) => until(x.updated_at || x.created_at)));
+      allReviews.push(...(await withWriters(gh, r.filter((x) => x.submittedAt && until(x.submittedAt)))).map((x) => ({ ...x, prAuthors: authors })));
+    }
+  } catch (e) {
+    return { prs, comments: [], verdicts: [], reviews: allReviews, problem: `couldn't read the earlier pull requests of this phase to count its review rounds: ${e.message}` };
+  }
+  return { prs, comments: allComments, verdicts: findVerdicts(allComments, { repo: gh.repo, keys: config.reviewers.keys }).verdicts, reviews: allReviews };
+}
+
 export async function gatherFacts(gh, config, number, pr) {
   pr ||= await gh.getPR(number);
   const [files, comments, listed] = await Promise.all([gh.listFiles(number), gh.listComments(number), gh.listReviews(number)]);
   const reviews = await withWriters(gh, listed);
-  const { findVerdict } = await import('./verdict.js');
+  const { findVerdict, findVerdicts } = await import('./verdict.js');
   const { verdict, comment, ignored, rejected } = findVerdict(comments, { repo: gh.repo, keys: config.reviewers.keys });
+  const { verdicts } = findVerdicts(comments, { repo: gh.repo, keys: config.reviewers.keys });
   const { driftOfPull } = await import('./drift.js');
   let drift;
   try {
@@ -395,5 +435,6 @@ export async function gatherFacts(gh, config, number, pr) {
   } catch (e) {
     drift = { spec: null, findings: [], problems: [`couldn't read the spec this pull request is built from: ${e.message}`], signoff: [], notes: [] };
   }
-  return { pr, files, verdict, verdictComment: comment, ignored, rejected, reviews, drift };
+  const rounds = drift?.spec?.phase ? await phaseRounds(gh, config, pr, { comments, reviews }) : null;
+  return { pr, files, comments, verdict, verdicts, rounds, verdictComment: comment, ignored, rejected, reviews, drift };
 }

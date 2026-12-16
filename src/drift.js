@@ -13,9 +13,11 @@ import { PATHS } from './state.js';
 import { WORK_DIR, WORK_FILE } from './work.js';
 import { SPEC_FILE, PROGRAM_FILE, SPEC_SECTION_NAMES, PROGRAM_SECTION_NAMES, tasksOf, verificationOf, phasesOf } from './spec.js';
 import { readSections, CONCEPT_FILE, CONFIRMATION_FILE } from './concept.js';
+import { signoffTasks, phaseState, phasesAfter, phaseBranch } from './program.js';
 
 const ITEM_FILE = /^\.sureship\/work\/([a-z0-9][a-z0-9-]{0,62})\//;
-const BRANCH = /^sureship\/([a-z0-9][a-z0-9-]{0,62})$/;
+// a build's branch, or a program phase's: sureship/<name>/<phase>
+const BRANCH = /^sureship\/([a-z0-9][a-z0-9-]{0,62})(?:\/([a-z0-9][a-z0-9-]{0,62}))?$/;
 /** At most this many changed files of another item's folder are looked up on the base. */
 const MAX_TOUCHED = 50;
 /** At most this many phases of a program are read. */
@@ -69,21 +71,29 @@ const specced = (w) => Boolean(w && typeof w.path === 'string' && Object.hasOwn(
  * The spec's tasks' paths and verification rows, through `read(rel)`, with the text of every
  * file it was read from (to tell whether a pull request changed it). Null when there is no spec.
  */
-async function readSpec(read, slug) {
+async function readSpec(read, slug, { phase = null } = {}) {
   const folder = `${WORK_DIR}/${slug}`;
-  const take = (rel, text, out) => {
+  const seen = new Set(); // row ids of every phase read so far
+  const take = (rel, text, out, own = true) => {
     out.texts[rel] = text;
     const s = readSections(text, SPEC_SECTION_NAMES).sections;
     const tasks = s.Tasks != null ? tasksOf(s.Tasks) : { tasks: [], problems: [`${rel} has no Tasks section`] };
     const table = s.Verification != null ? verificationOf(s.Verification) : { rows: [], problems: [`${rel} has no Verification section`] };
-    for (const t of tasks.tasks) {
-      out.paths.push(...t.paths);
-      out.gateFiles.push(...gateFiles(t.gate));
+    // a phase's pull request is checked against its own phase; the others are only read for their problems
+    if (own) {
+      for (const t of tasks.tasks) {
+        out.paths.push(...t.paths);
+        out.gateFiles.push(...gateFiles(t.gate));
+      }
+      out.signoffs.push(...signoffTasks(tasks.tasks));
     }
-    const earlier = new Set(out.rows.map((x) => x.id)); // rows from the phases before this one
+    const earlier = new Set(seen); // rows from the phases before this one
     for (const r of table.rows) {
       if (earlier.has(r.id)) out.problems.push(`${rel}: verification row ${r.id} is already in an earlier phase: number the rows across the whole program`);
-      else out.rows.push({ id: r.id, cells: r.cells });
+      else {
+        seen.add(r.id);
+        if (own) out.rows.push({ id: r.id, cells: r.cells });
+      }
     }
     for (const p of [...tasks.problems, ...table.problems]) out.problems.push(`${rel}: ${p}`);
   };
@@ -92,7 +102,7 @@ async function readSpec(read, slug) {
   const spec = await read(specRel);
   const program = await read(programRel);
   if (spec != null) {
-    const out = { file: specRel, paths: [], gateFiles: [], rows: [], problems: [], texts: {} };
+    const out = { file: specRel, phase: null, phases: [], paths: [], gateFiles: [], rows: [], signoffs: [], problems: [], texts: {} };
     take(specRel, spec, out);
     if (program != null) {
       out.texts[programRel] = program;
@@ -101,8 +111,8 @@ async function readSpec(read, slug) {
     return out;
   }
   if (program == null) return null;
-  const out = { file: programRel, paths: [], gateFiles: [], rows: [], problems: [], texts: { [programRel]: program } };
   const listed = phasesOf(readSections(program, PROGRAM_SECTION_NAMES).sections.Phases ?? '');
+  const out = { file: programRel, phase, phases: listed.phases, paths: [], gateFiles: [], rows: [], signoffs: [], problems: [], texts: { [programRel]: program } };
   for (const p of listed.problems) out.problems.push(`${programRel}: ${p}`);
   const phases = listed.phases;
   if (phases.length > MAX_PHASES) out.problems.push(`${out.file} lists ${phases.length} phases; only the first ${MAX_PHASES} were read`);
@@ -110,7 +120,7 @@ async function readSpec(read, slug) {
     const rel = `${folder}/${ph}`;
     const text = await read(rel);
     if (text == null) out.problems.push(`${rel} is listed in ${PROGRAM_FILE} but missing`);
-    else take(rel, text, out);
+    else take(rel, text, out, !phase || ph === phase);
   }
   return out;
 }
@@ -159,7 +169,8 @@ export async function readPull(gh, pr, files, opts = {}) {
     if (m) slugs.add(m[1]);
   }
   const sameRepo = !pr.headRepo || pr.headRepo === gh.repo;
-  const fromBranch = sameRepo ? BRANCH.exec(pr.headRef || '')?.[1] ?? null : null;
+  const branch = sameRepo ? BRANCH.exec(pr.headRef || '') : null;
+  const fromBranch = branch?.[1] ?? null;
   if (fromBranch) slugs.add(fromBranch);
   if (!slugs.size) return { spec: null, signoff: [] };
   // where the branch left the base branch, looked up only for a pull request that touches a work item
@@ -203,8 +214,13 @@ export async function readPull(gh, pr, files, opts = {}) {
   const problems = [];
   if (atBase && !atHead) problems.push(`the pull request deletes ${rel}, so "${slug}" has no work item at its head`);
   if (atBase && atHead && atBase.path !== atHead.path) problems.push(`the pull request moves "${slug}" from the ${atBase.path} path to the ${atHead.path} path: a pull request can't change its own path`);
-  const now = await readSpec(head, slug);
+  // a program's pull request builds one phase: the one its build record names
+  const headPhase = typeof atHead?.build?.phase === 'string' ? atHead.build.phase : null;
+  const now = await readSpec(head, slug, { phase: headPhase });
   const before = atBase ? await readSpec(base, slug) : null;
+  if (now?.file?.endsWith(`/${PROGRAM_FILE}`)) problems.push(...phaseProblems({ slug, now, headPhase, atHead, atBase, headRef: pr.headRef || '' }));
+  else if (headPhase) problems.push(`${rel} says this pull request builds ${headPhase}, but "${slug}" has no ${PROGRAM_FILE}`);
+  else if (slug === fromBranch && branch?.[2]) problems.push(`the branch is for a phase (${branch[2]}), but "${slug}" is built from one ${SPEC_FILE}: its branch is sureship/${slug}`);
   const headPlan = await planTexts(head, slug, now);
   const basePlan = atBase ? await planTexts(base, slug, before) : {};
   // a change to a plan the base already has goes through a teammate, a new file beside it included
@@ -218,12 +234,34 @@ export async function readPull(gh, pr, files, opts = {}) {
     if (moved.length) problems.push(`the plan changed on ${opts.tip} after this branch left it (${listOf(moved)}): bring ${opts.tip} into the branch, so the review reads the current plan`);
   }
   if (!now) {
-    return { spec: { slug, file: before?.file ?? null, rows: before?.rows ?? [], paths: before?.paths ?? [], gateFiles: before?.gateFiles ?? [], problems: [...problems, `"${slug}" is on a path with a spec, but its pull request has no ${SPEC_FILE} or ${PROGRAM_FILE}`] }, signoff };
+    return { spec: { slug, file: before?.file ?? null, phase: null, rows: before?.rows ?? [], paths: before?.paths ?? [], gateFiles: before?.gateFiles ?? [], signoffs: [], problems: [...problems, `"${slug}" is on a path with a spec, but its pull request has no ${SPEC_FILE} or ${PROGRAM_FILE}`] }, signoff };
   }
   // the head's spec is the one checked: a change to it, rows included, needs a teammate (above)
   problems.push(...now.problems);
-  if (!now.rows.length) problems.push(`${now.file} has no verification rows at the pull request's head`);
-  return { spec: { slug, file: now.file, rows: now.rows, paths: now.paths, gateFiles: now.gateFiles, problems }, signoff };
+  if (!now.rows.length) problems.push(`${now.phase ? `${folder}/${now.phase}` : now.file} has no verification rows at the pull request's head`);
+  return { spec: { slug, file: now.file, phase: now.phase, rows: now.rows, paths: now.paths, gateFiles: now.gateFiles, signoffs: now.signoffs, problems }, signoff };
+}
+
+/**
+ * The problems of a program's pull request: it builds one phase, the next one the base hasn't
+ * built, on that phase's branch, and its record of the phases before it is the base's.
+ */
+function phaseProblems({ slug, now, headPhase, atHead, atBase, headRef }) {
+  const rel = `${WORK_DIR}/${slug}/${WORK_FILE}`;
+  if (!headPhase) return [`"${slug}" is a program: each phase is built in a pull request of its own, started with \`sureship program build ${slug}\``];
+  const out = [];
+  if (!now.phases.includes(headPhase)) return [`${rel} says this pull request builds ${headPhase}, which ${PROGRAM_FILE} doesn't list`];
+  const expected = phaseState(now.phases, atBase).next;
+  if (headPhase !== expected) {
+    out.push(expected
+      ? `this pull request builds ${headPhase}, but the next phase of the program on the base is ${expected}: phases are built in the order ${PROGRAM_FILE} lists them`
+      : `this pull request builds ${headPhase}, but the base has already built every phase of the program`);
+  }
+  if (JSON.stringify(atHead.phases ?? []) !== JSON.stringify(phasesAfter(atBase))) out.push(`${rel} lists the phases built before this one differently from the base: a phase's pull request can't change what earlier phases did`);
+  // the phase's own branch, so `program next` and `program build` find its pull request
+  const want = phaseBranch(slug, headPhase);
+  if (headRef !== want) out.push(`the branch is ${headRef || 'unknown'}, but ${rel} says this pull request builds ${headPhase}, whose branch is ${want}`);
+  return out;
 }
 
 /** The spec a pull request is built from: `readPull(...).spec`. */
@@ -242,8 +280,10 @@ function covers(named, file) {
  * `headPaths` is every file in the pull request's head, or null when it isn't known (then
  * only the changed files are checked).
  */
-export function driftFindings({ pr, spec, files, headPaths }) {
+export function driftFindings({ pr, spec: whole, files, headPaths }) {
   const findings = [];
+  // a phase's findings name its own file, where its tasks are
+  const spec = whole.phase ? { ...whole, file: `${WORK_DIR}/${whole.slug}/${whole.phase}` } : whole;
   const own = `${WORK_DIR}/${spec.slug}/`;
   const add = (f) => findings.push({ id: `D${findings.length + 1}`, severity: 'major', line: 1, tags: ['drift'], repro: `sureship drift ${pr}`, ...f });
   for (const file of [...files].sort()) {
@@ -313,6 +353,10 @@ export const driftSchema = {
         rows: { type: 'array', items: { type: 'object', required: ['id', 'cells'], properties: { id: { type: 'string' }, cells: { type: 'array', items: { type: 'string' } } } } },
         paths: { type: 'array', items: { type: 'object', required: ['path'], properties: { path: { type: 'string' }, isNew: { type: 'boolean' }, dir: { type: 'boolean' } } } },
         gateFiles: { type: 'array', items: { type: 'string' } },
+        // the phase of a program the pull request builds
+        phase: { type: ['string', 'null'] },
+        // tasks whose exit gate a person signs off (src/program.js), numbered in their spec or phase
+        signoffs: { type: 'array', items: { type: 'object', required: ['task', 'text'], properties: { task: { type: 'integer', min: 1 }, text: { type: 'string' } } } },
       },
     },
     findings: { type: 'array', items: { type: 'object', required: ['id', 'severity', 'title', 'file', 'line'] } },

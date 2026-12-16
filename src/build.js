@@ -179,11 +179,12 @@ export function verificationTable(rows) {
  * The pull request body: what the work is, where its spec is, and for a build the
  * verification table. `summary` is the author's own words, kept as written.
  */
-export function pullBody({ work, kind, specFile = null, specDigest = null, anchor = null, tasks = [], rows = [], summary = '' }) {
+export function pullBody({ work, kind, specFile = null, specDigest = null, anchor = null, tasks = [], rows = [], phase = null, summary = '' }) {
   const out = [BODY_MARK];
   if (summary.trim()) out.push(noMarks(summary.trim()), '');
   if (kind === 'build') {
-    out.push(`**Work item:** \`${work.slug}\`, built from \`${specFile}\` (${specDigest.slice(7, 19)}${anchor ? `, anchored at ${anchor.slice(0, 7)}` : ''}).`, '');
+    const from = phase ? `phase \`${phase}\` of \`${specFile}\`` : `\`${specFile}\``;
+    out.push(`**Work item:** \`${work.slug}\`, built from ${from} (${specDigest.slice(7, 19)}${anchor ? `, anchored at ${anchor.slice(0, 7)}` : ''}).`, '');
     if (tasks.length) {
       out.push('**Tasks**', '');
       tasks.forEach((t, i) => out.push(`${i + 1}. ${cell(String(t.text ?? '').split('\n')[0])}`));
@@ -245,6 +246,7 @@ export const buildResultSchema = {
     pr: { type: ['integer', 'null'] },
     url: { type: ['string', 'null'] },
     rows: { type: 'integer', min: 0 },
+    phase: { type: 'string', pattern: '^phases/[a-z0-9][a-z0-9-]{0,62}\\.md$' },
     body: { type: 'string' },
     problems: { type: 'array', items: { type: 'string' } },
     notes: { type: 'array', items: { type: 'string' } },

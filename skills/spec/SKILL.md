@@ -58,6 +58,11 @@ Run the CLI as the init skill describes (`node "$CLAUDE_PLUGIN_ROOT/src/cli.js"`
       Gate: node --test test/cancel.test.js (I1)
    ```
 
+   A check only a person can make (the wording of an email, how a screen looks) is a gate
+   that starts with `sign-off:`, such as `Gate: sign-off: a person reads the refund email (I2)`.
+   The pull request (a program's phase, or a single spec's build) can't merge until a teammate
+   signs it off.
+
 6. **Verification:** one table row per check the reviewer ticks, `| V1 | what | how |`,
    and nothing else in the section. In a program, number the rows across all its phases
    (V1, V2 in the first phase, V3 in the next), so each check has one answer. **Claims:** each migration number, port, feature flag

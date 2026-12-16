@@ -32,7 +32,10 @@ Run the CLI as the init skill describes (`node "$CLAUDE_PLUGIN_ROOT/src/cli.js"`
    `.sureship/state/pr-<n>.context.json` with the head commit, changed files, required gates,
    sensitive files, the round limit and the `lessons` that apply to the changed files. Read it.
    When the pull request is built from a spec, the context also has `spec` (the spec file, its
-   tasks' paths and its verification rows) and `drift` (what `sureship drift <pr>` found).
+   tasks' paths and its verification rows) and `drift` (what `sureship drift <pr>` found). For
+   a program, `spec.phase` names the one phase this pull request builds: review it against that
+   phase file, not the others. `spec.signoffs` lists the tasks whose gate a person signs off;
+   the reviewer doesn't judge those gates, a teammate does.
    The context's `securityAudit` says whether to run the security audit (`mode`: off, advise
    or require) and where Cloudflare's security-audit skill is installed (`dir`). Sureship
    doesn't ship the skill: if it isn't installed, tell the user the `note` (the person

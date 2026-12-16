@@ -110,7 +110,9 @@ yourself by copying its `skills/security-audit` folder to `~/.claude/skills/secu
 deploy check. 0.3 adds
 `spec`, the clash check, `build` and `fix` (in the code now), and review against the spec with the drift check.
 `/sureship:investigate` finds a bug's root cause from evidence the developer gives, without
-production access, and hands it to a fix or a spec. See the [changelog](CHANGELOG.md).
+production access, and hands it to a fix or a spec. 0.4 builds a program phase by phase with
+`/sureship:program`: one pull request per phase, a pause after too many review rounds, and exit
+gates a person signs off. See the [changelog](CHANGELOG.md).
 
 ## Licence
 

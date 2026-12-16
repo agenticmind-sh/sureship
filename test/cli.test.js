@@ -130,6 +130,18 @@ test('review prepare, gates, then submit posts a verdict the check accepts', asy
   gh.configText = readFileSync(join(root, '.sureship/config.json'), 'utf8');
   const { result } = await runCheck(gh, 7);
   assert.equal(result.state, 'success', result.problems.join('; '));
+
+  // the round is numbered from the signed verdicts on GitHub: the same commit again is the same round
+  const again = await submitReview({ root, config, gh, number: 7, verdictFile: vf, signingKey: KEY, log: () => {} });
+  assert.equal(parseComment(again.comment.body).verdict.round, 1);
+  // when GitHub won't list the comments, this checkout's history numbers it, and says so
+  gh.listComments = async () => {
+    throw new Error('rate limited');
+  };
+  const logs = [];
+  const third = await submitReview({ root, config, gh, number: 7, verdictFile: vf, signingKey: KEY, log: (l) => logs.push(l) });
+  assert.equal(parseComment(third.comment.body).verdict.round, 3);
+  assert.match(logs.join('\n'), /couldn't read #7's comments to number the round \(rate limited\)/);
 });
 
 test('submit refuses a verdict for an older commit and an invalid verdict', async () => {

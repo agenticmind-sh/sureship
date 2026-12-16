@@ -26,7 +26,8 @@ Run the CLI as the init skill describes (`node "$CLAUDE_PLUGIN_ROOT/src/cli.js"`
 
 ## Steps
 
-1. **Start.** From the base branch (usually main): `sureship build start <name>`. It checks again that the concept is confirmed,
+1. **Start.** For a program (`program.md`), use `/sureship:program` instead: it builds one
+   phase at a time. From the base branch (usually main): `sureship build start <name>`. It checks again that the concept is confirmed,
    that the spec passes as it is, and that no open pull request or the base branch already
    claims its migration numbers, ports or flags. It refuses with each reason; fix them (for
    a clash, change the claim in the spec and run `sureship spec check` again) and start again.

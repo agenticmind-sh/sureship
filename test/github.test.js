@@ -132,3 +132,12 @@ test('permission reads the base permission, so a custom role built on write coun
   const marked = await withWriters(gh, [{ login: 'ana', state: 'APPROVED' }, { login: 'bob', state: 'APPROVED' }, { login: 'cy', state: 'COMMENTED' }]);
   assert.deepEqual(marked.map((r) => r.writer), [true, false, undefined]);
 });
+
+test('findPulls reads every page of a branch\'s pull requests, merged ones marked', async () => {
+  const one = (n, merged) => ({ number: n, state: 'closed', merged_at: merged ? '2026-12-15T10:00:00Z' : null, created_at: '2026-12-15T09:00:00Z', base: { ref: 'main' }, head: { sha: 's', ref: 'sureship/a/01-x', repo: { full_name: 'o/r' } }, user: { login: 'dev' }, labels: [] });
+  const f = fakeFetch([[/^\/repos\/o\/r\/pulls\?state=all&head=o%3Asureship%2Fa%2F01-x&per_page=100&page=(\d)$/, (m) => ({ json: m[1] === '1' ? Array.from({ length: 100 }, (_, i) => one(200 - i, false)) : [one(40, true)] })]]);
+  const gh = new GitHub({ token: 't', repo: 'o/r', fetch: f });
+  const prs = await gh.findPulls('sureship/a/01-x');
+  assert.equal(prs.length, 101);
+  assert.deepEqual([prs.at(-1).number, prs.at(-1).merged, prs[0].merged, prs[0].createdAt], [40, true, false, '2026-12-15T09:00:00Z']);
+});
