@@ -394,3 +394,24 @@ test('a merged pull request built from a spec is held to its rows and its plan, 
   assert.ok(r.reasons.some((x) => /changes the plan it is built from .*needs an approving review from a person/.test(x)), r.reasons.join('\n'));
   assert.ok(changed.calls.includes(`getFile ${item}/spec.md@${BASE}`), 'compared with the base before the merge');
 });
+
+test('a merged polish whose screens were dropped fails the deploy check, against the base before the merge', async () => {
+  const item = '.sureship/work/cart';
+  class PolishDeploy extends DeployGitHub {
+    async getFile(path, ref) {
+      if (path === '.sureship/config.json') return super.getFile(path, ref);
+      this.calls.push(`getFile ${path}@${ref}`);
+      if (ref === SHA && path === `${item}/shots.json`) return '{"schema":"sureship/shots@1","shots":[]}';
+      if (ref === SHA && path === `${item}/work.json`) return JSON.stringify({ schema: 'sureship/work@1', slug: 'cart', title: 'Cart', path: 'fix', owner: 'Zach', createdAt: 'x', pr: 7 });
+      return null;
+    }
+    async mergeBase(base) {
+      this.calls.push(`mergeBase ${base}`);
+      return BASE;
+    }
+  }
+  const gh = new PolishDeploy({ prOver: { headRef: 'sureship/cart' }, files: ['src/ui/cart.css'] });
+  const r = await run(gh);
+  assert.equal(r.ok, false);
+  assert.ok(r.reasons.some((x) => /polish: .*shots\.json records shots, but .*names no screens/.test(x)), r.reasons.join('\n'));
+});
