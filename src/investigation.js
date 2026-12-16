@@ -22,7 +22,6 @@
 // This module only reads text. The commands that touch files are in src/commands/investigate.js.
 
 import { readSections, structureProblems, listItems, field, unsettled, brief, visibleLines } from './concept.js';
-import { redact } from './evidence.js';
 import { SLUG_PATTERN } from './work.js';
 import { validate } from './schema.js';
 
@@ -60,16 +59,31 @@ export const investigationStartSchema = {
   properties: { slug: { type: 'string', pattern: SLUG_PATTERN }, file: { type: 'string' } },
 };
 
-// Secrets as they show up in pasted logs: the patterns gate output is redacted with, and more.
+// Secrets as they show up in pasted logs and quoted code. Words, code and settings that only
+// name a secret (max_tokens=4096, const token = req.headers.x) are not secrets.
 const SECRET_LINE_PATTERNS = [
-  /\b[a-z][a-z0-9+.-]*:\/\/[^\s:@/]*:[^\s@/]+@/i, // a password in a URL: postgres://u:pw@, https://u:pw@, redis://:pw@
-  /\bbearer\s+[A-Za-z0-9._~+/-]{16,}=*/i,
+  /\bgh[pousr]_[A-Za-z0-9]{20,}/,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}/,
+  /\bAKIA[0-9A-Z]{16}\b/,
+  /\bxox[abprs]-[A-Za-z0-9-]{10,}/,
+  /\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}/,
+  /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}/, // Stripe secret and restricted keys
+  /\b[a-z][a-z0-9+.-]{1,20}:\/\/[^\s:@/]{0,100}:(?=[^\s@/]*[^\d\s@/])[^\s@/]{1,200}@/i, // a password in a URL
+  /\bbearer\s+[A-Za-z0-9._~+/-]{16,}/i,
   /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/, // a JWT
-  /\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{10,}/, // Stripe
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
-  // key=value or "key": "value", as in env files, query strings and JSON logs
-  /\b[A-Za-z0-9_]*(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)[A-Za-z0-9_]*(?:\s*=\s*|["']\s*:\s*["'])(?!\[redacted\]|\*{3,}|<|\$)[^\s"',;&]{4,}/i,
 ];
+// a setting whose name ends in a secret's name: DB_PASSWORD=..., "api_key": "...", csrf_token: ...
+const SECRET_SETTING = /(?:^|[^A-Za-z0-9_])((?:[A-Za-z0-9]+[_-])*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|client[_-]?secret))["']?[ \t]*(?:=|:)[ \t]*["']?([^\s"',;&()]+)/gi;
+
+/** A setting's value that could be the secret itself, not a word, a number or code. */
+function secretValue(raw) {
+  const v = raw.replace(/[.:!?]+$/, '');
+  if (/^(?:\[redacted\]|\*{3,}.*|<.*|\$.*|%.*|true|false|null|none|nil|undefined|yes|no|on|off|required|missing|expired|invalid|empty)$/i.test(v)) return false;
+  if (/^\d+$/.test(v)) return false;
+  if (/^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+$/.test(v)) return false; // process.env.X, req.headers.authorization
+  return v.length >= 16 || (v.length >= 6 && /[A-Za-z]/.test(v) && /\d/.test(v));
+}
 
 /** Where the report holds something that looks like a secret: "line 12 (Evidence)". */
 function secretsIn(text) {
@@ -78,7 +92,11 @@ function secretsIn(text) {
   String(text).split(/\r?\n/).forEach((line, i) => {
     const h = /^##[ \t]+(.+?)[ \t]*#*[ \t]*$/.exec(line);
     if (h) section = h[1];
-    if (redact(line) !== line || SECRET_LINE_PATTERNS.some((re) => re.test(line))) out.push(`line ${i + 1} (${section})`);
+    // a long pasted line is read in overlapping pieces, so no pattern runs on all of it at once
+    const pieces = [];
+    for (let at = 0; at < line.length; at += 1500) pieces.push(line.slice(at, at + 2000));
+    const found = pieces.some((p) => SECRET_LINE_PATTERNS.some((re) => re.test(p)) || [...p.matchAll(SECRET_SETTING)].some((m) => secretValue(m[2])));
+    if (found) out.push(`line ${i + 1} (${section})`);
   });
   return out;
 }
@@ -248,9 +266,10 @@ export function checkInvestigation(text, { codeLines = () => null } = {}) {
     if (/^none\b\s*[:,-]?\s*\S/i.test(codeText)) notes.push(`the root cause is outside the code: ${codeText.replace(/^none\b\s*[:,-]?\s*/i, '')}`);
     else gaps.push('Root cause: Code: none needs a reason: Code: none: <where the cause is instead>');
   } else {
-    for (const raw of codeText.split(/[,;]\s*|\s+and\s+/).map((p) => p.trim()).filter(Boolean)) {
-      // a place can carry a note: src/orders.js:42 (the retry)
-      const place = raw.replace(/\s+\([^()]*\)$/, '').replace(/^`|`$/g, '');
+    // a place can carry a note, which may hold commas: src/orders.js:42 (the retry, then the charge)
+    const places = codeText.replace(/\s*\([^()]*\)/g, '').replace(/[.]\s*$/, '');
+    for (const raw of places.split(/[,;]\s*|\s+and\s+/).map((p) => p.trim()).filter(Boolean)) {
+      const place = raw.replace(/^`|`$/g, '');
       const m = /^([^\s:`]+):(\d+)(?:-(\d+))?$/.exec(place);
       if (!m) {
         gaps.push(`Root cause: Code: "${brief(raw)}" is not a file and line, like src/orders.js:42`);
@@ -259,14 +278,16 @@ export function checkInvestigation(text, { codeLines = () => null } = {}) {
       const [from, to] = [Number(m[2]), Number(m[3] || m[2])];
       const lines = codeLines(m[1]);
       if (lines == null) gaps.push(`Root cause: Code: ${m[1]} isn't a file git tracks in the project (outside .git and .sureship)`);
-      else if (from < 1 || to < from) gaps.push(`Root cause: Code: ${place} isn't a range of lines: the first line comes first`);
+      else if (from < 1) gaps.push(`Root cause: Code: ${place}: lines are counted from 1`);
+      else if (to < from) gaps.push(`Root cause: Code: ${place} isn't a range of lines: the first line comes first`);
       else if (to > lines) gaps.push(`Root cause: Code: ${m[1]} has ${lines} lines, so ${place} isn't in it`);
       else code.push(place);
     }
   }
-  const handText = String(lineField(s['Hand-off'], 'To') || '').toLowerCase().trim();
-  // the whole value is the choice: "fix or spec" hasn't chosen
-  const handTo = HAND_TO.find((h) => new RegExp(`^${h}[.!]?(?:\\s+\\([^()]*\\))?$`).test(handText)) || null;
+  const handText = String(lineField(s['Hand-off'], 'To') || '').toLowerCase().replace(/[`*_]/g, '').trim();
+  // it starts with the choice: "fix or spec" hasn't chosen
+  const undecided = /^(?:fix|spec)\s*(?:or|\/|and|\|)\s*(?:a\s+)?(?:fix|spec)\b/.test(handText);
+  const handTo = undecided ? null : HAND_TO.find((h) => new RegExp(`^${h}\\b`).test(handText)) || null;
   if (!handTo) gaps.push('Hand-off: give To: fix (a small, clear change) or To: spec (it needs decisions)');
   if (unsettled(lineField(s['Hand-off'], 'Why'))) gaps.push('Hand-off: give Why: what makes it a fix or a spec');
 

@@ -183,9 +183,8 @@ function recordStarted(dir, work, ctx, now) {
   saveItem(dir, item);
 }
 
-/** A small change with no spec: a work item on the review-only path, in its own worktree. */
 /**
- * Start a fix in its own branch and worktree. `carry` is { path: text } of files to add to the
+ * A small change with no spec: a work item on the review-only path, in its own branch and worktree. `carry` is { path: text } of files to add to the
  * fix's first commit, such as the investigation that found its cause.
  */
 export async function runFixStart(root, { slug, title, config = {}, base, by, investigation = null, carry = {}, now = new Date() } = {}) {

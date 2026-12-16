@@ -7,11 +7,11 @@
 // The investigating itself (reading code, asking the developer for exact evidence) is done by
 // the agent, as the investigate skill describes. The agent never needs production access.
 
-import { readFileSync, existsSync, lstatSync, rmSync, unlinkSync } from 'node:fs';
+import { readFileSync, existsSync, lstatSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { readPlainText, writePlainText, plainFile } from '../tree.js';
-import { assertSlug, loadWork, saveWork, workFile, WORK_DIR } from '../work.js';
-import { git, tryGit } from '../git.js';
+import { assertSlug, loadWork, saveWork, workFile, WORK_DIR, SLUG_PATTERN } from '../work.js';
+import { tryGit } from '../git.js';
 import { CONCEPT_FILE } from '../concept.js';
 import { INVESTIGATIONS_DIR, HAND_TO, checkInvestigation, blankInvestigation, setInvestigationStatus } from '../investigation.js';
 import { runFixStart } from './build.js';
@@ -46,7 +46,7 @@ function read(root, slug) {
   const text = readPlainText(root, file);
   if (text == null) {
     const handed = handedOnBranch(root, file);
-    if (handed) throw new Error(`${file} was already handed to ${handed}: it is on that fix's branch, and reaches this one when the fix merges`);
+    if (handed) throw new Error(`${file} was already handed to ${handed}`);
   }
   if (text == null) throw new Error(`no investigation "${slug}": start it with \`sureship investigate start ${slug} --title "<the symptom>"\``);
   return { file, text };
@@ -94,18 +94,26 @@ function handedOnBranch(root, file) {
   return null;
 }
 
-/** Put this checkout's copy of the report back as its last commit has it (or remove it). */
-function leaveAsCommitted(root, file) {
-  if (tryGit(['ls-files', '--error-unmatch', '--', file], root) != null) git(['checkout', '--quiet', '--', file], root);
-  else unlinkSync(join(root, file));
-}
-
 /**
  * Hand a found root cause on: `fix` starts a fix (branch and worktree) whose first commit carries
  * the report, marked handed; `spec` makes a work item on the full path, in this checkout, whose
  * concept starts from the cause. Refuses until the investigation is found.
  */
-export async function runInvestigateHand(root, { slug, to, name, config, base, log = () => {}, now = new Date() } = {}) {
+export async function runInvestigateHand(root, opts = {}) {
+  const { slug, to, name } = opts;
+  const asked = HAND_TO.includes(String(to)) ? String(to) : 'fix';
+  const work = name && name !== true ? String(name) : slug;
+  try {
+    return await hand(root, opts);
+  } catch (e) {
+    // a refusal is a result, so `--json` always prints one
+    const ok = (v) => typeof v === 'string' && new RegExp(SLUG_PATTERN).test(v);
+    if (!ok(slug)) throw e;
+    return { slug, file: investigationFile(slug), to: asked, work: ok(work) ? work : slug, ok: false, problems: [e.message], notes: [] };
+  }
+}
+
+async function hand(root, { slug, to, name, config, base, log = () => {}, now = new Date() } = {}) {
   const { file, text } = read(root, slug);
   const r = { slug, file, ...checkInvestigation(text, { codeLines: codeLinesIn(root) }) };
   const target = to === true || to == null ? r.handTo : String(to);
@@ -123,10 +131,15 @@ export async function runInvestigateHand(root, { slug, to, name, config, base, l
   const title = `${r.rootCause.cause.split(/(?<=[.!?])\s/)[0].slice(0, 120)}`;
   const handed = setInvestigationStatus(text, 'handed', `${target}:${work}`);
   if (target === 'fix') {
-    // the report goes on the fix's branch, so its pull request carries what it links to
+    // The fix's branch starts from the last commit, and its first commit marks the report handed,
+    // so its pull request carries the report it links to. This checkout keeps the report as
+    // committed (found), so nothing is lost if the fix is dropped, and the merge brings the change.
+    if (tryGit(['ls-files', '--error-unmatch', '--', file], root) == null || (tryGit(['status', '--porcelain', '--', file], root) || '').trim()) {
+      out.problems.push(`${file} has changes that aren't committed: commit it, so the fix starts from the report as it is`);
+      return out;
+    }
     const fix = await runFixStart(root, { slug: work, title, config, base, investigation: slug, carry: { [file]: handed }, now });
     if (!fix.ok) return { ...out, problems: fix.problems, notes: fix.notes };
-    leaveAsCommitted(root, file);
     return { ...out, ok: true, notes: [...fix.notes, `the report is on ${fix.branch} now, marked handed; it reaches ${fix.base} when the fix merges`], branch: fix.branch, worktree: fix.worktree };
   }
   if (loadWork(root, work) || existsSync(join(root, WORK_DIR, work))) {

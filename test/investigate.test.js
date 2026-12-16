@@ -95,9 +95,11 @@ test('a root cause that rests on evidence is ready; each gap is named', () => {
   fails({ 'Root cause': 'Cause: the retry.\nEvidence: E1\nCode: somewhere in orders' }, /is not a file and line/);
   // a range runs forwards and stays inside the file
   fails({ 'Root cause': 'Cause: the retry.\nEvidence: E1\nCode: src/orders/state.js:3-1' }, /isn't a range of lines: the first line comes first/);
-  fails({ 'Root cause': 'Cause: the retry.\nEvidence: E1\nCode: src/orders/state.js:0' }, /isn't a range of lines/);
+  fails({ 'Root cause': 'Cause: the retry.\nEvidence: E1\nCode: src/orders/state.js:0' }, /lines are counted from 1/);
   assert.deepEqual(checkInvestigation(report({ 'Root cause': 'Cause: the retry.\nEvidence: E1\nCode: `src/orders/state.js:1-3` (the retry), src/orders/state.js:2' }), { codeLines: CODE }).rootCause.code, ['src/orders/state.js:1-3', 'src/orders/state.js:2']);
   fails({ 'Root cause': 'Cause: the retry.\nEvidence: E1\nCode: none' }, /Code: none needs a reason/);
+  fails({ 'Root cause': 'Cause: the retry.\nEvidence: E1\nCode: src/orders/state.js:0' }, /lines are counted from 1/);
+  assert.deepEqual(checkInvestigation(report({ 'Root cause': 'Cause: the retry.\nEvidence: E1\nCode: src/orders/state.js:1 (the retry, then the charge and the log).' }), { codeLines: CODE }).rootCause.code, ['src/orders/state.js:1']);
   // outside the code is allowed, with a reason
   r = checkInvestigation(report({ 'Root cause': 'Cause: the provider retries on its side.\nEvidence: E1, E3\nCode: none: the provider\'s retry setting' }), { codeLines: CODE });
   assert.equal(r.ready, true, r.problems.join('\n'));
@@ -105,18 +107,21 @@ test('a root cause that rests on evidence is ready; each gap is named', () => {
   // a hand-off that isn't fix or spec
   fails({ 'Hand-off': 'To: later\nWhy: x' }, /Hand-off: give To: fix/);
   fails({ 'Hand-off': 'To: fix or spec\nWhy: not sure yet' }, /Hand-off: give To: fix/);
-  assert.equal(checkInvestigation(report({ 'Hand-off': 'To: Spec. (it needs a choice)\nWhy: x' }), { codeLines: CODE }).handTo, 'spec');
+  fails({ 'Hand-off': 'To: spec/fix\nWhy: not sure yet' }, /Hand-off: give To: fix/);
+  for (const [to, want] of [['Spec. (it needs a choice)', 'spec'], ['fix: one line', 'fix'], ['**fix**', 'fix'], ['`spec`, since a fix would hide the choice', 'spec']]) {
+    assert.equal(checkInvestigation(report({ 'Hand-off': `To: ${to}\nWhy: x` }), { codeLines: CODE }).handTo, want, to);
+  }
   // ids
   fails({ Evidence: '- two lines\n  Source: x\n  Kind: reported' }, /has no id: start it with E1:/);
   fails({ Hypotheses: '- H1: a\n  Status: confirmed\n  Evidence: E1\n- H1: b\n  Status: ruled out\n  Evidence: E3' }, /H1 is used twice/);
   // a missing section, a secret
   fails({ Symptom: 'x', 'Hand-off': undefined }, /## Hand-off is missing/);
   fails({ Evidence: '- E1: the line\n  From: R1\n  Source: DATABASE_URL=postgres://app:hunter22@db/orders\n  Kind: reported' }, /looks like a secret .* at line \d+ \(Evidence\)/);
-  for (const secret of [['sk', 'live', 'x'.repeat(24)].join('_') /* built here so scanners don't take the test for a real key */, 'password=hunter22', 'Authorization: Bearer eyJhbGciOiJIUzI1.eyJzdWIiOiIxMjM0.SflKxwRJSMeKKF2QT4', 'amqp://app:hunter22@mq', 'redis://:hunter22@cache', `AWS_SECRET_ACCESS_KEY=${'y'.repeat(20)}`, '-----BEGIN RSA PRIVATE KEY-----']) {
+  for (const secret of [['sk', 'live', 'x'.repeat(24)].join('_') /* built here so scanners don't take the test for a real key */, 'password=hunter22', 'Authorization: Bearer eyJhbGciOiJIUzI1.eyJzdWIiOiIxMjM0.SflKxwRJSMeKKF2QT4', 'amqp://app:hunter22@mq', 'redis://:hunter22@cache', `AWS_SECRET_ACCESS_KEY=${'y'.repeat(20)}`, '-----BEGIN RSA PRIVATE KEY-----', 'DB_PASSWORD: hunter22', 'https://admin:s3cret@host']) {
     fails({ Symptom: `It fails; the log shows ${secret} near the error.` }, /looks like a secret/);
   }
   // words about a token, a redacted value or a variable aren't secrets
-  for (const fine of ['the session token: expired at 14:03', 'password=[redacted]', 'API_KEY=${API_KEY}', 'https://example.com/orders?id=1234']) {
+  for (const fine of ['the session token: expired at 14:03', 'password=[redacted]', 'API_KEY=${API_KEY}', 'https://example.com/orders?id=1234', 'max_tokens=4096', 'secret_santa=true', 'PWD=/srv/app', '"token_type": "bearer"', 'const password = process.env.DB_PASSWORD', 'if (!token) token=refresh()', 'risk-assessment-for-payment-retries', 'http://host:8080@x']) {
     assert.deepEqual(checkInvestigation(report({ Symptom: `It fails: ${fine}.` }), { codeLines: CODE }).problems, [], fine);
   }
   // the front matter is checked against its schema
@@ -163,6 +168,13 @@ test('investigate start, done and hand to a fix, from the CLI functions', async 
   // the hand-off says fix: asking for a spec is refused
   h = await runInvestigateHand(root, { slug: 'charged-twice', to: 'spec', config: CONFIG });
   assert.match(h.problems.join('\n'), /Hand-off section says To: fix/);
+  // the fix starts from the report as committed: changes not committed are refused
+  h = await runInvestigateHand(root, { slug: 'charged-twice', name: 'charge-retry', config: CONFIG, now: NOW });
+  assert.match(h.problems.join('\n'), /has changes that aren't committed: commit it/);
+  git(root, 'add', s.file);
+  h = await runInvestigateHand(root, { slug: 'charged-twice', name: 'charge-retry', config: CONFIG, now: NOW });
+  assert.match(h.problems.join('\n'), /has changes that aren't committed/, 'staged is not committed');
+  git(root, 'commit', '-qm', 'Report: charged twice');
   // a fix that can't start leaves the report found, and says why
   git(root, 'checkout', '-q', '-b', 'elsewhere');
   h = await runInvestigateHand(root, { slug: 'charged-twice', name: 'charge-retry', config: CONFIG, now: NOW });
@@ -178,13 +190,13 @@ test('investigate start, done and hand to a fix, from the CLI functions', async 
   assert.equal(work.build.kind, 'fix');
   assert.deepEqual(validate(work, workSchema), []);
   assert.match(pullBody({ work, kind: 'fix' }), /Root cause:\*\* found in the investigation `\.sureship\/investigations\/charged-twice\.md`/);
-  // the report is on the fix's branch, in its first commit, marked handed; the main checkout is clean
+  // the report is on the fix's branch, in its first commit, marked handed; the main checkout
+  // keeps it as committed, and the merge brings the change without a conflict
   assert.match(readFileSync(join(h.worktree, s.file), 'utf8'), /^---\nstatus: handed\nhandedTo: fix:charge-retry\n---/);
   assert.match(git(h.worktree, 'show', '--stat', '--format=%s', 'HEAD'), /Start fix charge-retry[\s\S]*\.sureship\/investigations\/charged-twice\.md/);
-  assert.equal(existsSync(join(root, s.file)), false);
+  assert.match(readFileSync(join(root, s.file), 'utf8'), /^---\nstatus: found\n/);
   assert.equal(git(root, 'status', '--porcelain'), '');
   // once handed, it can't be handed again or marked found again, from the report or from the branch
-  writeFileSync(join(root, s.file), report({}, 'found'));
   h = await runInvestigateHand(root, { slug: 'charged-twice', name: 'charge-retry-2', config: CONFIG });
   assert.match(h.problems.join('\n'), /already handed to fix:charge-retry/);
   assert.match(runInvestigateDone(root, { slug: 'charged-twice' }).problems.join('\n'), /already handed to fix:charge-retry/);
@@ -236,6 +248,13 @@ test('hand to a spec makes a work item on the full path whose concept starts fro
   assert.equal(again.ok, false);
   assert.match(again.problems.join('\n'), /work item "slow-search" already exists: give --name <another>/);
   assert.match(readFileSync(file2, 'utf8'), /^---\nstatus: found\n/);
+  // something failing part way leaves nothing behind: no work item, the report still found
+  const broke = await runInvestigateHand(root, { slug: 'slow-list', name: 'slow-list', config: CONFIG, log: () => { throw new Error('disk full'); } });
+  assert.equal(broke.ok, false);
+  assert.match(broke.problems.join('\n'), /disk full/);
+  assert.equal(existsSync(join(root, '.sureship/work/slow-list')), false);
+  assert.match(readFileSync(file2, 'utf8'), /^---\nstatus: found\n/);
+  assert.equal((await runInvestigateHand(root, { slug: 'slow-list', config: CONFIG })).ok, true);
 });
 
 test('the investigate commands from a terminal', async () => {
@@ -257,13 +276,17 @@ test('the investigate commands from a terminal', async () => {
   r = run('investigate', 'hand', 'charged-twice', '--to', 'spec', '--json');
   assert.equal(r.status, 1);
   assert.match(JSON.parse(r.stdout).problems.join('\n'), /Hand-off section says To: fix/);
+  git(root, 'add', '.sureship/investigations');
+  git(root, 'commit', '-qm', 'Report');
   r = run('investigate', 'hand', 'charged-twice', '--name', 'charge-retry');
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /handed "charged-twice" to the fix "charge-retry"/);
-  // the report moved to the fix's branch: asking again says where it went
   r = run('investigate', 'hand', 'charged-twice', '--json');
-  assert.notEqual(r.status, 0);
-  assert.match(r.stderr, /already handed to fix:charge-retry: it is on that fix's branch/);
+  assert.equal(r.status, 1);
+  assert.match(JSON.parse(r.stdout).problems.join('\n'), /already handed to fix:charge-retry/);
+  r = run('investigate', 'hand', 'charged-twice', '--name', 'Not A Name', '--json');
+  assert.equal(r.status, 1);
+  assert.deepEqual(validate(JSON.parse(r.stdout), investigationHandSchema), []);
   r = run('investigate', 'start', 'other', '--title', 'x', '--json');
   assert.deepEqual(JSON.parse(r.stdout), { slug: 'other', file: '.sureship/investigations/other.md' });
   r = run('investigate', 'check', 'nope');

@@ -422,18 +422,20 @@ Every id (R, E, H) is numbered, used once, and refers only to ids that exist. Wh
 is open, `investigate check` lists the gaps as notes; once it is found, a gap is a problem.
 
 `sureship investigate hand <name>` starts the next step from a found report, and refuses one
-already handed. To a fix, it makes the work item, branch and worktree as `fix start` does, and
-the fix's first commit carries the report, marked `handed`: the pull request has the report its
-body links to, and the main checkout is left as its last commit had it. The report doesn't
-count toward a fix's size. To a spec, it makes a work item on the full path in the main
+already handed. To a fix, the report must be committed first. The hand-off makes the work item,
+branch and worktree as `fix start` does, and the fix's first commit marks the report `handed`:
+the pull request carries the report its body links to. The main checkout keeps the report as
+committed (found) until the fix merges, so dropping the fix loses nothing, and a report handed
+on any fix branch can't be handed again. The report doesn't count toward a fix's size. To a spec, it makes a work item on the full path in the main
 checkout, whose concept starts from the cause, and marks the report `handed` there; commit the
 report with the work item. Either way the work item records the investigation. An
 investigation is not a stage: it comes before the work item it hands to.
 
 A place in the code is a file git tracks in the project, outside `.git` and `.sureship`, and a
-range runs forwards inside it. The secret check looks for tokens and keys, passwords in URLs
-and in `key=value` settings, bearer tokens and private keys; it is a guard, not a guarantee, so
-paste only the lines that matter.
+range runs forwards inside it. The secret check looks for tokens and keys, passwords in URLs,
+settings whose name ends in a secret's name and whose value looks like one (`DB_PASSWORD=...`,
+not `max_tokens=4096` or `token = req.headers.x`), bearer tokens and private keys. It names the
+line; it is a guard, not a guarantee, so paste only the lines that matter.
 
 ### Review against the spec, and the drift check
 

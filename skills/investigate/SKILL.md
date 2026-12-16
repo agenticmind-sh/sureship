@@ -54,7 +54,8 @@ Run the CLI as the init skill describes (`node "$CLAUDE_PLUGIN_ROOT/src/cli.js"`
 8. **Done.** `sureship investigate done <name>`. It refuses until every request is answered or
    skipped, no hypothesis is open, and the cause rests on evidence and a real place in the
    code.
-9. **Hand on.** `sureship investigate hand <name>`. For a fix it makes the work item, branch
+9. **Hand on.** For a fix, commit the report first. Then `sureship investigate hand <name>`.
+   For a fix it makes the work item, branch
    and worktree as `fix start` does, and the fix's first commit carries the report; carry on
    with `/sureship:fix` from its step 3. For a spec it makes a work item on the full path whose
    concept starts from the cause; commit the report with the work item and carry on with
