@@ -521,8 +521,8 @@ declaration:
 What isn't read: named colours (`red`), design tokens, utility classes such as `bg-red-500`,
 `oklch()`, `lab()` and `hwb()`, `hsl()` written without `%`, the `font:` shorthand, colours in
 JSON token files, and the colour code of native apps (`Color(0xFF...)`, `UIColor(...)`). A `#`
-and digits after a `//` comment (`// fixes #123`) is an issue number, not a colour; any other
-colour in a comment is still read. An id in a selector, `:not()` and `:is()` included, isn't a
+and digits after a `//` comment (`// fixes #123`), outside quotes and not where a value goes,
+is an issue number, not a colour; any other colour after a `//` is still read. An id in a selector, `:not()` and `:is()` included, isn't a
 colour. The check sees values written out; the review
 covers the rest.
 

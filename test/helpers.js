@@ -123,7 +123,7 @@ export class FakeGitHub {
     return null;
   }
   async pullCommits() {
-    return [];
+    return [{ sha: this.pr.headSha, parents: [] }];
   }
   async listChecks() {
     return typeof this.checks === 'function' ? this.checks() : this.checks;

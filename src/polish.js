@@ -151,19 +151,20 @@ export function coloursIn(line, { css = false, script = null } = {}) {
   if (css) {
     text = text.replace(/(^|[;{}])([^;{}]*)(?=\{)/g, (all, lead, sel) => {
       // ids inside :not(), :is(), :where() and :has() are part of the selector too
-      const bare = sel.replace(/:(?:not|is|where|has|matches|-webkit-any|-moz-any)\((?:[^()]|\([^()]*\))*\)/gi, ':x');
-      // a declaration (`border:solid #f00 {` in SCSS) or a mixin's call is read; a selector isn't
-      const declaration = /:[\s#\d]/.test(bare) || new RegExp(`(^|[\\s,;])(${PROPERTIES})\\s*:`, 'i').test(bare);
+      const bare = sel.replace(/::?(?:not|is|where|has|matches|-webkit-any|-moz-any|nth-child|nth-last-child|nth-of-type|nth-last-of-type|lang|dir|host|host-context|part|slotted|state|cue|highlight)\((?:[^()]|\([^()]*\))*\)/gi, ':x');
+      // a declaration (`border:solid #f00 {` in SCSS) or a mixin's call is read; a selector,
+      // whose every colon starts a pseudo-class or pseudo-element, isn't
+      const declaration = [...bare.matchAll(/:(:?)([\w-]*)/g)].some((c) => !c[1] && !PSEUDO.has(c[2].toLowerCase()) && bare[c.index - 1] !== ':');
       return declaration || bare.includes('(') ? all : lead;
     });
   }
   // after a line comment, a `#` and digits is an issue, not a colour: `// fixes #123`. In a
   // script, a `//` outside quotes starts one; in a component, a line that starts with `//`.
-  const comment = script === 'code' ? lineCommentAt(text) : script === 'component' && /^\s*\/\//.test(text) ? 0 : -1;
+  const comment = script === 'code' ? lineCommentAt(text) : script === 'component' && /^\s*\/\//.test(text) ? text.indexOf('//') : -1;
   const out = [];
   for (const m of text.matchAll(HEX_RE)) {
     if (NOT_COLOUR_BEFORE.test(text.slice(0, m.index))) continue;
-    if (comment !== -1 && m.index > comment && /^\d+$/.test(m[1])) continue;
+    if (comment !== -1 && m.index > comment && /^\d+$/.test(m[1]) && issueAt(text, comment, m.index)) continue;
     out.push({ value: m[0], rgb: hexRgb(m[1]), at: m.index });
   }
   for (const m of text.matchAll(RGB_RE)) out.push({ value: m[0], rgb: [channel(m[1]), channel(m[2]), channel(m[3])], at: m.index });
@@ -185,8 +186,26 @@ function lineCommentAt(text) {
   return -1;
 }
 
-/** CSS properties that take a colour, for telling `border:solid #f00 {` (SCSS) from `a:hover {`. */
-const PROPERTIES = 'color|background(?:-color)?|border(?:-[a-z-]+)?|outline(?:-color)?|box-shadow|text-shadow|fill|stroke|caret-color|accent-color|column-rule(?:-color)?|text-decoration(?:-color)?|font(?:-family)?';
+/** Pseudo-classes and pseudo-elements written with one colon, for telling `a:hover {` from `border:solid #f00 {`. */
+const PSEUDO = new Set(['x', 'hover', 'focus', 'focus-visible', 'focus-within', 'active', 'visited', 'link', 'any-link', 'target', 'checked', 'disabled', 'enabled', 'required', 'optional', 'invalid', 'valid', 'placeholder-shown', 'read-only', 'read-write', 'indeterminate', 'default', 'empty', 'root', 'first-child', 'last-child', 'only-child', 'first-of-type', 'last-of-type', 'only-of-type', 'before', 'after', 'first-line', 'first-letter', 'selection', 'placeholder', 'marker', 'backdrop', 'autofill', 'open', 'modal', 'fullscreen', 'defined', 'playing', 'paused', 'popover-open', 'user-invalid', 'user-valid', 'in-range', 'out-of-range', 'scope', 'host', 'global', 'local', 'export', 'deep', 'first', 'left', 'right', 'blank']);
+
+/**
+ * Whether a `#` and digits after a `//` reads as an issue number (`// fixes #123`): outside
+ * quotes, counted from the `//`, and not where a value goes (after `:`, `=`, `(`, `[`, `,` or `{`).
+ */
+function issueAt(text, from, at) {
+  let quote = null;
+  for (let i = from; i < at; i++) {
+    const c = text[i];
+    if (quote) {
+      if (c === '\\') i++;
+      else if (c === quote) quote = null;
+    } else if (c === '"' || c === "'" || c === '`') quote = c;
+  }
+  if (quote) return false;
+  const before = text.slice(from, at).replace(/\s+$/, '').slice(-1);
+  return !':=([,{'.includes(before) || before === '/';
+}
 
 function cleanFont(raw) {
   return String(raw).trim().replace(/^["'`]+|["'`]+$/g, '').replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
@@ -481,16 +500,19 @@ export async function polishOfPull(gh, config, pr, files, opts = {}) {
         const file = `${WORK_DIR}/${slug}/${WORK_FILE}`;
         const prCommits = await gh.pullCommits(pr.number);
         // GitHub lists at most 250: with fewer than the pull request has, some went unread
-        const listedAll = Array.isArray(prCommits) && (typeof pr.commits === 'number' ? prCommits.length >= pr.commits : prCommits.length < 250);
+        const listedAll = Array.isArray(prCommits) && (typeof pr.commits === 'number' ? prCommits.length >= pr.commits : prCommits.length > 0 && prCommits.length < 250);
         if (!listedAll) gone = `couldn't read every commit of this pull request, so the check can't tell whether this is screen work`;
         else {
           // every commit, not a listing of the ones that changed the file, which a merge or a
           // long history can leave short
-          for (const sha of prCommits.map((c) => c.sha)) {
-            const then = parseJson(await gh.getFile(file, sha));
-            if (then?.polish) {
-              gone = `this branch named screens for ${then.polish.screens?.map((x) => x.id).join(', ') || 'its screens'} at ${sha.slice(0, 7)}, but ${file} no longer names them: screen work keeps naming its screens`;
-              break;
+          const shas = prCommits.map((c) => c.sha);
+          for (let i = 0; i < shas.length && !gone; i += 10) {
+            const batch = shas.slice(i, i + 10);
+            const texts = await Promise.all(batch.map((sha) => gh.getFile(file, sha)));
+            const hit = texts.findIndex((t) => parseJson(t)?.polish);
+            if (hit !== -1) {
+              const then = parseJson(texts[hit]);
+              gone = `this branch named screens for ${then.polish.screens?.map((x) => x.id).join(', ') || 'its screens'} at ${batch[hit].slice(0, 7)}, but ${file} no longer names them: screen work keeps naming its screens`;
             }
           }
         }

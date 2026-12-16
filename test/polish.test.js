@@ -664,3 +664,15 @@ test('a colour after a // in JSX text, in a call or in a nested SCSS property is
   assert.deepEqual(coloursIn('a:not(:nth-child(2n), #abc) {', { css: true }), []);
   assert.deepEqual(coloursIn('a:hover, #add {', { css: true }), []);
 });
+
+test('digits after a // count as a colour where a value goes, and colons decide a selector', () => {
+  for (const line of ["<p>Price // month</p><b style={{ color: '#111827' }}>", '<p>a // b</p><i style="color:#222222">', '<p>Price // month</p><b className="text-[#374151]">']) {
+    assert.equal(coloursIn(line, { script: 'code' }).length, 1, line);
+  }
+  assert.equal(coloursIn('// 2024 <span style="color:#222222">', { script: 'component' }).length, 1);
+  assert.deepEqual(coloursIn('// fixes #123 and #456', { script: 'code' }), []);
+  assert.deepEqual(coloursIn('  scrollbar-color:auto #ff00aa {', { css: true }).map((c) => c.value), ['#ff00aa']);
+  assert.deepEqual(coloursIn('  -webkit-text-stroke:thin #ff00aa {', { css: true }).map((c) => c.value), ['#ff00aa']);
+  assert.deepEqual(coloursIn('a:nth-child(2n) #add {', { css: true }), []);
+  assert.deepEqual(coloursIn('a::before, b:focus-visible #face {', { css: true }), []);
+});
