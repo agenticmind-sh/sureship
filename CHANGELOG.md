@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **Polish.** Screen work with before and after screenshots, checked against the brand.
+  `sureship polish start <name> --screen <screen>[=<where>]` starts screen work as a fix
+  (`polish screens` names the screens of a spec'd build). `sureship polish shot <name> <screen>
+  --before|--after <image>` records each shot with its git blob and the commit it shows: a
+  before shot of the base's code, an after shot of the committed change. `sureship polish
+  check` passes when every screen has both shots and every colour and font the change adds is
+  in the Brand section of the confirmed house rules on the base (or marked
+  `sureship-brand-ok: <why>`). `fix open` and `build open` refuse until it passes and put the
+  shots in the pull request body, and the `sureship/verdict` check, `sureship merge` and the
+  deploy check run it again. The `/sureship:polish` skill runs the loop, and review prepare
+  gives the reviewer the shots.
+
 - **Programs.** Work bigger than one pull request is built phase by phase.
   `sureship program build <name>` starts the next phase on `sureship/<name>/<phase>` once the
   phase before is merged, and its pull request carries only that phase's paths and rows.

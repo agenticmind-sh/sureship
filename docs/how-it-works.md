@@ -467,6 +467,75 @@ Only `review-only` runs end to end in this version. The engine already enforces 
 chain; the idea, spec and build stages run now, and review against the spec arrives with the
 drift check.
 
+### Polish
+
+Screen work is a fix or a build whose `work.json` names the screens it changes (`polish`).
+`sureship polish start <name> --screen <screen>[=<where>]...` starts it as a fix;
+`sureship polish screens <name> --screen ...`, run in a started build's or fix's worktree,
+names the screens of bigger, spec'd work.
+
+**Shots.** `sureship polish shot <name> <screen> --before|--after <image>` records a PNG, JPEG or
+WebP (at most 5 MB) at `.sureship/work/<name>/shots/<screen>-<before|after>.<ext>`, and in
+`shots.json` its git blob and the commit whose code it shows. It commits both.
+
+- A before shot shows the base's code: `HEAD` while the branch has changed no code and nothing
+  is uncommitted, or `--at <commit>` for a commit between where the branch left the base and
+  `HEAD` that changes no code.
+- An after shot shows `HEAD`, with every change committed, and needs the branch to change some
+  code.
+- Code here is every file outside the work folder and `.sureship/investigations/`. A new,
+  untracked screenshot inside the checkout (the image being recorded, or a copy of a recorded
+  shot) doesn't count as uncommitted code. A shot is
+  the tool's or the person's; Sureship records which image it was and which code it claims to
+  show, and can't tell that the picture is of that screen. The reviewer looks at them.
+
+**The check.** `sureship polish check <name>` passes when every named screen has both shots,
+each file at the head is the blob that was recorded, the before and after shots differ and no
+two screens share a shot, the before shot's commit has the code of where the branch left the
+base, no code changed after the after shot, and nothing the
+change adds is off the brand. `fix open` and `build open` run it and refuse until it passes,
+then put the shots side by side in the pull request body. The `sureship/verdict` check,
+`sureship merge` and the deploy check run it again on GitHub, from the pull request's files and
+its diff, and fail the pull request with what it finds. The deploy check reads the base as it
+was just before the merge, so other work landing on the base meanwhile doesn't fail it. A file
+whose diff GitHub leaves out is a problem, never a pass, unless the file only moved.
+
+**The brand.** The Brand section of the house rules on the base as it stands gives the colours
+(every hex, `rgb()` and `hsl()` written in it) and the fonts (its `Fonts:` line, also written
+`Typography:` or `Font family:`). The rules must be filled and confirmed there; the branch's own
+copy of the rules is never read, so a new colour goes into the Brand section in a pull request
+of its own, and counts for the polish once that merges. Every line the change
+adds to a file that styles a screen (stylesheets, components, templates, SVGs; tests, builds
+and vendored folders left out) is read for colour values and for the first font of each font
+declaration:
+
+- a colour is on the brand when its red, green and blue are a brand colour's, whatever its
+  opacity, or pure black or white;
+- a font is on the brand when it is a brand font (or starts with one, such as `Inter Variable`),
+  or a kind of font such as `sans-serif` or `system-ui`;
+- a line with `sureship-brand-ok: <why>`, the reason at least two words, is accepted, and the
+  reason shows as a note; the review judges whether a person would accept it;
+- with no brand yet, or no colours or no `Fonts:` line, that part isn't checked, and the check
+  says so.
+
+What isn't read: named colours (`red`), design tokens, utility classes such as `bg-red-500`,
+`oklch()`, `lab()` and `hwb()`, `hsl()` written without `%`, the `font:` shorthand, colours in
+JSON token files, and the colour code of native apps (`Color(0xFF...)`, `UIColor(...)`). A `#`
+and digits after a `//` comment (`// fixes #123`), outside quotes, with no `:` or `;` after the
+`//` and not where a value goes, is an issue number, not a colour; any other colour after a `//`
+is still read. An id in a selector, `:not()` and `:is()` included, isn't a colour, but a line
+that starts with a colour property (`background:left #f00 {` in SCSS) is a declaration and is
+read. The check sees values written out; the review
+covers the rest.
+
+A pull request is screen work when its work item names screens. On the item's own branch it
+stays screen work if `work.json` breaks, if `shots.json` is still there, or if any commit of the
+pull request named screens in `work.json` (every commit of the pull request is read), so
+dropping the record fails the check instead of skipping it. A pull request with more commits
+than GitHub lists (250) fails too. A branch whose history was rewritten to drop those commits
+isn't caught; the review sees the pull request as it is. In a program, screen work belongs to its phase: the next
+phase starts without the screens and the shots.
+
 ### Investigations
 
 `sureship investigate start <name>` writes `.sureship/investigations/<name>.md`: a report

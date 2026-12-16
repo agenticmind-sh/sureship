@@ -36,6 +36,13 @@ Run the CLI as the init skill describes (`node "$CLAUDE_PLUGIN_ROOT/src/cli.js"`
    a program, `spec.phase` names the one phase this pull request builds: review it against that
    phase file, not the others. `spec.signoffs` lists the tasks whose gate a person signs off;
    the reviewer doesn't judge those gates, a teammate does.
+   When the pull request is screen work, the context has `polish`: the screens, each one's
+   before and after shot (`show` is the command that writes the image out of the head commit;
+   run it in a folder outside the checkout; it is null for a shot recorded anywhere else, which
+   the check refuses, so don't build a command of your own) and what the brand check found. Give the reviewer
+   the image files to open side by side: a
+   screen that looks broken, cut off or unlike the brand in the after shot is a finding, and so
+   is a `sureship-brand-ok` reason a person wouldn't accept.
    The context's `securityAudit` says whether to run the security audit (`mode`: off, advise
    or require) and where Cloudflare's security-audit skill is installed (`dir`). Sureship
    doesn't ship the skill: if it isn't installed, tell the user the `note` (the person

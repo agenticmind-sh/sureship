@@ -15,13 +15,15 @@ import { existsSync } from 'node:fs';
 import { relative, isAbsolute, dirname } from 'node:path';
 import { git, tryGit, defaultBranch } from '../git.js';
 import { PATHS, assertCanStart, saveItem, syncBuild } from '../state.js';
-import { loadWork, saveWork, createWork, linkWork, itemForWork, withSigners, workFile, assertSlug, WORK_FILE } from '../work.js';
+import { loadWork, saveWork, createWork, linkWork, itemForWork, withSigners, workFile, assertSlug, WORK_FILE, WORK_DIR } from '../work.js';
+import { shotsFile, SHOTS_DIR } from '../polish.js';
 import { rulesFileOf } from '../config.js';
 import { insideProject, writePlainText } from '../tree.js';
 import { INVESTIGATIONS_DIR } from '../investigation.js';
 import { phaseState, phaseBranch, phaseStem, phasesAfter } from '../program.js';
 import { phaseFiles, PROGRAM_FILE } from '../spec.js';
 import { signers } from './concept.js';
+import { runPolishCheck } from './polish.js';
 import { runSpecCheck } from './spec.js';
 import { runClaimsCheck } from './claims.js';
 import { branchFor, worktreeFor, excludeLocally, loadContradictions, saveContradictions, reportedContradictions, openContradictions, renderContradiction, pullBody, contradictionsFile, FIX_LIMITS, tableMatches, tableInBody, authorText } from '../build.js';
@@ -131,8 +133,16 @@ function dropWorktree(root, dir, branch) {
   tryGit(['branch', '-D', branch], root);
 }
 
-function commitIn(dir, files, message) {
+/** Remove a work item's shots (an earlier phase's) from the checkout; the paths removed. */
+function clearShots(dir, slug) {
+  const paths = String(tryGit(['ls-files', '-z', '--', shotsFile(slug), `${WORK_DIR}/${slug}/${SHOTS_DIR}`], dir) ?? '').split('\0').filter(Boolean);
+  if (paths.length) git(['rm', '-q', '--', ...paths], dir);
+  return paths;
+}
+
+function commitIn(dir, files, message, removed = []) {
   git(['add', '--', ...files], dir);
+  files = [...files, ...removed];
   git(['commit', '--quiet', '-m', message, '--', ...files], dir);
   return git(['rev-parse', 'HEAD'], dir);
 }
@@ -179,15 +189,19 @@ export async function runBuildStart(root, { slug, gh, offline = null, config = {
   }
   try {
     const built = loadWork(made.dir, slug);
+    const cleared = [];
     if (phase) {
       // the phase before this one is merged: it moves to the list of built phases
       const done = phasesAfter(built);
       if (done.length) built.phases = done;
       built.pr = null;
+      // screen work belongs to the phase that did it: the next phase names its own screens
+      if (built.polish) delete built.polish;
+      cleared.push(...clearShots(made.dir, slug));
     }
     built.build = { kind: 'build', branch, base: out.base, startedAt: now.toISOString(), by: who(root, by), spec: r.spec.digest, ...(phase ? { phase } : {}) };
     saveWork(made.dir, built);
-    commitIn(made.dir, [workFile(slug, WORK_FILE)], phase ? `Start building ${slug}, ${phase}` : `Start building ${slug}`);
+    commitIn(made.dir, [workFile(slug, WORK_FILE)], phase ? `Start building ${slug}, ${phase}` : `Start building ${slug}`, cleared);
     recordStarted(made.dir, built, r.ctx, now);
   } catch (e) {
     dropWorktree(root, made.dir, branch);
@@ -237,7 +251,7 @@ function recordStarted(dir, work, ctx, now) {
  * A small change with no spec: a work item on the review-only path, in its own branch and worktree. `carry` is { path: text } of files to add to the
  * fix's first commit, such as the investigation that found its cause.
  */
-export async function runFixStart(root, { slug, title, config = {}, base, by, investigation = null, carry = {}, now = new Date() } = {}) {
+export async function runFixStart(root, { slug, title, config = {}, base, by, investigation = null, carry = {}, polish = null, now = new Date() } = {}) {
   assertSlug(slug);
   const out = result(slug, 'fix');
   if (loadWork(root, slug)) {
@@ -256,6 +270,7 @@ export async function runFixStart(root, { slug, title, config = {}, base, by, in
     const { work } = createWork(made.dir, { slug, title, path: 'review-only', owner: who(root, by), now });
     work.build = { kind: 'fix', branch, base: out.base, startedAt: now.toISOString(), by: who(root, by) };
     if (investigation) work.investigation = investigation;
+    if (polish) work.polish = polish;
     saveWork(made.dir, work);
     for (const [rel, text] of Object.entries(carry)) writePlainText(made.dir, rel, text);
     commitIn(made.dir, [workFile(slug, WORK_FILE), ...Object.keys(carry)], `Start fix ${slug}`);
@@ -421,6 +436,13 @@ export async function runBuildOpen(root, { slug, gh, offline = null, config = {}
   } else if (diff.binary) {
     out.notes.push(`${diff.binary} binary file${diff.binary === 1 ? '' : 's'} changed: their size isn't counted in the fix's lines`);
   }
+  // screen work: a before and an after shot of every screen, and nothing off the brand
+  let polished = null;
+  if (work.polish) {
+    polished = runPolishCheck(root, { slug });
+    out.problems.push(...polished.problems.map((p) => `polish: ${p}`));
+    out.notes.push(...polished.notes.map((n) => `polish: ${n}`));
+  }
   if (out.problems.length) return out;
 
   let pr = await gh.findOpenPull(out.branch);
@@ -433,12 +455,13 @@ export async function runBuildOpen(root, { slug, gh, offline = null, config = {}
     return out;
   }
   push(root, out.branch);
-  const body = pullBody({ work, kind, specFile: r?.spec.file, specDigest: r?.spec.digest, anchor: r?.spec.anchor, tasks: r?.spec.tasks ?? [], rows: r?.spec.rows ?? [], phase: r?.spec.phase ?? null, summary });
+  const screens = polished && { polish: work.polish, shots: polished.shots, repo: gh.repo ?? null, sha: tryGit(['rev-parse', 'HEAD'], root) };
+  const body = pullBody({ work, kind, specFile: r?.spec.file, specDigest: r?.spec.digest, anchor: r?.spec.anchor, tasks: r?.spec.tasks ?? [], rows: r?.spec.rows ?? [], phase: r?.spec.phase ?? null, summary, screens });
   if (pr) {
     if (kind === 'build' && !tableMatches(pr.body, r.spec.rows)) {
       // opened by hand: the body gets the spec's table, the author's words kept above it
       const own = [authorText(pr.body), summary.trim()].filter(Boolean).join('\n\n');
-      const fresh = pullBody({ work, kind, specFile: r.spec.file, specDigest: r.spec.digest, anchor: r.spec.anchor, tasks: r.spec.tasks, rows: r.spec.rows, phase: r.spec.phase ?? null, summary: own });
+      const fresh = pullBody({ work, kind, specFile: r.spec.file, specDigest: r.spec.digest, anchor: r.spec.anchor, tasks: r.spec.tasks, rows: r.spec.rows, phase: r.spec.phase ?? null, summary: own, screens });
       await gh.updatePullBody(pr.number, fresh);
       out.notes.push(`#${pr.number} was already open for ${out.branch}: linked it, and put the spec's verification table in its body`);
     } else out.notes.push(`#${pr.number} was already open for ${out.branch}: linked it, and left its body as it is`);

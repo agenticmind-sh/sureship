@@ -11,6 +11,7 @@ import { readFileSync, writeFileSync, mkdirSync, appendFileSync, existsSync, ren
 import { assertValid } from './schema.js';
 import { workFile } from './work.js';
 import { tryGit } from './git.js';
+import { screensSection } from './polish.js';
 
 export const CONTRADICTIONS_FILE = 'contradictions.json';
 export const DEFAULT_WORKTREES = '.sureship/worktrees';
@@ -179,7 +180,7 @@ export function verificationTable(rows) {
  * The pull request body: what the work is, where its spec is, and for a build the
  * verification table. `summary` is the author's own words, kept as written.
  */
-export function pullBody({ work, kind, specFile = null, specDigest = null, anchor = null, tasks = [], rows = [], phase = null, summary = '' }) {
+export function pullBody({ work, kind, specFile = null, specDigest = null, anchor = null, tasks = [], rows = [], phase = null, summary = '', screens = null }) {
   const out = [BODY_MARK];
   if (summary.trim()) out.push(noMarks(summary.trim()), '');
   if (kind === 'build') {
@@ -195,6 +196,7 @@ export function pullBody({ work, kind, specFile = null, specDigest = null, ancho
     out.push(`**Work item:** \`${work.slug}\`, a small fix with no spec (review-only path).`);
   }
   if (work.investigation) out.push('', `**Root cause:** found in the investigation \`.sureship/investigations/${work.investigation}.md\`.`);
+  if (screens) out.push('', screensSection({ slug: work.slug, ...screens }));
   return out.join('\n');
 }
 
@@ -248,6 +250,8 @@ export const buildResultSchema = {
     rows: { type: 'integer', min: 0 },
     phase: { type: 'string', pattern: '^phases/[a-z0-9][a-z0-9-]{0,62}\\.md$' },
     body: { type: 'string' },
+    // polish start: the screens the work changes (src/polish.js)
+    screens: { type: 'array', items: { type: 'object', required: ['id'], properties: { id: { type: 'string' }, where: { type: ['string', 'null'] } } } },
     problems: { type: 'array', items: { type: 'string' } },
     notes: { type: 'array', items: { type: 'string' } },
   },

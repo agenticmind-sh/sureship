@@ -35,6 +35,10 @@ class SpecGitHub extends FakeGitHub {
   async listTree(ref) {
     return { paths: Object.keys(this.blobs[ref] ?? {}), truncated: this.truncated };
   }
+  // the branch left the base where the base's files are
+  async mergeBase(base) {
+    return base;
+  }
 }
 
 /** A spec'd pull request: the work item linked to #7 at its head, the spec on both sides. */

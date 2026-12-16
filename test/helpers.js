@@ -115,6 +115,16 @@ export class FakeGitHub {
     this.calls.push(`getFile ${path}@${ref}`);
     return this.configText;
   }
+  // what lies between two commits: nothing, unless a test says
+  async changedBetween() {
+    return { status: 'ahead', files: [], commits: [] };
+  }
+  async listDir() {
+    return null;
+  }
+  async pullCommits() {
+    return [{ sha: this.pr.headSha, parents: [] }];
+  }
   async listChecks() {
     return typeof this.checks === 'function' ? this.checks() : this.checks;
   }

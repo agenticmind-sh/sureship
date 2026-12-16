@@ -112,7 +112,9 @@ deploy check. 0.3 adds
 `/sureship:investigate` finds a bug's root cause from evidence the developer gives, without
 production access, and hands it to a fix or a spec. 0.4 builds a program phase by phase with
 `/sureship:program`: one pull request per phase, a pause after too many review rounds, and exit
-gates a person signs off. See the [changelog](CHANGELOG.md).
+gates a person signs off. `/sureship:polish` does screen work with a before and an after
+screenshot of every screen, and checks the colours and fonts it adds against the brand. See the
+[changelog](CHANGELOG.md).
 
 ## Licence
 

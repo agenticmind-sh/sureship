@@ -23,6 +23,28 @@ export const SLUG_PATTERN = '^[a-z0-9][a-z0-9-]{0,62}$';
 const RESERVED = /^pr-\d+$/;
 const PHASE_PATTERN = PHASE_RE.source;
 
+/** work.json's `polish`: the screens a change touches, and where each one is. */
+export const polishSchema = {
+  type: 'object',
+  required: ['screens'],
+  additionalProperties: false,
+  properties: {
+    screens: {
+      type: 'array',
+      items: {
+        type: 'object',
+        required: ['id'],
+        additionalProperties: false,
+        properties: {
+          id: { type: 'string', pattern: SLUG_PATTERN },
+          // how to reach it: a route, a URL, or a few words
+          where: { type: ['string', 'null'], maxLength: 300 },
+        },
+      },
+    },
+  },
+};
+
 export const workSchema = {
   type: 'object',
   required: ['schema', 'slug', 'title', 'path', 'createdAt'],
@@ -63,6 +85,8 @@ export const workSchema = {
       additionalProperties: false,
       properties: { idea: receiptSchema(), spec: receiptSchema(), qa: receiptSchema() },
     },
+    // screen work: the screens it changes, each proven with a before and an after shot (src/polish.js)
+    polish: polishSchema,
   },
 };
 
