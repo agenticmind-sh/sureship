@@ -165,7 +165,7 @@ export class GitHub {
   /** Every pull request from `branch` in this repository, open, closed or merged, newest first. */
   async findPulls(branch) {
     const owner = this.repo.split('/')[0];
-    const list = await this.request('GET', this.r(`/pulls?state=all&head=${encodeURIComponent(`${owner}:${branch}`)}&per_page=20`));
+    const list = await this.paginate(this.r(`/pulls?state=all&head=${encodeURIComponent(`${owner}:${branch}`)}`), null, 10);
     return (list || []).map((p) => ({ ...normalizePR(p), merged: Boolean(p.merged_at) }));
   }
 
@@ -362,6 +362,7 @@ export function normalizePR(p) {
     headSha: p.head?.sha,
     headRepo: p.head?.repo?.full_name || null,
     author: p.user?.login,
+    createdAt: p.created_at ?? null,
     labels: (p.labels || []).map((l) => (typeof l === 'string' ? l : l.name)),
     url: p.html_url,
   };
@@ -397,19 +398,27 @@ export async function withWriters(gh, reviews) {
  * another doesn't start the count again. Returns { prs, verdicts, reviews }; reviews carry
  * whether their author can write to the repo.
  */
-export async function phaseRounds(gh, config, pr, { comments, reviews }) {
+export async function phaseRounds(gh, config, pr, { comments, reviews, before = null }) {
   const { findVerdicts } = await import('./verdict.js');
   const prs = [pr.number];
   const allComments = [...comments];
-  const allReviews = [...reviews];
-  const earlier = gh.findPulls ? (await gh.findPulls(pr.headRef)).filter((p) => p.number !== pr.number && !p.merged && p.state === 'closed') : [];
-  for (const p of earlier) {
-    prs.push(p.number);
-    const [c, r] = await Promise.all([gh.listComments(p.number), gh.listReviews(p.number)]);
-    allComments.push(...c);
-    allReviews.push(...(await withWriters(gh, r)));
+  // a line counts only from someone who wrote none of the phase's pull requests
+  const authors = new Set([pr.author].filter(Boolean));
+  const allReviews = reviews.map((r) => ({ ...r, prAuthors: authors }));
+  const until = (t) => before == null || Date.parse(t || '') <= before;
+  try {
+    const earlier = gh.findPulls ? (await gh.findPulls(pr.headRef)).filter((p) => p.number !== pr.number && !p.merged && p.state === 'closed' && (before == null || !p.createdAt || Date.parse(p.createdAt) <= before)) : [];
+    for (const p of earlier) {
+      prs.push(p.number);
+      if (p.author) authors.add(p.author);
+      const [c, r] = await Promise.all([gh.listComments(p.number), gh.listReviews(p.number)]);
+      allComments.push(...c.filter((x) => until(x.updated_at || x.created_at)));
+      allReviews.push(...(await withWriters(gh, r.filter((x) => x.submittedAt && until(x.submittedAt)))).map((x) => ({ ...x, prAuthors: authors })));
+    }
+  } catch (e) {
+    return { prs, comments: [], verdicts: [], reviews: allReviews, problem: `couldn't read the earlier pull requests of this phase to count its review rounds: ${e.message}` };
   }
-  return { prs, verdicts: findVerdicts(allComments, { repo: gh.repo, keys: config.reviewers.keys }).verdicts, reviews: allReviews };
+  return { prs, comments: allComments, verdicts: findVerdicts(allComments, { repo: gh.repo, keys: config.reviewers.keys }).verdicts, reviews: allReviews };
 }
 
 export async function gatherFacts(gh, config, number, pr) {

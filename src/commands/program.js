@@ -185,6 +185,10 @@ export async function runProgramNext(root, { slug, gh, offline = null, config: l
   const all = facts.rounds || { prs: [open.number], verdicts: facts.verdicts || [], reviews: facts.reviews };
   const rounds = roundCap(all.verdicts, all.reviews, open, out.rounds.max, all.prs);
   out.notes.push(...rounds.ignored);
+  if (all.problem) {
+    out.problems.push(all.problem);
+    return finish('blocked', all.problem, { where: worktreeOf(root, branch) });
+  }
   if (rounds.continuedBy) out.rounds.continuedBy = rounds.continuedBy;
   out.rounds.failed = rounds.failed;
   const head = open.headSha;

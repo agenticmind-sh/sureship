@@ -126,7 +126,8 @@ export function evaluate(config, facts, opts = {}) {
     const max = config.review.maxRounds;
     const all = facts.rounds || { prs: [pr.number], verdicts: facts.verdicts || [], reviews };
     const cap = roundCap(all.verdicts, all.reviews, pr, max, all.prs);
-    const p = capProblem(cap, max, pr.number);
+    if (all.problem) problems.push(all.problem);
+    const p = capProblem(cap, max, cap.rounds.length ? [...new Set(cap.rounds.map((v) => v.pr))] : all.prs);
     if (p) problems.push(p);
     if (cap.continuedBy) notes.push(`the round cap was lifted by ${cap.continuedBy}`);
   }

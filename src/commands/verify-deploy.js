@@ -96,11 +96,13 @@ async function proveMerge(gh, pr, mergedAt, views, notes, baseSha) {
     drift = { spec: null, findings: [], problems: [`couldn't read the spec #${pr.number} is built from: ${e.message}`], signoff: [], notes: [] };
   }
   const reasons = [];
+  // a phase's earlier pull requests, as they stood when this one merged
+  const roundsOf = drift?.spec?.phase ? await phaseRounds(gh, views[0].config, pr, { comments: early, reviews, before: merged }) : null;
   for (const view of views) {
     const keys = view.config.reviewers.keys;
     const found = findVerdict(early, { repo: gh.repo, keys });
     const { verdicts } = findVerdicts(early, { repo: gh.repo, keys });
-    const rounds = drift?.spec?.phase ? await phaseRounds(gh, view.config, pr, { comments: early, reviews }) : null;
+    const rounds = roundsOf && { ...roundsOf, verdicts: roundsOf.problem ? [] : findVerdicts(roundsOf.comments || [], { repo: gh.repo, keys }).verdicts };
     const result = evaluate(view.config, { pr, files, reviews, drift, verdicts, rounds, ...found }, { strict: true });
     for (const n of result.notes) if (!notes.includes(n)) notes.push(n);
     if (result.ok) continue;

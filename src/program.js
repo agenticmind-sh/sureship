@@ -41,7 +41,7 @@ function notCounted(r, pr, { commit }) {
   if (!COUNTED.has(r.state)) return `the review is ${String(r.state || 'unknown').toLowerCase().replace(/_/g, ' ')}, and only an approving or commenting review counts`;
   if (commit && r.commitId !== pr.headSha) return 'it is on an older commit';
   if (r.userType === 'Bot') return 'it is from a bot';
-  if (!r.login || r.login === pr.author) return "it is from the pull request's author";
+  if (!r.login || r.login === pr.author || r.prAuthors?.has(r.login)) return "it is from the pull request's author";
   if (r.writer !== true) return `${r.login} can't write to the repo${r.writerError ? " (their access couldn't be checked)" : ''}`;
   return null;
 }
@@ -165,9 +165,10 @@ export function roundCap(verdicts, reviews, pr, max, prNumbers = [pr.number]) {
 }
 
 /** The gate's problem for a capped phase, or null. */
-export function capProblem(cap, max, number) {
+export function capProblem(cap, max, numbers) {
   if (!cap.capped) return null;
-  return `${cap.failed} review round${cap.failed === 1 ? '' : 's'} of #${number} asked for changes (the cap is ${max}): a person looks at what keeps failing, and a teammate who can write to the repo adds "Sureship-Continue: <why>" to a review to go on`;
+  const which = [numbers].flat().sort((a, b) => a - b).map((n) => `#${n}`).join(', ');
+  return `${cap.failed} review round${cap.failed === 1 ? '' : 's'} of ${which} asked for changes (the cap is ${max}): a person looks at what keeps failing, and a teammate who can write to the repo adds "Sureship-Continue: <why>" to a review to go on`;
 }
 
 /**

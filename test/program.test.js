@@ -433,7 +433,10 @@ test('the round cap holds after a clean review, in program next and in the merge
   Object.assign(gh.pulls[0], { headSha: gh.head(gh.pulls[0]), state: 'closed' });
   writeFileSync(join(wt, 'src/orders/cancel.js'), 'export const cancel = () => 9;\n');
   commitAll(wt, 'amend');
+  // the author's own line on the closed pull request, then opening another under a different account
+  gh.says(40, 'dev', 'Sureship-Continue: me', { at: '2026-12-15T14:20:00Z', commit: gh.pulls[0].headSha });
   const reopened = await gh.createPull({ title: 't', head: 'sureship/cancel-order/01-api', base: 'main', body: gh.pulls[0].body });
+  reopened.author = gh.pulls.at(-1).author = 'ci-bot';
   gh.review(reopened.number, { verification: [{ id: 'V1', result: 'pass' }] }, '2026-12-15T14:30:00Z');
   const pr41 = await next(root, gh);
   assert.deepEqual([pr41.action, pr41.pr, pr41.rounds.failed], ['paused-rounds', 41, 3]);
@@ -442,7 +445,18 @@ test('the round cap holds after a clean review, in program next and in the merge
     return evaluate(config, await gatherFacts(gh, config, 41, await gh.getPR(41)), { strict: true });
   })();
   assert.equal(g41.ok, false);
-  assert.ok(g41.problems.some((p) => /3 review rounds of #41 asked for changes/.test(p)), g41.problems.join('\n'));
+  assert.ok(g41.problems.some((p) => /3 review rounds of #40 asked for changes/.test(p)), g41.problems.join('\n'));
+  // when the earlier pull requests can't be read, the gate fails closed
+  const listComments = gh.listComments.bind(gh);
+  gh.listComments = async (n) => {
+    if (n === 40) throw new Error('rate limited');
+    return listComments(n);
+  };
+  const { config: cfg } = await loadBaseConfig(gh, 'main');
+  const unread = evaluate(cfg, await gatherFacts(gh, cfg, 41, await gh.getPR(41)), { strict: true });
+  assert.ok(unread.problems.includes("couldn't read the earlier pull requests of this phase to count its review rounds: rate limited"), unread.problems.join('\n'));
+  gh.listComments = listComments;
+  gh.reviews[40].pop();
   // back to #40 for the rest
   gh.pulls.pop();
   Object.assign(gh.pulls[0], { state: 'open' });
