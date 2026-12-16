@@ -106,6 +106,7 @@ export async function runInvestigateHand(root, opts = {}) {
   try {
     return await hand(root, opts);
   } catch (e) {
+    if (e instanceof TypeError || e instanceof ReferenceError || e instanceof SyntaxError) throw e; // a bug, not a refusal
     // a refusal is a result, so `--json` always prints one
     const ok = (v) => typeof v === 'string' && new RegExp(SLUG_PATTERN).test(v);
     if (!ok(slug)) throw e;
@@ -135,7 +136,7 @@ async function hand(root, { slug, to, name, config, base, log = () => {}, now = 
     // so its pull request carries the report it links to. This checkout keeps the report as
     // committed (found), so nothing is lost if the fix is dropped, and the merge brings the change.
     if (tryGit(['ls-files', '--error-unmatch', '--', file], root) == null || (tryGit(['status', '--porcelain', '--', file], root) || '').trim()) {
-      out.problems.push(`${file} has changes that aren't committed: commit it, so the fix starts from the report as it is`);
+      out.problems.push(`${file} isn't committed as it is: commit it, so the fix starts from the report as it is`);
       return out;
     }
     const fix = await runFixStart(root, { slug: work, title, config, base, investigation: slug, carry: { [file]: handed }, now });

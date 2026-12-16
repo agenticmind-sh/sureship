@@ -62,26 +62,35 @@ export const investigationStartSchema = {
 // Secrets as they show up in pasted logs and quoted code. Words, code and settings that only
 // name a secret (max_tokens=4096, const token = req.headers.x) are not secrets.
 const SECRET_LINE_PATTERNS = [
-  /\bgh[pousr]_[A-Za-z0-9]{20,}/,
-  /\bgithub_pat_[A-Za-z0-9_]{20,}/,
-  /\bAKIA[0-9A-Z]{16}\b/,
-  /\bxox[abprs]-[A-Za-z0-9-]{10,}/,
-  /\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}/,
-  /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}/, // Stripe secret and restricted keys
-  /\b[a-z][a-z0-9+.-]{1,20}:\/\/[^\s:@/]{0,100}:(?=[^\s@/]*[^\d\s@/])[^\s@/]{1,200}@/i, // a password in a URL
+  /(?<![A-Za-z0-9])gh[pousr]_[A-Za-z0-9]{20,}/,
+  /(?<![A-Za-z0-9])github_pat_[A-Za-z0-9_]{20,}/,
+  /(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}(?![0-9A-Z])/,
+  /(?<![A-Za-z0-9])xox[abprs]-[A-Za-z0-9-]{10,}/,
+  /(?<![A-Za-z0-9])sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}/,
+  /(?<![A-Za-z0-9])(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}/, // Stripe secret and restricted keys
+  // a password in a URL; a port alone (host:8080@) is not one
+  /\b[a-z][a-z0-9+.-]{1,20}:\/\/[^\s:@/]{0,100}:(?=[^\s@/]*[^\d\s@/]|\d{6})[^\s@/]{1,200}@/i,
   /\bbearer\s+[A-Za-z0-9._~+/-]{16,}/i,
   /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/, // a JWT
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
 ];
-// a setting whose name ends in a secret's name: DB_PASSWORD=..., "api_key": "...", csrf_token: ...
-const SECRET_SETTING = /(?:^|[^A-Za-z0-9_])((?:[A-Za-z0-9]+[_-])*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|client[_-]?secret))["']?[ \t]*(?:=|:)[ \t]*["']?([^\s"',;&()]+)/gi;
+// a setting: a name, then = or :, then a value (quoted or not)
+const SETTING = /(?<![A-Za-z0-9_$.-])["']?([A-Za-z][A-Za-z0-9_-]{0,80})["']?[ \t]*(?:=|:)[ \t]*(?=["']?([^\s"',;&()[\]{}]+)(.?))/g; // the value is a lookahead, so `E1: password=x` reads both
+// a name that ends in a secret's name: DB_PASSWORD, dbPassword, DBPASSWORD, MYSQL_PWD, SECRET_KEY_BASE
+const SECRET_NAME = /(?:password|passwd|passphrase|pwd|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key(?:[_-]?base)?|private[_-]?key|client[_-]?secret|credentials?)$/i;
+const PASSWORD_NAME = /(?:password|passwd|passphrase|pwd)$/i;
+// words a secret setting often holds that aren't the secret
+const NOT_SECRET = /^(?:\[redacted\]|redacted|\*+.*|x{3,}|<.*|\$.*|%.*|true|false|null|none|nil|undefined|yes|no|on|off|set|unset|required|missing|expired|invalid\d*|incorrect|wrong|mismatch|ok|valid|correct|accepted|rejected|sent|provided|given|supplied|default|unknown|empty|hidden|changed|reset|plain|plaintext|bcrypt|scrypt|argon2(?:id|i|d)?|pbkdf2|sha\d+|md5|base64|hex|bearer|basic|jwt|string|text|secret|password|token)$/i;
 
-/** A setting's value that could be the secret itself, not a word, a number or code. */
-function secretValue(raw) {
+/** A setting's value that could be the secret itself, not a word, a number, a time or code. */
+function secretValue(name, raw, next) {
+  if (!SECRET_NAME.test(name)) return false;
+  if (next === '(' || next === '[' || next === '.') return false; // a call or an index: code
   const v = raw.replace(/[.:!?]+$/, '');
-  if (/^(?:\[redacted\]|\*{3,}.*|<.*|\$.*|%.*|true|false|null|none|nil|undefined|yes|no|on|off|required|missing|expired|invalid|empty)$/i.test(v)) return false;
-  if (/^\d+$/.test(v)) return false;
+  if (NOT_SECRET.test(v) || /^\d+$/.test(v) || /^\d{4}-\d{2}-\d{2}/.test(v) || /^[~.]{0,2}\//.test(v)) return false; // a word, a number, a time, a path
   if (/^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+$/.test(v)) return false; // process.env.X, req.headers.authorization
+  // a password can be a plain word; other secrets are long or mix letters and digits
+  if (PASSWORD_NAME.test(name)) return v.length >= 4 && !/^[A-Za-z_$][\w$]*$/.test(v) || v.length >= 6;
   return v.length >= 16 || (v.length >= 6 && /[A-Za-z]/.test(v) && /\d/.test(v));
 }
 
@@ -95,7 +104,7 @@ function secretsIn(text) {
     // a long pasted line is read in overlapping pieces, so no pattern runs on all of it at once
     const pieces = [];
     for (let at = 0; at < line.length; at += 1500) pieces.push(line.slice(at, at + 2000));
-    const found = pieces.some((p) => SECRET_LINE_PATTERNS.some((re) => re.test(p)) || [...p.matchAll(SECRET_SETTING)].some((m) => secretValue(m[2])));
+    const found = pieces.some((p) => SECRET_LINE_PATTERNS.some((re) => re.test(p)) || [...p.matchAll(SETTING)].some((m) => secretValue(m[1], m[2], m[3])));
     if (found) out.push(`line ${i + 1} (${section})`);
   });
   return out;
@@ -267,8 +276,10 @@ export function checkInvestigation(text, { codeLines = () => null } = {}) {
     else gaps.push('Root cause: Code: none needs a reason: Code: none: <where the cause is instead>');
   } else {
     // a place can carry a note, which may hold commas: src/orders.js:42 (the retry, then the charge)
-    const places = codeText.replace(/\s*\([^()]*\)/g, '').replace(/[.]\s*$/, '');
-    for (const raw of places.split(/[,;]\s*|\s+and\s+/).map((p) => p.trim()).filter(Boolean)) {
+    let places = codeText;
+    for (let before = ''; before !== places; ) [before, places] = [places, places.replace(/\s*\([^()]*\)/g, '')];
+    places = places.replace(/[.]\s*$/, '');
+    for (const raw of places.split(/[,;]\s*(?:and\s+)?|\s+and\s+/).map((p) => p.trim()).filter(Boolean)) {
       const place = raw.replace(/^`|`$/g, '');
       const m = /^([^\s:`]+):(\d+)(?:-(\d+))?$/.exec(place);
       if (!m) {
@@ -286,7 +297,7 @@ export function checkInvestigation(text, { codeLines = () => null } = {}) {
   }
   const handText = String(lineField(s['Hand-off'], 'To') || '').toLowerCase().replace(/[`*_]/g, '').trim();
   // it starts with the choice: "fix or spec" hasn't chosen
-  const undecided = /^(?:fix|spec)\s*(?:or|\/|and|\|)\s*(?:a\s+)?(?:fix|spec)\b/.test(handText);
+  const undecided = /^(?:fix|spec)\b(?:[\s\S]*?)(?:\bor\b|\bvs\.?|\bversus\b|\/|\|)[\s\S]*?\b(?:fix|spec)\b/.test(handText);
   const handTo = undecided ? null : HAND_TO.find((h) => new RegExp(`^${h}\\b`).test(handText)) || null;
   if (!handTo) gaps.push('Hand-off: give To: fix (a small, clear change) or To: spec (it needs decisions)');
   if (unsettled(lineField(s['Hand-off'], 'Why'))) gaps.push('Hand-off: give Why: what makes it a fix or a spec');

@@ -99,7 +99,7 @@ test('a root cause that rests on evidence is ready; each gap is named', () => {
   assert.deepEqual(checkInvestigation(report({ 'Root cause': 'Cause: the retry.\nEvidence: E1\nCode: `src/orders/state.js:1-3` (the retry), src/orders/state.js:2' }), { codeLines: CODE }).rootCause.code, ['src/orders/state.js:1-3', 'src/orders/state.js:2']);
   fails({ 'Root cause': 'Cause: the retry.\nEvidence: E1\nCode: none' }, /Code: none needs a reason/);
   fails({ 'Root cause': 'Cause: the retry.\nEvidence: E1\nCode: src/orders/state.js:0' }, /lines are counted from 1/);
-  assert.deepEqual(checkInvestigation(report({ 'Root cause': 'Cause: the retry.\nEvidence: E1\nCode: src/orders/state.js:1 (the retry, then the charge and the log).' }), { codeLines: CODE }).rootCause.code, ['src/orders/state.js:1']);
+  assert.deepEqual(checkInvestigation(report({ 'Root cause': 'Cause: the retry.\nEvidence: E1\nCode: src/orders/state.js:1 (the retry (twice), then the charge and the log), and src/orders/state.js:2.' }), { codeLines: CODE }).rootCause.code, ['src/orders/state.js:1', 'src/orders/state.js:2']);
   // outside the code is allowed, with a reason
   r = checkInvestigation(report({ 'Root cause': 'Cause: the provider retries on its side.\nEvidence: E1, E3\nCode: none: the provider\'s retry setting' }), { codeLines: CODE });
   assert.equal(r.ready, true, r.problems.join('\n'));
@@ -108,6 +108,7 @@ test('a root cause that rests on evidence is ready; each gap is named', () => {
   fails({ 'Hand-off': 'To: later\nWhy: x' }, /Hand-off: give To: fix/);
   fails({ 'Hand-off': 'To: fix or spec\nWhy: not sure yet' }, /Hand-off: give To: fix/);
   fails({ 'Hand-off': 'To: spec/fix\nWhy: not sure yet' }, /Hand-off: give To: fix/);
+  fails({ 'Hand-off': 'To: fix, or spec if the provider refuses\nWhy: not sure yet' }, /Hand-off: give To: fix/);
   for (const [to, want] of [['Spec. (it needs a choice)', 'spec'], ['fix: one line', 'fix'], ['**fix**', 'fix'], ['`spec`, since a fix would hide the choice', 'spec']]) {
     assert.equal(checkInvestigation(report({ 'Hand-off': `To: ${to}\nWhy: x` }), { codeLines: CODE }).handTo, want, to);
   }
@@ -117,11 +118,11 @@ test('a root cause that rests on evidence is ready; each gap is named', () => {
   // a missing section, a secret
   fails({ Symptom: 'x', 'Hand-off': undefined }, /## Hand-off is missing/);
   fails({ Evidence: '- E1: the line\n  From: R1\n  Source: DATABASE_URL=postgres://app:hunter22@db/orders\n  Kind: reported' }, /looks like a secret .* at line \d+ \(Evidence\)/);
-  for (const secret of [['sk', 'live', 'x'.repeat(24)].join('_') /* built here so scanners don't take the test for a real key */, 'password=hunter22', 'Authorization: Bearer eyJhbGciOiJIUzI1.eyJzdWIiOiIxMjM0.SflKxwRJSMeKKF2QT4', 'amqp://app:hunter22@mq', 'redis://:hunter22@cache', `AWS_SECRET_ACCESS_KEY=${'y'.repeat(20)}`, '-----BEGIN RSA PRIVATE KEY-----', 'DB_PASSWORD: hunter22', 'https://admin:s3cret@host']) {
+  for (const secret of [['sk', 'live', 'x'.repeat(24)].join('_') /* built here so scanners don't take the test for a real key */, 'password=hunter22', 'Authorization: Bearer eyJhbGciOiJIUzI1.eyJzdWIiOiIxMjM0.SflKxwRJSMeKKF2QT4', 'amqp://app:hunter22@mq', 'redis://:hunter22@cache', `AWS_SECRET_ACCESS_KEY=${'y'.repeat(20)}`, '-----BEGIN RSA PRIVATE KEY-----', 'DB_PASSWORD: hunter22', 'https://admin:s3cret@host', '"dbPassword": "hunter22"', 'DBPASSWORD=hunter22', 'MYSQL_PWD=hunter22', 'SECRET_KEY_BASE=abc123def456ghi789', 'postgres://app:12345678@db', 'password=letmein']) {
     fails({ Symptom: `It fails; the log shows ${secret} near the error.` }, /looks like a secret/);
   }
   // words about a token, a redacted value or a variable aren't secrets
-  for (const fine of ['the session token: expired at 14:03', 'password=[redacted]', 'API_KEY=${API_KEY}', 'https://example.com/orders?id=1234', 'max_tokens=4096', 'secret_santa=true', 'PWD=/srv/app', '"token_type": "bearer"', 'const password = process.env.DB_PASSWORD', 'if (!token) token=refresh()', 'risk-assessment-for-payment-retries', 'http://host:8080@x']) {
+  for (const fine of ['the session token: expired at 14:03', 'password=[redacted]', 'API_KEY=${API_KEY}', 'https://example.com/orders?id=1234', 'max_tokens=4096', 'secret_santa=true', 'PWD=/srv/app', '"token_type": "bearer"', 'const password = process.env.DB_PASSWORD', 'if (!token) token=refresh()', 'risk-assessment-for-payment-retries', 'http://host:8080@x', 'password: argon2id', 'access_token: sha256(body)', 'token: tokens[0]', 'token=2024-01-05T14:03:22Z', 'Login failed, password: incorrect']) {
     assert.deepEqual(checkInvestigation(report({ Symptom: `It fails: ${fine}.` }), { codeLines: CODE }).problems, [], fine);
   }
   // the front matter is checked against its schema
@@ -170,10 +171,10 @@ test('investigate start, done and hand to a fix, from the CLI functions', async 
   assert.match(h.problems.join('\n'), /Hand-off section says To: fix/);
   // the fix starts from the report as committed: changes not committed are refused
   h = await runInvestigateHand(root, { slug: 'charged-twice', name: 'charge-retry', config: CONFIG, now: NOW });
-  assert.match(h.problems.join('\n'), /has changes that aren't committed: commit it/);
+  assert.match(h.problems.join('\n'), /isn't committed as it is: commit it/);
   git(root, 'add', s.file);
   h = await runInvestigateHand(root, { slug: 'charged-twice', name: 'charge-retry', config: CONFIG, now: NOW });
-  assert.match(h.problems.join('\n'), /has changes that aren't committed/, 'staged is not committed');
+  assert.match(h.problems.join('\n'), /isn't committed as it is/, 'staged is not committed');
   git(root, 'commit', '-qm', 'Report: charged twice');
   // a fix that can't start leaves the report found, and says why
   git(root, 'checkout', '-q', '-b', 'elsewhere');

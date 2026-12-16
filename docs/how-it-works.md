@@ -425,8 +425,7 @@ is open, `investigate check` lists the gaps as notes; once it is found, a gap is
 already handed. To a fix, the report must be committed first. The hand-off makes the work item,
 branch and worktree as `fix start` does, and the fix's first commit marks the report `handed`:
 the pull request carries the report its body links to. The main checkout keeps the report as
-committed (found) until the fix merges, so dropping the fix loses nothing, and a report handed
-on any fix branch can't be handed again. The report doesn't count toward a fix's size. To a spec, it makes a work item on the full path in the main
+committed (found) until the fix merges, so dropping the fix loses nothing, and a report handed on a fix branch in this clone can't be handed again. The report doesn't count toward a fix's size. To a spec, it makes a work item on the full path in the main
 checkout, whose concept starts from the cause, and marks the report `handed` there; commit the
 report with the work item. Either way the work item records the investigation. An
 investigation is not a stage: it comes before the work item it hands to.
@@ -434,7 +433,9 @@ investigation is not a stage: it comes before the work item it hands to.
 A place in the code is a file git tracks in the project, outside `.git` and `.sureship`, and a
 range runs forwards inside it. The secret check looks for tokens and keys, passwords in URLs,
 settings whose name ends in a secret's name and whose value looks like one (`DB_PASSWORD=...`,
-not `max_tokens=4096` or `token = req.headers.x`), bearer tokens and private keys. It names the
+`"dbPassword": "..."`, not `max_tokens=4096` or `token = req.headers.x`), bearer tokens and
+private keys. A short word as a token or key's value, or a password of under four characters,
+gets through. It names the
 line; it is a guard, not a guarantee, so paste only the lines that matter.
 
 ### Review against the spec, and the drift check
