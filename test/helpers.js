@@ -122,6 +122,12 @@ export class FakeGitHub {
   async listDir() {
     return null;
   }
+  async pullCommits() {
+    return [];
+  }
+  async pathCommits() {
+    return [];
+  }
   async listChecks() {
     return typeof this.checks === 'function' ? this.checks() : this.checks;
   }

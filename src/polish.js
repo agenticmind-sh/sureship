@@ -145,9 +145,10 @@ const NOT_COLOUR_BEFORE = /(?:[\w&#/\\-]|(?:href|to|xlink:href|src|action)\s*=\s
  */
 export function coloursIn(line, { css = false, script = false } = {}) {
   let text = String(line);
-  // a selector: `#add, #face {`. A line that only ends with a comma may be part of a value
-  // (`box-shadow: ... #f00,` or a gradient's stops), so it is read as one.
-  if (css && /\{\s*$/.test(text.replace(/\/\*.*?\*\//g, '').trimEnd()) && !/^\s*["']?[\w$@-]+["']?\s*:[\s#\d(]/.test(text)) return [];
+  // a selector before a `{` is no colour: `#add, #face {`. A selector with brackets
+  // (`@include tint(#f00) {`) is read, and so is a line that ends with a comma, which may be
+  // part of a value (`box-shadow: ... #f00,` or a gradient's stops).
+  if (css) text = text.replace(/(^|[;{}])([^;{}()]*)(?=\{)/g, (all, lead, sel) => (/:\s/.test(sel) ? all : lead));
   // in a script, a line comment shows nothing: `// fixes #123`
   if (script) text = text.replace(/(^|\s)\/\/.*$/, '$1');
   const out = [];
@@ -191,7 +192,7 @@ export function brandOf(rulesText) {
     if (!m) continue;
     fonts ||= [];
     // "Inter, Space Grotesk (font files in public/fonts/)": names before a note in brackets
-    for (const part of m[1].replace(/\([^)]*\)/g, '').split(/[,;]| and /)) {
+    for (const part of m[1].replace(/\([^)]*\)/g, '').split(/[,;]| and /).map((x) => x.replace(/\s+(?:for|in|on)\s[\s\S]*$/i, ''))) {
       const name = cleanFont(part.replace(/`|\*\*|__|^\s*[*_]|[*_]\s*$/g, '')).toLowerCase();
       if (name && !GENERIC.has(name)) fonts.push(name);
     }
@@ -214,7 +215,7 @@ export function onBrandFont(brand, name) {
 
 const STYLE_EXT = /\.(css|scss|sass|less|styl|pcss|postcss|js|jsx|ts|tsx|mjs|cjs|vue|svelte|astro|html?|erb|hbs|handlebars|ejs|liquid|njk|twig|svg|dart|swift|kt|xml)$/i;
 const CSS_EXT = /\.(css|scss|sass|less|styl|pcss|postcss)$/i;
-const SCRIPT_EXT = /\.(js|jsx|ts|tsx|mjs|cjs|dart|swift|kt)$/i;
+const SCRIPT_EXT = /\.(js|jsx|ts|tsx|mjs|cjs|vue|svelte|astro|dart|swift|kt)$/i;
 const SKIP_DIR = new Set(['node_modules', 'vendor', 'dist', 'build', 'out', 'coverage', '.sureship', '.git', 'test', 'tests', '__tests__', 'spec', 'specs', 'e2e', 'fixtures']);
 
 /** Whether a changed file is one the brand check reads. */
@@ -448,12 +449,20 @@ export async function polishOfPull(gh, config, pr, files, opts = {}) {
       const shots = await gh.getFile(shotsFile(slug), pr.headSha);
       if (shots != null) gone ||= `${shotsFile(slug)} records shots, but ${WORK_DIR}/${slug}/${WORK_FILE} names no screens: screen work keeps naming its screens`;
       if (!gone) {
-        const f = await forkOf();
-        const range = f ? await gh.changedBetween(f, pr.headSha) : null;
-        if (!range || !Array.isArray(range.commits)) gone = 'couldn\'t read the first commit of this branch, so the check can\'t tell whether this is screen work';
-        else if (range.commits.length) {
-          const first = parseJson(await gh.getFile(`${WORK_DIR}/${slug}/${WORK_FILE}`, range.commits[0]));
-          if (first?.polish) gone = `this branch started as screen work for ${first.polish.screens?.map((x) => x.id).join(', ') || 'its screens'}, but ${WORK_DIR}/${slug}/${WORK_FILE} no longer names them: screen work keeps naming its screens`;
+        // any commit of this pull request that named screens in work.json makes it screen work
+        const file = `${WORK_DIR}/${slug}/${WORK_FILE}`;
+        const own = await gh.pullCommits(pr.number);
+        const touched = own && pr.headSha ? await gh.pathCommits(file, pr.headSha) : null;
+        if (!own || !touched) gone = `couldn't read the history of ${file}, so the check can't tell whether this is screen work`;
+        else {
+          const mine = new Set(own.map((c) => c.sha));
+          for (const sha of touched.filter((x) => mine.has(x))) {
+            const then = parseJson(await gh.getFile(file, sha));
+            if (then?.polish) {
+              gone = `this branch named screens for ${then.polish.screens?.map((x) => x.id).join(', ') || 'its screens'} at ${sha.slice(0, 7)}, but ${file} no longer names them: screen work keeps naming its screens`;
+              break;
+            }
+          }
         }
       }
       if (gone) polish = { screens: [] };
@@ -532,7 +541,7 @@ export async function polishOfPull(gh, config, pr, files, opts = {}) {
 export function reviewShots(slug, shots, headSha) {
   return shots.map((x) => {
     const file = shotPath(slug, x.screen, x.when, x.type);
-    const ok = x.file === file && /^[0-9a-f]{40}$/.test(String(headSha)) && new RegExp(SCREEN_PATTERN).test(x.screen) && new RegExp(SLUG_PATTERN).test(slug);
+    const ok = x.file === file && WHEN.includes(x.when) && ['png', 'jpeg', 'webp'].includes(x.type) && /^[0-9a-f]{40}$/.test(String(headSha)) && new RegExp(SCREEN_PATTERN).test(x.screen) && new RegExp(SLUG_PATTERN).test(slug);
     return { screen: x.screen, when: x.when, file: x.file, sha: x.sha, show: ok ? `git show ${headSha}:${file} > ${x.screen}-${x.when}.${x.type === 'jpeg' ? 'jpg' : x.type}` : null };
   });
 }

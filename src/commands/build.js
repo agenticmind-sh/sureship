@@ -15,7 +15,8 @@ import { existsSync } from 'node:fs';
 import { relative, isAbsolute, dirname } from 'node:path';
 import { git, tryGit, defaultBranch } from '../git.js';
 import { PATHS, assertCanStart, saveItem, syncBuild } from '../state.js';
-import { loadWork, saveWork, createWork, linkWork, itemForWork, withSigners, workFile, assertSlug, WORK_FILE } from '../work.js';
+import { loadWork, saveWork, createWork, linkWork, itemForWork, withSigners, workFile, assertSlug, WORK_FILE, WORK_DIR } from '../work.js';
+import { shotsFile, SHOTS_DIR } from '../polish.js';
 import { rulesFileOf } from '../config.js';
 import { insideProject, writePlainText } from '../tree.js';
 import { INVESTIGATIONS_DIR } from '../investigation.js';
@@ -132,8 +133,16 @@ function dropWorktree(root, dir, branch) {
   tryGit(['branch', '-D', branch], root);
 }
 
-function commitIn(dir, files, message) {
+/** Remove a work item's shots (an earlier phase's) from the checkout; the paths removed. */
+function clearShots(dir, slug) {
+  const paths = String(tryGit(['ls-files', '-z', '--', shotsFile(slug), `${WORK_DIR}/${slug}/${SHOTS_DIR}`], dir) ?? '').split('\0').filter(Boolean);
+  if (paths.length) git(['rm', '-q', '--', ...paths], dir);
+  return paths;
+}
+
+function commitIn(dir, files, message, removed = []) {
   git(['add', '--', ...files], dir);
+  files = [...files, ...removed];
   git(['commit', '--quiet', '-m', message, '--', ...files], dir);
   return git(['rev-parse', 'HEAD'], dir);
 }
@@ -180,15 +189,19 @@ export async function runBuildStart(root, { slug, gh, offline = null, config = {
   }
   try {
     const built = loadWork(made.dir, slug);
+    const cleared = [];
     if (phase) {
       // the phase before this one is merged: it moves to the list of built phases
       const done = phasesAfter(built);
       if (done.length) built.phases = done;
       built.pr = null;
+      // screen work belongs to the phase that did it: the next phase names its own screens
+      if (built.polish) delete built.polish;
+      cleared.push(...clearShots(made.dir, slug));
     }
     built.build = { kind: 'build', branch, base: out.base, startedAt: now.toISOString(), by: who(root, by), spec: r.spec.digest, ...(phase ? { phase } : {}) };
     saveWork(made.dir, built);
-    commitIn(made.dir, [workFile(slug, WORK_FILE)], phase ? `Start building ${slug}, ${phase}` : `Start building ${slug}`);
+    commitIn(made.dir, [workFile(slug, WORK_FILE)], phase ? `Start building ${slug}, ${phase}` : `Start building ${slug}`, cleared);
     recordStarted(made.dir, built, r.ctx, now);
   } catch (e) {
     dropWorktree(root, made.dir, branch);

@@ -483,9 +483,9 @@ WebP (at most 5 MB) at `.sureship/work/<name>/shots/<screen>-<before|after>.<ext
   `HEAD` that changes no code.
 - An after shot shows `HEAD`, with every change committed, and needs the branch to change some
   code.
-- Code here is every file outside the work folder and `.sureship/investigations/`. A
-  screenshot saved inside the checkout (the image being recorded, or a copy of a recorded shot)
-  doesn't count as uncommitted code. A shot is
+- Code here is every file outside the work folder and `.sureship/investigations/`. A new,
+  untracked screenshot inside the checkout (the image being recorded, or a copy of a recorded
+  shot) doesn't count as uncommitted code. A shot is
   the tool's or the person's; Sureship records which image it was and which code it claims to
   show, and can't tell that the picture is of that screen. The reviewer looks at them.
 
@@ -525,8 +525,11 @@ in a script's line comment isn't a colour. The check sees values written out; th
 covers the rest.
 
 A pull request is screen work when its work item names screens. On the item's own branch it
-stays screen work if `work.json` breaks, if `shots.json` is still there, or if the branch's
-first commit named screens, so dropping the record fails the check instead of skipping it.
+stays screen work if `work.json` breaks, if `shots.json` is still there, or if any commit of the
+pull request changed `work.json` to name screens, so dropping the record fails the check instead
+of skipping it. A branch whose history was rewritten to drop those commits isn't caught; the
+review sees the pull request as it is. In a program, screen work belongs to its phase: the next
+phase starts without the screens and the shots.
 
 ### Investigations
 

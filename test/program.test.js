@@ -104,6 +104,15 @@ class RepoGitHub {
   async listDir() {
     return null;
   }
+  async pullCommits(n) {
+    const p = this.pulls.find((x) => x.number === n);
+    const head = this.view(p).headSha;
+    const fork = git(this.root, 'merge-base', p.baseRef, head);
+    return git(this.root, 'rev-list', '--reverse', `${fork}..${head}`).split('\n').filter(Boolean).map((sha) => ({ sha }));
+  }
+  async pathCommits(path, ref) {
+    return git(this.root, 'rev-list', ref, '--', path).split('\n').filter(Boolean);
+  }
   async getFile(path, ref) {
     return show(this.root, ref, path);
   }
@@ -604,4 +613,22 @@ test('the drift check refuses a phase on a single spec, and a phase branch for a
   git(root, 'branch', 'sureship/cancel-order/01-api', 'sureship/x/01-api');
   gh.pulls[0].headRef = 'sureship/cancel-order/01-api';
   assert.ok((await runDrift(gh, 40)).problems.includes('the branch is for a phase (01-api), but "cancel-order" is built from one spec.md: its branch is sureship/cancel-order'));
+});
+
+test('screen work belongs to its phase: the next phase starts without the screens or the shots', async () => {
+  const { root } = await programReady();
+  // as if an earlier phase was screen work and merged
+  const file = join(root, ITEM, 'work.json');
+  const w = JSON.parse(readFileSync(file, 'utf8'));
+  writeFileSync(file, JSON.stringify({ ...w, polish: { screens: [{ id: 'cart', where: null }] } }, null, 2) + '\n');
+  mkdirSync(join(root, ITEM, 'shots'), { recursive: true });
+  writeFileSync(join(root, ITEM, 'shots/cart-before.png'), 'png');
+  writeFileSync(join(root, ITEM, 'shots.json'), '{"schema":"sureship/shots@1","shots":[]}\n');
+  commitAll(root, 'an earlier phase polished the cart');
+  const gh = new RepoGitHub(root);
+  const s = await runProgramBuild(root, { slug: SLUG, gh, config: CONFIG, env: ENV, now: NOW });
+  assert.equal(s.ok, true, s.problems.join('\n'));
+  assert.equal(loadWork(s.worktree, SLUG).polish, undefined);
+  assert.equal(git(s.worktree, 'ls-files', '--', `${ITEM}/shots.json`, `${ITEM}/shots`), '');
+  assert.equal(git(s.worktree, 'status', '--porcelain'), '', 'the start commit holds the removal');
 });

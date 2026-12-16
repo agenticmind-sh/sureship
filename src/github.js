@@ -259,6 +259,12 @@ export class GitHub {
     return list.map((c) => ({ sha: c.sha, message: c.commit?.message || '', authorDate: c.commit?.author?.date || null }));
   }
 
+  /** The commits that changed a file, newest first, reachable from `ref`, as shas (at most 100), or null. */
+  async pathCommits(path, ref) {
+    const list = await this.request('GET', this.r(`/commits?path=${encodeURIComponent(path)}&sha=${encodeURIComponent(ref)}&per_page=100`), undefined, { allow404: true });
+    return Array.isArray(list) ? list.map((c) => c.sha) : null;
+  }
+
   /** Whether a commit is on a branch: true, false, or null when the branch doesn't exist. */
   async onBranch(branch, sha) {
     const c = await this.request('GET', this.r(`/compare/${branch.split('/').map(encodeURIComponent).join('/')}...${sha}?per_page=1`), undefined, { allow404: true });

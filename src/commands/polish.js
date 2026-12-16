@@ -94,7 +94,7 @@ function uncommittedCode(root, slug, except = null) {
   const files = [];
   for (const row of rows) {
     const file = row.replace(/^\S+\s+/, '').replace(/^"|"$/g, '').split(' -> ').pop();
-    if (file === except) continue;
+    if (row.startsWith('??') && file === except) continue;
     if (row.startsWith('??') && blobs.size && blobs.has(tryGit(['hash-object', '--', file], root)?.trim())) continue;
     files.push(file);
   }

@@ -117,6 +117,15 @@ class RepoGitHub {
     const commits = status === 'ahead' ? git(this.root, 'rev-list', '--reverse', `${base}..${head}`).split('\n').filter(Boolean) : [];
     return { status, files: git(this.root, 'diff', '--name-only', `${base}...${head}`).split('\n').filter(Boolean), commits };
   }
+  async pullCommits() {
+    const p = this.pr ?? null;
+    const head = p?.headSha;
+    const fork = git(this.root, 'merge-base', p.baseRef, head);
+    return git(this.root, 'rev-list', '--reverse', `${fork}..${head}`).split('\n').filter(Boolean).map((sha) => ({ sha }));
+  }
+  async pathCommits(path, ref) {
+    return git(this.root, 'rev-list', ref, '--', path).split('\n').filter(Boolean);
+  }
   async listDir(path, ref) {
     const out = spawnSync('git', ['ls-tree', `${ref}:${path}`], { cwd: this.root, encoding: 'utf8' });
     if (out.status !== 0) return null;
@@ -479,7 +488,7 @@ test('screen work stays screen work: a broken work.json, dropped screens or two 
   p = await at('drop the screens', () => writeFileSync(join(wt, item, 'work.json'), JSON.stringify(without, null, 2) + '\n'));
   assert.match(p.problems[0], /shots\.json records shots, but .*work\.json names no screens/);
   p = await at('drop the shots too', () => git(wt, 'rm', '-q', '-r', `${item}/shots.json`, `${item}/shots`));
-  assert.match(p.problems[0], /this branch started as screen work for cart, but .*no longer names them/);
+  assert.match(p.problems[0], /this branch named screens for cart at [0-9a-f]{7}, but .*no longer names them/);
   // a plain fix on its own branch is not screen work
   const { runFixStart } = await import('../src/commands/build.js');
   const f = await runFixStart(root, { slug: 'tidy', title: 'Tidy', config: CONFIG, now: NOW });
@@ -544,18 +553,63 @@ test('a moved stylesheet adds nothing, a shot saved in the checkout is no change
   runPolishShot(wt, { slug: 'move', screen: 'home', when: 'before', image: image(shots, 'h.png', 5), now: NOW });
   git(wt, 'mv', 'src/ui/legacy.css', 'src/ui/old.css');
   writeFileSync(join(wt, 'src/ui/café.css'), '.c {\n  color: #abcdef;\n}\n');
-  commitAll(wt, 'move and change');
+  git(wt, 'add', '-A', 'src');
+  git(wt, 'commit', '-q', '-m', 'move and change');
   writeFileSync(inside, readFileSync(image(shots, 'y.png', 2)));
   runPolishShot(wt, { slug: 'move', screen: 'cart', when: 'after', image: inside, now: NOW });
   runPolishShot(wt, { slug: 'move', screen: 'home', when: 'after', image: inside, now: NOW });
   const c = runPolishCheck(wt, { slug: 'move' });
   const all = c.problems.join('\n');
   assert.ok(!/legacy|old\.css/.test(all), 'a moved file adds no lines');
-  assert.match(all, /off-brand colour #abcdef at src\/ui\/café\.css:2/, 'a path git quotes is still read');
+  assert.match(all, /off-brand colour #abcdef at src\/ui\/café\.css:2/, 'a path with a letter git would quote is read');
   assert.match(all, /the after shots of "cart" and "home" are the same image/);
   // GitHub leaves a moved file's patch out: it adds nothing, so it isn't refused
   const pr = { number: 41, baseRef: 'main', headRef: 'sureship/move', headRepo: REPO, headSha: git(wt, 'rev-parse', 'HEAD') };
   const gh = new RepoGitHub(root, pr);
   gh.listPatches = async () => [{ file: 'src/ui/old.css', status: 'renamed', changes: 0, patch: null }];
   assert.ok(!(await polishOfPull(gh, CONFIG, pr, ['src/ui/old.css'])).problems.some((x) => /didn't show/.test(x)));
+});
+
+test('screens named after the start still count, and the gate and the deploy check carry the polish', async () => {
+  const { root, shots } = await branded();
+  const { runFixStart } = await import('../src/commands/build.js');
+  const f = await runFixStart(root, { slug: 'late', title: 'Late', config: CONFIG, now: NOW });
+  const wt = f.worktree;
+  runPolishScreens(wt, { slug: 'late', screens: ['cart'] });
+  runPolishShot(wt, { slug: 'late', screen: 'cart', when: 'before', image: image(shots, 'b.png', 1), now: NOW });
+  // later commits drop the screens and the shots
+  const item = '.sureship/work/late';
+  const w = JSON.parse(readFileSync(join(wt, item, 'work.json'), 'utf8'));
+  delete w.polish;
+  writeFileSync(join(wt, item, 'work.json'), JSON.stringify(w, null, 2) + '\n');
+  git(wt, 'rm', '-q', '-r', `${item}/shots.json`, `${item}/shots`);
+  writeFileSync(join(wt, 'src/ui/cart.css'), '.cart {\n  color: #ff00aa;\n}\n');
+  commitAll(wt, 'drop it all');
+  const pr = { number: 41, baseRef: 'main', headRef: 'sureship/late', headRepo: REPO, headSha: git(wt, 'rev-parse', 'HEAD') };
+  const gh = new RepoGitHub(root, pr);
+  const p = await polishOfPull(gh, CONFIG, pr, ['src/ui/cart.css']);
+  assert.match(p.problems[0], /this branch named screens for cart at [0-9a-f]{7}/);
+  // history GitHub won't give is refused, not passed
+  gh.pathCommits = async () => null;
+  assert.match((await polishOfPull(gh, CONFIG, pr, ['src/ui/cart.css'])).problems[0], /couldn't read the history of/);
+
+  // the required check gathers it: the gate fails
+  const { gatherFacts } = await import('../src/github.js');
+  const { FakeGitHub: Fake } = await import('./helpers.js');
+  const fake = new Fake({ pr: { ...pr, state: 'open', title: 'Late', body: '', author: 'dev', labels: [] }, files: ['src/ui/cart.css'] });
+  fake.getFile = async (path, ref) => (path === '.sureship/config.json' ? fake.configText : path === `${item}/shots.json` ? '{"schema":"sureship/shots@1","shots":[]}' : path === `${item}/work.json` ? JSON.stringify(w) : null);
+  const facts = await gatherFacts(fake, CONFIG, 41, fake.pr);
+  assert.match(facts.polish.problems[0], /shots\.json records shots, but .*names no screens/);
+  const g = evaluate(CONFIG, { ...facts, verdict: factsFor(pr, null).verdict });
+  assert.ok(g.problems.some((x) => /^polish: .*shots\.json records shots/.test(x)), g.problems.join('\n'));
+});
+
+test('the brand reader reads a rule on one line, a mixin, a font for a use, and a comment in a component', () => {
+  assert.deepEqual(coloursIn('.x { background: #e11d48; } .y {', { css: true }).map((c) => c.value), ['#e11d48']);
+  assert.deepEqual(coloursIn('.x,.y{color:#e11d48}.z{', { css: true }).map((c) => c.value), ['#e11d48']);
+  assert.deepEqual(coloursIn('@include tint(#e11d48) {', { css: true }).map((c) => c.value), ['#e11d48']);
+  assert.deepEqual(coloursIn('#add, #face {', { css: true }), []);
+  assert.deepEqual(brandOf(rulesWith('- Colours: #0F172A\n- Fonts: Inter for body, Playfair Display for headings')).fonts, ['inter', 'playfair display']);
+  const brand = brandOf(rulesWith(BRAND));
+  assert.deepEqual(brandCheck(brand, [{ file: 'src/Cart.vue', line: 1, text: '  total() { return 1 } // fixes #123' }]).problems, []);
 });
