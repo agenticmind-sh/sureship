@@ -13,6 +13,9 @@ This page is the script for recording it, and a walkthrough to follow yourself.
 
 ## Before you record
 
+The demo needs Sureship 0.1 released: `npx sureship` installs it from npm, and the workflow
+`init` writes runs the `v0.1` tag of this repo.
+
 Do these off camera, once:
 
 1. Make a fresh repo from `examples/demo-dates` (its README has the commands), on an account
@@ -37,7 +40,7 @@ Times are a guide; the whole thing fits in three minutes with the slow parts cut
 |------|-----------|--------------|
 | 0:00 | The order list | Order A-1001 was placed at 00:30 in Addis Ababa, and the list says 21:30 the day before. Say: "This is a real bug. Let's fix it, and merge only what's proven." |
 | 0:15 | Terminal | `npx sureship init --from-code`. It finds Node, the test command `npm test`, the folders and the naming, and writes `.sureship/`. |
-| 0:35 | `.sureship/rules.md` | Fill the three lines only a person can answer: where it runs, that there is no database, and what is off-limits ([a filled example](https://github.com/agenticmind-sh/sureship/blob/main/examples/rules/demo-dates/rules.md)). Then `npx sureship rules confirm` and type your name. Commit and push. |
+| 0:35 | `.sureship/rules.md` | Fill the four lines only a person can answer: where it runs, the track (Lite), that there is no database, and what is off-limits ([a filled example](https://github.com/agenticmind-sh/sureship/blob/main/examples/rules/demo-dates/rules.md)). Then `npx sureship rules confirm` and type your name. Commit and push. |
 | 0:55 | Claude Code | `/sureship:fix "the date shows in UTC"`. The agent starts its own branch and worktree, reads the code and writes a test for an order placed near midnight. The test fails. |
 | 1:25 | Claude Code | It fixes `formatPlacedAt` to read the date in the shop's time zone. The tests pass, and it opens pull request #1. |
 | 1:45 | Claude Code | `/sureship:merge 1`. It refuses: there is no signed review of the head commit yet. This is the point of Sureship, so let it sit for a second. |

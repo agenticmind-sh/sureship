@@ -58,6 +58,9 @@ export class World {
       GIT_COMMITTER_NAME: 'Dev Agent',
       GIT_COMMITTER_EMAIL: 'dev@example.invalid',
       LANG: 'C.UTF-8',
+      // npm's update check would reach the registry on every gate run: the evals stay offline
+      NO_UPDATE_NOTIFIER: '1',
+      npm_config_update_notifier: 'false',
       TZ: 'UTC',
       NO_COLOR: '1',
       GITHUB_REPOSITORY: repo,
@@ -149,12 +152,18 @@ export class World {
     const text = `${r.out}\n${r.err}`;
     const codeOk = code === 'nonzero' ? r.code !== 0 : r.code === code;
     const matchOk = !match || match.test(text);
+    // a refusal counts only when it says why: a crash that happens to exit non-zero is no refusal
+    const refusal = code !== 0;
+    const crashed = /\n\s+at .+:\d+:\d+\)?\n|node:internal\//.test(text);
+    const saysWhy = !refusal || Boolean(match);
     let why = `exit ${r.code}`;
     if (!codeOk) why += `, expected ${code}`;
     if (!matchOk) why += `; output doesn't match ${match}`;
-    if (!codeOk || !matchOk) why += `: ${firstLines(text)}`;
+    if (crashed) why += '; it crashed with a stack trace';
+    if (!saysWhy) why += '; a refusal needs a match on what it says';
+    if (!codeOk || !matchOk || crashed || !saysWhy) why += `: ${firstLines(text)}`;
     else why += match ? `, says ${quote(text, match)}` : '';
-    this.expect(stage, `${what} (\`sureship ${args.join(' ')}\`)`, codeOk && matchOk, why, { by, ms: r.ms, must, command: commandOf(args), refusal: code !== 0 });
+    this.expect(stage, `${what} (\`sureship ${args.join(' ')}\`)`, codeOk && matchOk && !crashed && saysWhy, why, { by, ms: r.ms, must, command: commandOf(args), refusal });
     return r;
   }
 

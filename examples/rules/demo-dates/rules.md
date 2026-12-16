@@ -13,21 +13,22 @@ them unconfirmed again, and new work (the idea stage) waits until they are confi
 - No database: the orders and the shop's time zone are read from `data/orders.json`.
 - Runs on: a developer's machine with `npm start`; it is a demo and is not deployed.
 - CI: none yet. `npm test` (Node's own test runner) is the gate and runs locally.
-- The track: Lite.
+- Track: Lite (a side project).
 
 ## Naming
 
 - Files are lower case with dashes: `src/format.js`, `test/format.test.js`.
 - Functions are camelCase verbs or nouns that say what they return: `formatPlacedAt`,
   `orderRows`.
-- Every file in `src/` has a test file of the same name in `test/`, ending in `.test.js`.
+- Test files live in `test/` and end in `.test.js`; a test is named for what it checks, such
+  as `format.test.js` or `placed.test.js`.
 
 ## Folders
 
 - `src/`: the code. `format.js` turns values into text, `orders.js` reads the data,
   `server.js` serves the page. Only `server.js` knows about HTTP.
 - `data/`: the sample orders and the shop's settings, as JSON.
-- `test/`: one test file per source file.
+- `test/`: the tests, run by `npm test`. `server.js` has none yet; its page is checked by hand.
 
 ## Migrations
 
@@ -42,7 +43,8 @@ None yet. Make one with a design tool, then record its colours, logo files and f
 
 - Never add a dependency to `package.json`: the demo must run with nothing installed.
 - Never edit `data/orders.json` to make a test pass; tests build the data they need.
-- Never commit to `main` directly, and never weaken or delete a test to make a change pass.
+- After the setup commit, never commit to `main` directly: every change goes through a pull
+  request. Never weaken or delete a test to make a change pass.
 
 ## Rules
 

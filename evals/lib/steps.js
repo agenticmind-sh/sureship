@@ -77,7 +77,7 @@ export async function onboard(w, { expect, fill, gates = null, config = null, be
  * Returns the verdict that was submitted.
  */
 export async function reviewRound(w, stage, { cwd, number, rules = [], gates = 0, submit = 0, submitMatch = null, decision = null, verification }) {
-  await w.cli(stage, gates === 0 ? `the gates pass on #${number}'s head` : `a failing gate shows on #${number}'s head`, ['gates', '--pr', String(number)], { cwd, code: gates });
+  await w.cli(stage, gates === 0 ? `the gates pass on #${number}'s head` : `a failing gate shows on #${number}'s head`, ['gates', '--pr', String(number)], { cwd, code: gates, match: gates === 0 ? null : /\|?\s*fail\s+test\b/ });
   await w.cli(stage, `review prepare gathers the context for #${number}`, ['review', 'prepare', String(number)], { cwd, must: true });
   const { verdict, file, context } = scriptedReview(w, { cwd, number, rules, verification });
   if (decision) w.expect(stage, `the scripted reviewer's verdict on #${number} is "${decision}"`, verdict.decision === decision, `${verdict.decision}, ${verdict.findings.length} finding(s)${verdict.findings[0] ? `: ${verdict.findings[0].title}` : ''}`, { by: BY.harness });

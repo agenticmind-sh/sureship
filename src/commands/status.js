@@ -9,6 +9,7 @@ import { listItems, describeItem, withSigners } from '../work.js';
 import { resolveRepo } from '../github.js';
 import { projectTree, hasCommit } from '../tree.js';
 import { evaluate } from '../gate.js';
+import { loadBaseConfig } from './check.js';
 
 export async function statusRows({ root, config, gh = null }) {
   const rows = [];
@@ -45,14 +46,20 @@ export async function statusRows({ root, config, gh = null }) {
       if (d.note) notes.push(d.note);
       // reviewed, yet merge would still refuse (a sensitive path without a person's approval, a
       // failed gate): it waits on that first, as merge's own strict check says
-      if (stage === 'merge' && facts && config && !item.phasesLeft?.length) {
-        let held = null;
+      const merged = item.steps.merge?.status === 'done' && item.steps.merge.sha === item.sha;
+      if (stage === 'merge' && facts && !merged) {
         try {
-          held = evaluate(config, facts, { strict: true });
+          // merge goes by the settings on the base branch, so status does too
+          const base = await loadBaseConfig(gh, facts.pr.baseRef);
+          if (!base.config) waitsOn = `${base.error}, then \`sureship merge ${pr}\``;
+          else {
+            const held = evaluate(base.config, facts, { strict: true });
+            if (held.notGuarded) waitsOn = `nothing Sureship can merge: base branch ${facts.pr.baseRef} is not one Sureship guards (${base.config.baseBranches.join(', ')})`;
+            else if (!held.ok) waitsOn = `${held.problems.join('; ')}, then \`sureship merge ${pr}\``;
+          }
         } catch (e) {
           notes.push(`couldn't check what merge would say: ${e.message}`);
         }
-        if (held && !held.ok && !held.notGuarded) waitsOn = `${held.problems.join('; ')}, then \`sureship merge ${pr}\``;
       }
     } catch (e) {
       waitsOn = 'a stage file Sureship can read';

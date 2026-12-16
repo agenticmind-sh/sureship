@@ -28,7 +28,7 @@ you can look at the project, its bare origin and the work it did.
 when any expectation fails, when a project takes longer than 90 seconds, or when a command the
 evals drive is never seen refusing.
 
-The evals need Node 20 or newer and git. They need no network and install nothing. Each
+The evals need Node 20 or newer and git 2.38 or newer. They need no network and install nothing. Each
 project is made fresh in a temp folder on every run, and so is its home folder: the reviewer
 signing key is made there at run time, so your own key and settings are never read.
 
@@ -94,6 +94,10 @@ other, and about 25 side by side.
 - They don't test the real GitHub API. The fake follows the documented responses for the
   endpoints the commands use, but GitHub's own limits, permissions, paging past one page and
   timing are not exercised.
+- The fake GitHub works out whether a pull request merges cleanly, but always reports its
+  merge state as clean (never blocked or behind), and its merge doesn't check required
+  status checks. Sureship's own refusals are what the evals test; GitHub's branch
+  rules on top of them are not.
 - Nothing is installed, so commands that need a compiler or a package manager can't run. On
   medium and large a person replaces the gates `init` found (`npm run typecheck`,
   `npm run build`, `pnpm test`) with a test command that runs on plain Node, as getting
@@ -106,4 +110,5 @@ other, and about 25 side by side.
 - The full path ends in a QA stage that this version doesn't have yet, so status shows the
   large project's feature at QA after the merge.
 - Three generated projects are not every project. They show the chain works end to end at
-  three sizes, not that every layout, language or history is handled.
+  three sizes, not that every layout, language or history is handled. The plan asks for a
+  run on at least three real projects before announcing, and that is still to do.

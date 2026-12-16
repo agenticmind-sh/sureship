@@ -182,9 +182,12 @@ export function checkRules(text, { file = DEFAULT_RULES_FILE } = {}) {
     const body = parsed.sections[name];
     if (body == null) problems.push(`${name}: the section is missing (## ${name}: ${holds})`);
     else if (!visible(body)) problems.push(`${name}: the section is empty (${holds})`);
-    else if (visible(body).includes(TO_FILL)) {
-      const line = visible(body).split('\n').find((l) => l.includes(TO_FILL)).trim();
-      problems.push(`${name}: still has a line to fill in: ${line.length > 120 ? `${line.slice(0, 117)}...` : line}`);
+    else {
+      // every line left to fill in, so a person sees all of them at once
+      for (const raw of visible(body).split('\n').filter((l) => l.includes(TO_FILL))) {
+        const line = raw.trim();
+        problems.push(`${name}: still has a line to fill in: ${line.length > 120 ? `${line.slice(0, 117)}...` : line}`);
+      }
     }
   }
   if (parsed.sections.Brand != null && /^none yet\b/i.test(visible(parsed.sections.Brand))) {

@@ -16,7 +16,7 @@ them unconfirmed again, and new work (the idea stage) waits until they are confi
   after a merge to `main`.
 - CI: GitHub Actions runs `pnpm typecheck`, `pnpm test` and `pnpm prisma migrate diff` on
   every pull request.
-- The track: Standard.
+- Track: Standard (a team product).
 
 ## Naming
 

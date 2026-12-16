@@ -10,7 +10,10 @@
   refusing, against a local stand-in for GitHub; `npm test` runs it too. A test keeps every
   link in the docs and examples pointing at a file and heading that exist.
 - `sureship status` says what a reviewed pull request still waits on before the merge, such as
-  a person's approval on a sensitive path, instead of only `sureship merge`.
+  a person's approval on a sensitive path, going by the base branch's settings as `merge`
+  does, instead of only `sureship merge`.
+- `sureship rules check` and `init` list every house-rule line left to fill in, not only the
+  first one in each section.
 
 - **Rule-file template.** `sureship rules template` prints the template for a project's rule
   file, with what goes in each house-rule section and how to write a review rule (the rule,

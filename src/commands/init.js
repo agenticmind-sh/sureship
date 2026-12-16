@@ -214,7 +214,7 @@ export function runInit(root, { mode, base, dryRun = false, force = false, env =
   if (plan.signingKey) log(`  reviewer key: ${plan.signingKey} (verdicts signed with it will count)`);
   const rules = checkRules(plan.files.find((f) => f.path === plan.rulesFile).content, { file: plan.rulesFile });
   const toFill = rules.fillProblems;
-  if (toFill.length) log(`  house rules: ${toFill.length} section${toFill.length === 1 ? '' : 's'} to fill in:\n${toFill.map((p) => `    - ${p}`).join('\n')}`);
+  if (toFill.length) log(`  house rules: ${toFill.length} line${toFill.length === 1 ? '' : 's'} to fill in or fix:\n${toFill.map((p) => `    - ${p}`).join('\n')}`);
   for (const n of rules.notes) log(`  ${n}`);
   const steps = [];
   if (toFill.length) steps.push(`Fill in the house rules in ${plan.rulesFile}.`);

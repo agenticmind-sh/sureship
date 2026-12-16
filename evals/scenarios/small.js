@@ -86,7 +86,7 @@ export async function scenario(w) {
   w.commitAll(wt, 'Test an order placed near midnight');
   await w.cli(S, 'fix open pushes the branch and opens the pull request', ['fix', 'open', 'date-tz'], { cwd: wt, must: true, match: /pull request #1 is open/ });
 
-  await w.cli(S, 'review prepare refuses a pull request that does not exist', ['review', 'prepare', '99'], { cwd: wt, code: 1 });
+  await w.cli(S, 'review prepare refuses a pull request that does not exist', ['review', 'prepare', '99'], { cwd: wt, code: 1, match: /pulls\/99 failed \(404\)/ });
   await w.cli(S, 'merge refuses before any review', ['merge', '1'], { code: 2, match: /no Sureship review for commit/ });
   await w.checkIs(S, 'the check is red before any review', 1, 'failure', /no Sureship review/);
 
@@ -154,7 +154,7 @@ export async function scenario(w) {
   w.expect(R, 'drafts.md holds the draft rule, waiting for a person', /date-locale/.test(drafts) && /draft/.test(drafts), drafts.split('\n').find((l) => /date-locale/.test(l)) || 'no line for date-locale');
   await w.cli(R, 'a person accepts the draft rule (the CLI command a person runs)', ['retro', 'accept', 'date-locale', '--by', 'Ana Reviewer'], { code: 0, match: /accepted "date-locale"/, by: BY.person });
   await w.cli(R, 'retro accept refuses a draft rule that is already accepted', ['retro', 'accept', 'date-locale', '--by', 'Ana Reviewer'], { code: 1, match: /already accepted/, by: BY.person });
-  await w.cli(R, 'retro accept refuses a topic with no draft rule', ['retro', 'accept', 'no-such-topic', '--by', 'Ana Reviewer'], { code: 1, by: BY.person });
+  await w.cli(R, 'retro accept refuses a topic with no draft rule', ['retro', 'accept', 'no-such-topic', '--by', 'Ana Reviewer'], { code: 1, match: /no draft rule "no-such-topic"/, by: BY.person });
   await w.cli(R, 'the accepted review rule leaves the house rules confirmed', ['rules', 'check'], { code: 0 });
   await w.cli(R, 'lessons check finds every lesson file and the index in order', ['lessons', 'check'], { code: 0, match: /2 lessons in 1 area/ });
   await w.cli('onboarding', 'doctor still passes at the end', ['doctor'], { code: 0 });

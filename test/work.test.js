@@ -391,3 +391,24 @@ test('reviewed but held at the merge: status waits on what merge would refuse fo
   [row] = await statusRows({ root, config: cfg, gh });
   assert.equal(row.waitsOn, '`sureship merge 7` on aaaaaaa');
 });
+
+test('status goes by the base branch settings, and says when the base is not guarded', async () => {
+  const root = project();
+  createWork(root, { slug: 'side', path: 'review-only', pr: 7 });
+  saveItem(root, itemForWork(root, loadWork(root, 'side')));
+  // the local settings name no sensitive path; the base branch's settings do
+  const local = testConfig({ risk: { humanSignoff: [] } });
+  const gh = new FakeGitHub({ files: ['src/billing/plan.js'] });
+  gh.configText = JSON.stringify({ version: 1, baseBranches: ['main'], reviewers: { keys: KEYS_SETTING }, gates: [{ name: 'test', run: 'npm test' }], risk: { humanSignoff: ['src/billing/**'] } });
+  let [row] = await statusRows({ root, config: local, gh });
+  assert.match(row.waitsOn, /^changes to sensitive paths \(src\/billing\/plan\.js\)/);
+
+  gh.files = ['src/date.js'];
+  gh.pr = { ...gh.pr, baseRef: 'release' };
+  [row] = await statusRows({ root, config: local, gh });
+  assert.equal(row.waitsOn, 'nothing Sureship can merge: base branch release is not one Sureship guards (main)');
+
+  gh.configText = null;
+  [row] = await statusRows({ root, config: local, gh });
+  assert.match(row.waitsOn, /^no \.sureship\/config\.json on release: run `npx sureship init` and merge it first, then `sureship merge 7`$/);
+});

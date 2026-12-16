@@ -154,7 +154,7 @@ export async function scenario(w) {
   await w.cli(I, 'work new makes a work item on the full path', ['work', 'new', SLUG, '--title', 'Export refunds', '--path', 'full'], { code: 0, match: /made "refund-export" on the full path/, must: true });
   const conceptRel = `.sureship/work/${SLUG}/concept.md`;
   await w.cli(I, 'work new refuses a name that is taken', ['work', 'new', SLUG, '--title', 'Export refunds', '--path', 'full'], { code: 1, match: /already exists/ });
-  await w.cli(I, 'concept ready refuses the blank concept', ['concept', 'ready', SLUG], { code: 1 });
+  await w.cli(I, 'concept ready refuses the blank concept', ['concept', 'ready', SLUG], { code: 1, match: /is not ready:[\s\S]*Problem: the section is empty/ });
   w.write(w.root, conceptRel, CONCEPT);
   await w.cli(I, 'concept ready passes the filled-in concept', ['concept', 'ready', SLUG], { code: 0 });
   await w.cli(I, '`concept confirm` refuses to run without a person at the terminal', ['concept', 'confirm', SLUG], { code: 1, match: /a person confirms the concept/ });
@@ -177,7 +177,7 @@ export async function scenario(w) {
   await w.cli(S, 'spec new writes the spec, anchored at the current commit', ['spec', 'new', SLUG], { code: 0, must: true });
   const specRel = `.sureship/work/${SLUG}/spec.md`;
   const anchor = w.git(w.root, 'rev-parse', 'HEAD');
-  await w.cli(S, 'spec check refuses the blank spec', ['spec', 'check', SLUG], { code: 1 });
+  await w.cli(S, 'spec check refuses the blank spec', ['spec', 'check', SLUG], { code: 1, match: /does not pass:[\s\S]*Objective: the section is empty/ });
   w.write(w.root, specRel, specText('Export refunds', { ...sections(anchor, '0107'), Tasks: sections(anchor, '0107').Tasks.replace('new packages/billing/src/refund-export.js', 'new packages/billing/src/refund-export.js, packages/billing/src/no-such-file.js') }));
   await w.cli(S, "spec check refuses a task path that isn't in the code at the anchor", ['spec', 'check', SLUG], { code: 1, match: /no-such-file\.js/ });
   w.write(w.root, specRel, specText('Export refunds', sections(anchor, '0107')));
@@ -189,7 +189,7 @@ export async function scenario(w) {
 
   // ---- build ---------------------------------------------------------------------------------
   const B = 'build';
-  await w.cli(B, 'build start refuses while the spec is not committed', ['build', 'start', SLUG], { code: 1 });
+  await w.cli(B, 'build start refuses while the spec is not committed', ['build', 'start', SLUG], { code: 1, match: /REFUSED[\s\S]*has changes that aren't committed/ });
   w.commitAll(w.root, 'Spec: export refunds');
   w.git(w.root, 'push', '-q', 'origin', 'main');
   await w.cli(B, 'build start makes the branch and worktree once the spec is committed', ['build', 'start', SLUG], { code: 0, must: true });
