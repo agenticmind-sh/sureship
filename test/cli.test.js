@@ -80,6 +80,9 @@ test('gates refuses a dirty tree and a checkout that is not the pull request hea
   execFileSync('git', ['checkout', '-q', '--', 'a.js'], { cwd: root });
   const gh = new FakeGitHub({ pr: pr({ headSha: 'f'.repeat(40) }) });
   await assert.rejects(runGatesCommand({ root, config: loadConfig(root), gh, number: 7, log: () => {} }), /check out the pull request's head first/);
+  // a clone with no copy of the base branch to compare with
+  await assert.rejects(runGatesCommand({ root, config: loadConfig(root), log: () => {} }), /there is no origin\/main in this clone to compare with: run `git fetch origin main`, or pass --base/);
+  await assert.rejects(runGatesCommand({ root, config: loadConfig(root), base: 'no-such-branch', log: () => {} }), /there is no commit "no-such-branch" in this clone/);
   const ok = new FakeGitHub({ pr: pr({ headSha: sha }), files: ['a.js'] });
   const r = await runGatesCommand({ root, config: loadConfig(root), gh: ok, number: 7, log: () => {} });
   assert.equal(r.evidence.sha, sha);

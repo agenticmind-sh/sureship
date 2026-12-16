@@ -88,8 +88,9 @@ Usage:
       code. hand then starts the fix, or a work item whose concept starts from the cause.
   sureship review prepare <pr>
       Gather what a fresh reviewer needs into .sureship/state/pr-<n>.context.json.
-  sureship gates [--pr <n>] [--only a,b]
-      Run the gates this change needs on the current commit and record the evidence.
+  sureship gates [--pr <n> | --base <ref>] [--only a,b]
+      Run the gates this change needs on the current commit and record the evidence. Without
+      --pr it compares with --base, or with origin/<the first guarded branch>.
   sureship review submit <pr> --verdict <file.json> [--security <result.json> | --security-none <why>]
       Check the verdict, attach the evidence, sign it and post the review on the pull request.
       --security is the result of Cloudflare's security-audit skill (its gate's --json file).
