@@ -16,8 +16,7 @@ import { rulesFileOf } from '../config.js';
 import { projectTree } from '../tree.js';
 import { gatherFacts } from '../github.js';
 import { evaluate } from '../gate.js';
-import { findVerdicts } from '../verdict.js';
-import { phaseState, phaseBranch, roundsOf, continueLine, failureSummary, signoffProblems } from '../program.js';
+import { phaseState, phaseBranch, roundCap, failureSummary, signoffProblems } from '../program.js';
 import { loadBaseConfig } from './check.js';
 import { signers } from './concept.js';
 import { runBuildStart } from './build.js';
@@ -63,8 +62,8 @@ export const programNextSchema = {
       additionalProperties: false,
       properties: {
         rounds: { type: 'integer', min: 0 },
-        findings: { type: 'array', items: { type: 'object', required: ['file', 'title', 'rounds'], properties: { file: { type: 'string' }, title: { type: 'string' }, rounds: { type: 'integer' } } } },
-        rows: { type: 'array', items: { type: 'object', required: ['id', 'rounds'], properties: { id: { type: 'string' }, rounds: { type: 'integer' }, note: { type: 'string' } } } },
+        findings: { type: 'array', items: { type: 'object', required: ['file', 'title', 'rounds'], additionalProperties: false, properties: { file: { type: 'string' }, title: { type: 'string' }, rounds: { type: 'integer' } } } },
+        rows: { type: 'array', items: { type: 'object', required: ['id', 'rounds'], additionalProperties: false, properties: { id: { type: 'string' }, rounds: { type: 'integer' }, note: { type: 'string' } } } },
         last: { type: ['string', 'null'] },
       },
     },
@@ -94,8 +93,9 @@ export async function runProgramNext(root, { slug, gh, offline = null, config: l
   if (!work) throw new Error(`no work item "${slug}"`);
   const out = { schema: 'sureship/program-next@1', slug, action: 'refused', person: true, phase: null, pr: null, command: null, where: null, waitsOn: '', phases: [], rounds: { failed: 0, max: localConfig.review?.maxRounds ?? 3 }, problems: [], notes: [] };
   const finish = (action, waitsOn, over = {}) => Object.assign(out, { action, person: PERSON_ACTIONS.has(action), waitsOn, ...over });
-  const programText = projectTree(root).read(workFile(slug, PROGRAM_FILE));
-  if (!programText) {
+  // the committed program, as `program build` reads it: an edit that isn't committed doesn't count yet
+  const programText = tryGit(['show', `HEAD:${workFile(slug, PROGRAM_FILE)}`], root);
+  if (programText == null) {
     out.problems.push(`"${slug}" has no ${PROGRAM_FILE}: a single spec is built with \`sureship build start ${slug}\``);
     return finish('refused', out.problems[0]);
   }
@@ -104,7 +104,9 @@ export async function runProgramNext(root, { slug, gh, offline = null, config: l
     out.problems.push(`this checkout is on ${here}, a build's branch: run \`sureship program next\` in the main checkout, where the program's state is kept`);
     return finish('refused', out.problems[0]);
   }
-  const listed = phaseFiles(programText.toString('utf8'));
+  const listed = phaseFiles(programText);
+  const onDisk = projectTree(root).read(workFile(slug, PROGRAM_FILE));
+  if (onDisk && onDisk.toString('utf8').trim() !== programText.trim()) out.notes.push(`${workFile(slug, PROGRAM_FILE)} has changes that aren't committed: the committed program counts`);
   const st = phaseState(listed, work);
   const merged = new Map([...st.done, ...(st.current ? [{ file: st.current, pr: st.currentPr }] : [])].map((p) => [p.file, p.pr]));
   out.phases = listed.map((file) => ({ file, state: merged.has(file) ? 'merged' : 'todo', pr: merged.get(file) ?? null }));
@@ -138,10 +140,14 @@ export async function runProgramNext(root, { slug, gh, offline = null, config: l
     return finish('pull', `${phase} is merged in #${mergedPr.number}, but this checkout doesn't have it yet: pull ${base}`, { pr: mergedPr.number, command: `git pull --ff-only origin ${base}` });
   }
   if (!open) {
-    const closed = pulls.find((p) => p.state === 'closed');
+    // a pull request closed without a merge stops the program, until a person builds the phase
+    // again: a branch that no longer holds the closed pull request's head is a new build
+    const hasBranch = tryGit(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], root) != null;
+    const rebuilt = (p) => hasBranch && Boolean(p.headSha) && tryGit(['merge-base', '--is-ancestor', p.headSha, `refs/heads/${branch}`], root) == null;
+    const closed = pulls.find((p) => p.state === 'closed' && !rebuilt(p));
     const dir = worktreeOf(root, branch);
     if (closed && !dir) return finish('closed', `#${closed.number} for ${phase} was closed without a merge: a person decides whether to build the phase again`, { pr: closed.number });
-    if (tryGit(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], root)) {
+    if (hasBranch) {
       mark(phase, 'started', null);
       if (closed) return finish('closed', `#${closed.number} for ${phase} was closed without a merge: a person decides whether to reopen it or build the phase again`, { pr: closed.number, where: dir });
       return finish('open', `${phase} to be built on ${branch} and its pull request opened`, { command: `sureship build open ${slug}`, where: dir });
@@ -160,12 +166,10 @@ export async function runProgramNext(root, { slug, gh, offline = null, config: l
   }
   out.rounds.max = config.review.maxRounds;
   const facts = await gatherFacts(gh, config, open.number, open);
-  const { verdicts, ignored } = findVerdicts(facts.comments || [], { repo: gh.repo, keys: config.reviewers.keys });
-  out.notes.push(...ignored);
-  const cont = continueLine(facts.reviews, open);
-  out.notes.push(...cont.ignored);
-  if (cont.line) out.rounds.continuedBy = cont.line.by;
-  const rounds = roundsOf(verdicts, open.number, cont.line?.at ?? 0);
+  out.notes.push(...(facts.ignored || []));
+  const rounds = roundCap(facts.verdicts || [], facts.reviews, open, out.rounds.max);
+  out.notes.push(...rounds.ignored);
+  if (rounds.continuedBy) out.rounds.continuedBy = rounds.continuedBy;
   out.rounds.failed = rounds.failed;
   const head = open.headSha;
   const latest = rounds.latest?.headSha === head ? rounds.latest : null;
@@ -174,8 +178,7 @@ export async function runProgramNext(root, { slug, gh, offline = null, config: l
   reconcile(item, { pr: open.number, headSha: head, merged: false, verdict: latest }, ctx);
   saveItem(root, item);
 
-  const capped = rounds.failed >= out.rounds.max && !(latest && latest.decision === 'ship');
-  if (capped) {
+  if (rounds.capped) {
     out.summary = failureSummary(rounds.rounds);
     const what = [...out.summary.findings.slice(0, 2).map((f) => `${f.file}: ${f.title}`), ...out.summary.rows.slice(0, 2).map((r) => `row ${r.id}`)];
     return finish('paused-rounds', `a person: ${rounds.failed} review rounds of #${open.number} asked for changes (the cap is ${out.rounds.max})${what.length ? `; still failing: ${what.join('; ')}` : ''}. To go on, a teammate adds "Sureship-Continue: <why>" to a review`, { where: dir });

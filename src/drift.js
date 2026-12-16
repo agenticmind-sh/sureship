@@ -13,7 +13,7 @@ import { PATHS } from './state.js';
 import { WORK_DIR, WORK_FILE } from './work.js';
 import { SPEC_FILE, PROGRAM_FILE, SPEC_SECTION_NAMES, PROGRAM_SECTION_NAMES, tasksOf, verificationOf, phasesOf } from './spec.js';
 import { readSections, CONCEPT_FILE, CONFIRMATION_FILE } from './concept.js';
-import { signoffTasks, phaseStem, phaseState, phasesAfter } from './program.js';
+import { signoffTasks, phaseState, phasesAfter, phaseBranch } from './program.js';
 
 const ITEM_FILE = /^\.sureship\/work\/([a-z0-9][a-z0-9-]{0,62})\//;
 // a build's branch, or a program phase's: sureship/<name>/<phase>
@@ -218,7 +218,7 @@ export async function readPull(gh, pr, files, opts = {}) {
   const headPhase = typeof atHead?.build?.phase === 'string' ? atHead.build.phase : null;
   const now = await readSpec(head, slug, { phase: headPhase });
   const before = atBase ? await readSpec(base, slug) : null;
-  if (now?.file?.endsWith(`/${PROGRAM_FILE}`)) problems.push(...phaseProblems({ slug, now, headPhase, atHead, atBase, branchPhase: slug === fromBranch ? branch?.[2] ?? null : null }));
+  if (now?.file?.endsWith(`/${PROGRAM_FILE}`)) problems.push(...phaseProblems({ slug, now, headPhase, atHead, atBase, headRef: pr.headRef || '' }));
   else if (headPhase) problems.push(`${rel} says this pull request builds ${headPhase}, but "${slug}" has no ${PROGRAM_FILE}`);
   else if (slug === fromBranch && branch?.[2]) problems.push(`the branch is for a phase (${branch[2]}), but "${slug}" is built from one ${SPEC_FILE}: its branch is sureship/${slug}`);
   const headPlan = await planTexts(head, slug, now);
@@ -246,7 +246,7 @@ export async function readPull(gh, pr, files, opts = {}) {
  * The problems of a program's pull request: it builds one phase, the next one the base hasn't
  * built, on that phase's branch, and its record of the phases before it is the base's.
  */
-function phaseProblems({ slug, now, headPhase, atHead, atBase, branchPhase }) {
+function phaseProblems({ slug, now, headPhase, atHead, atBase, headRef }) {
   const rel = `${WORK_DIR}/${slug}/${WORK_FILE}`;
   if (!headPhase) return [`"${slug}" is a program: each phase is built in a pull request of its own, started with \`sureship program build ${slug}\``];
   const out = [];
@@ -258,7 +258,9 @@ function phaseProblems({ slug, now, headPhase, atHead, atBase, branchPhase }) {
       : `this pull request builds ${headPhase}, but the base has already built every phase of the program`);
   }
   if (JSON.stringify(atHead.phases ?? []) !== JSON.stringify(phasesAfter(atBase))) out.push(`${rel} lists the phases built before this one differently from the base: a phase's pull request can't change what earlier phases did`);
-  if (branchPhase !== null && branchPhase !== phaseStem(headPhase)) out.push(`the branch is for phase ${branchPhase}, but ${rel} says it builds ${headPhase}`);
+  // the phase's own branch, so `program next` and `program build` find its pull request
+  const want = phaseBranch(slug, headPhase);
+  if (headRef !== want) out.push(`the branch is ${headRef || 'unknown'}, but ${rel} says this pull request builds ${headPhase}, whose branch is ${want}`);
   return out;
 }
 

@@ -370,11 +370,12 @@ is one pull request, built, reviewed and merged before the next starts.
   verification rows.
 - The drift check holds the pull request to its phase: the phase must be the next one the base
   hasn't merged, the list of earlier phases must match the base, and the branch must name the
-  phase. Only the phase's paths, gates and rows count.
+  phase (`sureship/<name>/<phase>`). Only the phase's paths, gates and rows count, and the
+  review context names the phase and the tasks a person signs off.
 - A program's merge stage holds only once its last phase is merged.
 
 **Review rounds.** Each signed verdict on a new commit of a phase's pull request is a round.
-When `review.maxRounds` rounds have asked for changes and the latest isn't `ship`, the program
+When `review.maxRounds` rounds have asked for changes, the program
 pauses (`paused-rounds`) with what keeps failing: findings raised in more than one round, and
 verification rows failed in more than one. A teammate who can write to the repo (not the
 author, not a bot) lets it go on by adding a line to a review on the pull request:
@@ -383,7 +384,9 @@ author, not a bot) lets it go on by adding a line to a review on the pull reques
 Sureship-Continue: the refund rule was unclear in the spec; it is fixed now
 ```
 
-Rounds are counted again from that line.
+Rounds are counted again from that line. The cap holds in the `sureship/verdict` check and
+`sureship merge` too: a phase that reached it can't merge on a later clean review alone. Rounds
+are placed in time by when GitHub got the verdict comment.
 
 **Exit gates a person signs off.** A task whose gate starts with `sign-off:` is checked by a
 person, not a test:
@@ -403,6 +406,7 @@ Sureship-Signoff T2: read the email, the wording is right
 ```
 
 A new commit needs the sign-off again. `program next` says `paused-signoff` while one is missing.
+A single spec's build can use a `sign-off:` gate the same way.
 
 ### The build
 

@@ -7,7 +7,7 @@ import { filterFiles } from './glob.js';
 import { countFindings } from './verdict.js';
 import { short } from './state.js';
 import { acceptances, auditProblems } from './security.js';
-import { signoffProblems } from './program.js';
+import { signoffProblems, roundCap, capProblem } from './program.js';
 
 export const SKIP_REASON_RE = /^[ \t>*-]*sureship-skip-reason:[ \t]*(\S.*)$/im;
 
@@ -120,6 +120,14 @@ export function evaluate(config, facts, opts = {}) {
     const signed = signoffProblems(drift.spec, reviews, pr);
     problems.push(...signed.problems);
     notes.push(...signed.notes);
+  }
+  if (drift?.spec?.phase) {
+    // a program phase: past review.maxRounds rounds of changes, only a teammate's continue line goes on
+    const max = config.review.maxRounds;
+    const cap = roundCap(facts.verdicts || [], reviews, pr, max);
+    const p = capProblem(cap, max, pr.number);
+    if (p) problems.push(p);
+    if (cap.continuedBy) notes.push(`the round cap was lifted by ${cap.continuedBy}`);
   }
 
   // GitHub lists at most 3000 changed files: past that, a sensitive path or a plan change could hide

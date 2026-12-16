@@ -103,7 +103,9 @@ export function continueLine(reviews, pr) {
   return { line: best, ignored };
 }
 
-const verdictTime = (v) => Date.parse(v.verdict.createdAt || '') || Date.parse(v.comment?.created_at || '') || 0;
+// GitHub's time for the comment first: the continue line is placed by GitHub's time too, and the
+// reviewer's own clock may be wrong
+const verdictTime = (v) => Date.parse(v.comment?.created_at || '') || Date.parse(v.verdict.createdAt || '') || 0;
 
 /**
  * The review rounds of one pull request: the signed verdicts for it, oldest first, each commit
@@ -119,6 +121,24 @@ export function roundsOf(verdicts, prNumber, since = 0) {
   }
   const rounds = [...byCommit.values()];
   return { rounds, failed: rounds.filter((v) => v.decision !== 'ship').length, latest: rounds.at(-1) ?? null };
+}
+
+/**
+ * The round cap of a program phase's pull request: the rounds after the latest continue line from
+ * a teammate, and whether `max` of them asked for changes. Once capped, a later `ship` doesn't lift
+ * it: only a teammate's `Sureship-Continue:` line does.
+ * Returns { rounds, failed, latest, capped, continuedBy, ignored }.
+ */
+export function roundCap(verdicts, reviews, pr, max) {
+  const cont = continueLine(reviews, pr);
+  const r = roundsOf(verdicts, pr.number, cont.line?.at ?? 0);
+  return { ...r, capped: r.failed >= max, continuedBy: cont.line?.by ?? null, ignored: cont.ignored };
+}
+
+/** The gate's problem for a capped phase, or null. */
+export function capProblem(cap, max, number) {
+  if (!cap.capped) return null;
+  return `${cap.failed} review round${cap.failed === 1 ? '' : 's'} of #${number} asked for changes (the cap is ${max}): a person looks at what keeps failing, and a teammate who can write to the repo adds "Sureship-Continue: <why>" to a review to go on`;
 }
 
 /**

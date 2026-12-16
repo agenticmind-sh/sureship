@@ -144,9 +144,11 @@ export function listWork(root, { tree = projectTree(root), onError } = {}) {
  * The work item that holds pull request `number`, if any. A broken record elsewhere doesn't
  * block an unrelated pull request, but a broken record that may be this one does.
  */
-export function workForPr(root, number, tree = projectTree(root)) {
+export function workForPr(root, number, tree = projectTree(root), { phases = false } = {}) {
   const broken = [];
-  const found = listWork(root, { tree, onError: (slug, e) => broken.push({ slug, e }) }).find((w) => w.pr === number) || null;
+  const all = listWork(root, { tree, onError: (slug, e) => broken.push({ slug, e }) });
+  // with phases, an earlier phase's pull request of a program counts too (the QA checklist)
+  const found = all.find((w) => w.pr === number) || (phases && all.find((w) => (w.phases || []).some((p) => p.pr === number))) || null;
   if (found) return found;
   for (const { slug, e } of broken) {
     if (mayHoldPr(tree, slug, number)) throw new Error(`work item "${slug}" may hold #${number}, but its record can't be read: ${e.message}`);
@@ -390,7 +392,7 @@ function stageWait(stage, item, work, ctx) {
     }
     case 'build':
       if (!slug) waitsOn = 'a pull request';
-      else if (item.phasesLeft) waitsOn = `the program's phases, one pull request each: \`sureship program next ${slug}\` says the next step`;
+      else if (item.phasesLeft?.length) waitsOn = `the program's phases, one pull request each: \`sureship program next ${slug}\` says the next step`;
       else if (work.build) waitsOn = `the build on ${work.build.branch} to open its pull request: \`sureship build open ${slug}\` in its worktree`;
       else waitsOn = `the build to start: \`sureship build start ${slug}\` (once started, its record is on branch sureship/${slug}: run status in its worktree)`;
       break;

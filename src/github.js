@@ -395,8 +395,9 @@ export async function gatherFacts(gh, config, number, pr) {
   pr ||= await gh.getPR(number);
   const [files, comments, listed] = await Promise.all([gh.listFiles(number), gh.listComments(number), gh.listReviews(number)]);
   const reviews = await withWriters(gh, listed);
-  const { findVerdict } = await import('./verdict.js');
+  const { findVerdict, findVerdicts } = await import('./verdict.js');
   const { verdict, comment, ignored, rejected } = findVerdict(comments, { repo: gh.repo, keys: config.reviewers.keys });
+  const { verdicts } = findVerdicts(comments, { repo: gh.repo, keys: config.reviewers.keys });
   const { driftOfPull } = await import('./drift.js');
   let drift;
   try {
@@ -404,5 +405,5 @@ export async function gatherFacts(gh, config, number, pr) {
   } catch (e) {
     drift = { spec: null, findings: [], problems: [`couldn't read the spec this pull request is built from: ${e.message}`], signoff: [], notes: [] };
   }
-  return { pr, files, comments, verdict, verdictComment: comment, ignored, rejected, reviews, drift };
+  return { pr, files, comments, verdict, verdicts, verdictComment: comment, ignored, rejected, reviews, drift };
 }

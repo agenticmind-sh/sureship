@@ -61,7 +61,7 @@ class RepoGitHub {
     return git(this.root, 'rev-parse', `refs/heads/${p.headRef}`);
   }
   view(p) {
-    return { ...p, headSha: p.merged ? p.headSha : this.head(p) };
+    return { ...p, headSha: p.state === 'open' ? this.head(p) : p.headSha };
   }
   async repoInfo() {
     return { default_branch: 'main', full_name: REPO };
@@ -348,7 +348,7 @@ test('the drift check holds a phase to its order and to the record of the phases
   assert.deepEqual(d.problems, [
     'this pull request builds phases/02-refund.md, but the next phase of the program on the base is phases/01-api.md: phases are built in the order program.md lists them',
     '.sureship/work/cancel-order/work.json lists the phases built before this one differently from the base: a phase\'s pull request can\'t change what earlier phases did',
-    'the branch is for phase 01-api, but .sureship/work/cancel-order/work.json says it builds phases/02-refund.md',
+    'the branch is sureship/cancel-order/01-api, but .sureship/work/cancel-order/work.json says this pull request builds phases/02-refund.md, whose branch is sureship/cancel-order/02-refund',
   ]);
   // a program's pull request with no phase in its record
   writeFileSync(join(wt, ITEM, 'work.json'), JSON.stringify({ ...w, build: { ...w.build, phase: undefined } }, null, 2));
@@ -376,4 +376,153 @@ test('program next and build through the CLI: JSON, exit codes, and status', asy
   const item = itemForWork(root, loadWork(root, SLUG), ctx);
   assert.match(describeItem(item, loadWork(root, SLUG), ctx).waitsOn, /`sureship program next cancel-order` says the next step/);
   assert.ok(readFileSync(join(root, ITEM, 'program.md'), 'utf8').includes('phases/02-refund.md'));
+});
+
+test('the round cap holds after a clean review, in program next and in the merge gate, until a teammate lifts it', async () => {
+  const { root } = await programReady();
+  const gh = new RepoGitHub(root);
+  const { gatherFacts } = await import('../src/github.js');
+  const { loadBaseConfig } = await import('../src/commands/check.js');
+  const s1 = await runProgramBuild(root, { slug: SLUG, gh, config: CONFIG, env: ENV, now: NOW });
+  const wt = s1.worktree;
+  writeFileSync(join(wt, 'src/orders/cancel.js'), 'export const cancel = () => 0;\n');
+  commitAll(wt, 'cancel');
+  await runBuildOpen(wt, { slug: SLUG, gh, config: CONFIG, env: ENV, push });
+  for (let i = 1; i <= 3; i++) {
+    gh.review(40, failing(), `2026-12-15T1${i}:00:00Z`);
+    writeFileSync(join(wt, 'src/orders/cancel.js'), `export const cancel = () => ${i};\n`);
+    commitAll(wt, `fix ${i}`);
+  }
+  // a clean review of the next commit doesn't lift the cap
+  gh.review(40, { verification: [{ id: 'V1', result: 'pass' }] }, '2026-12-15T14:00:00Z');
+  let r = await next(root, gh);
+  assert.deepEqual([r.action, r.rounds.failed], ['paused-rounds', 3]);
+  const gate = async () => {
+    const pr = await gh.getPR(40);
+    const { config } = await loadBaseConfig(gh, 'main');
+    return evaluate(config, await gatherFacts(gh, config, 40, pr), { strict: true });
+  };
+  let g = await gate();
+  assert.equal(g.ok, false);
+  assert.ok(g.problems.includes('3 review rounds of #40 asked for changes (the cap is 3): a person looks at what keeps failing, and a teammate who can write to the repo adds "Sureship-Continue: <why>" to a review to go on'), g.problems.join('\n'));
+  // refusals: a bot, someone who can't write, a dismissed review, the author
+  gh.perms.eve = 'read';
+  gh.says(40, 'ana', 'Sureship-Continue: bot says go', { at: '2026-12-15T15:00:00Z' });
+  gh.reviews[40].at(-1).userType = 'Bot';
+  gh.says(40, 'eve', 'Sureship-Continue: let me', { at: '2026-12-15T15:01:00Z' });
+  gh.says(40, 'ana', 'Sureship-Continue: dismissed', { at: '2026-12-15T15:02:00Z', state: 'DISMISSED' });
+  gh.says(40, 'dev', 'Sureship-Continue: mine', { at: '2026-12-15T15:03:00Z' });
+  r = await next(root, gh);
+  assert.equal(r.action, 'paused-rounds');
+  assert.equal(r.notes.filter((n) => /Sureship-Continue doesn't count/.test(n)).length, 4, r.notes.join('\n'));
+  assert.equal((await gate()).ok, false);
+  // a teammate's line lifts it; the clean review before the line doesn't count, so review again
+  gh.says(40, 'ana', 'Sureship-Continue: the spec was unclear, fixed', { at: '2026-12-15T15:10:00Z' });
+  r = await next(root, gh);
+  assert.deepEqual([r.action, r.rounds.failed, r.rounds.continuedBy], ['review', 0, 'ana']);
+  gh.review(40, { verification: [{ id: 'V1', result: 'pass' }] }, '2026-12-15T16:00:00Z');
+  r = await next(root, gh);
+  assert.equal(r.action, 'merge', r.problems.join('\n'));
+  g = await gate();
+  assert.equal(g.ok, true, g.problems.join('\n'));
+  assert.ok(g.notes.includes('the round cap was lifted by ana'));
+});
+
+test('program next: plan before the spec check, blocked at the gate, closed without a merge, and a rebuilt phase', async () => {
+  // the program's spec check hasn't passed: the plan comes first
+  const early = await buildReady({ spec: false });
+  mkdirSync(join(early.root, ITEM, 'phases'), { recursive: true });
+  writeFileSync(join(early.root, ITEM, 'program.md'), '# p\n\n## Phases\n\n- phases/01-api.md: x\n');
+  commitAll(early.root, 'program');
+  const plan = await next(early.root, new RepoGitHub(early.root));
+  assert.deepEqual([plan.action, plan.person, plan.command], ['plan', true, 'sureship status']);
+
+  const { root } = await programReady();
+  const gh = new RepoGitHub(root);
+  // an uncommitted edit to program.md doesn't count yet
+  writeFileSync(join(root, ITEM, 'program.md'), readFileSync(join(root, ITEM, 'program.md'), 'utf8') + '\nEdited.\n');
+  let r = await next(root, gh);
+  assert.ok(r.notes.includes('.sureship/work/cancel-order/program.md has changes that aren\'t committed: the committed program counts'));
+  git(root, 'checkout', '--', ITEM);
+  const s1 = await runProgramBuild(root, { slug: SLUG, gh, config: CONFIG, env: ENV, now: NOW });
+  const wt = s1.worktree;
+  // started, not opened: starting again refuses
+  const again = await runProgramBuild(wt, { slug: SLUG, gh, config: CONFIG, env: ENV, now: NOW });
+  assert.ok(again.problems.some((p) => /phase phases\/01-api\.md already started on sureship\/cancel-order\/01-api/.test(p)), again.problems.join('\n'));
+  writeFileSync(join(wt, 'src/orders/cancel.js'), 'x\n');
+  commitAll(wt, 'cancel');
+  await runBuildOpen(wt, { slug: SLUG, gh, config: CONFIG, env: ENV, push });
+  // the record names #40, which isn't merged
+  const open = await runProgramBuild(wt, { slug: SLUG, gh, config: CONFIG, env: ENV, now: NOW });
+  assert.ok(open.problems.some((p) => /phase phases\/01-api\.md is pull request #40, which isn't merged yet/.test(p)), open.problems.join('\n'));
+  // a clean review that misses a verification row: the gate blocks it
+  gh.review(40, { verification: [] }, '2026-12-15T11:00:00Z');
+  r = await next(root, gh);
+  assert.deepEqual([r.action, r.person], ['blocked', true]);
+  assert.match(r.problems.join('\n'), /V1/);
+  // closed without a merge, with the branch still here
+  Object.assign(gh.pulls[0], { headSha: gh.head(gh.pulls[0]), state: 'closed' });
+  r = await next(root, gh);
+  assert.deepEqual([r.action, r.pr, r.where], ['closed', 40, wt]);
+  assert.match(r.waitsOn, /reopen it or build the phase again/);
+  // the worktree removed, the branch kept
+  git(root, 'worktree', 'remove', '--force', wt);
+  r = await next(root, gh);
+  assert.deepEqual([r.action, r.where], ['closed', null]);
+  assert.match(r.waitsOn, /a person decides whether to build the phase again/);
+  // the person builds it again: the old pull request's commits aren't on the new branch
+  git(root, 'branch', '-D', 'sureship/cancel-order/01-api');
+  const rebuilt = await runProgramBuild(root, { slug: SLUG, gh, config: CONFIG, env: ENV, now: NOW });
+  assert.equal(rebuilt.ok, true, rebuilt.problems.join('\n'));
+  r = await next(root, gh);
+  assert.deepEqual([r.action, r.command], ['open', 'sureship build open cancel-order']);
+});
+
+test('the drift check refuses a phase the program doesn\'t list, and one past the last', async () => {
+  const { runDrift } = await import('../src/commands/drift.js');
+  const { root } = await programReady();
+  const gh = new RepoGitHub(root);
+  const s1 = await runProgramBuild(root, { slug: SLUG, gh, config: CONFIG, env: ENV, now: NOW });
+  const wt = s1.worktree;
+  writeFileSync(join(wt, 'src/orders/cancel.js'), 'x\n');
+  commitAll(wt, 'cancel');
+  await runBuildOpen(wt, { slug: SLUG, gh, config: CONFIG, env: ENV, push });
+  const w = loadWork(wt, SLUG);
+  const rec = (o) => {
+    writeFileSync(join(wt, ITEM, 'work.json'), JSON.stringify({ ...w, ...o, build: { ...w.build, ...(o.build || {}) } }, null, 2));
+    commitAll(wt, 'record');
+  };
+  rec({ build: { phase: 'phases/09-none.md' } });
+  assert.ok((await runDrift(gh, 40)).problems.includes('.sureship/work/cancel-order/work.json says this pull request builds phases/09-none.md, which program.md doesn\'t list'));
+  // the base has every phase: the record on main says the last is merged
+  git(root, 'checkout', '-q', 'main');
+  const base = loadWork(root, SLUG);
+  writeFileSync(join(root, ITEM, 'work.json'), JSON.stringify({ ...base, pr: 39, build: { ...w.build, branch: 'sureship/cancel-order/02-refund', phase: 'phases/02-refund.md' }, phases: [{ file: 'phases/01-api.md', pr: 38 }] }, null, 2));
+  const bad = validate(JSON.parse(readFileSync(join(root, ITEM, 'work.json'), 'utf8')), workSchema);
+  if (bad.length) throw new Error(bad.join('; '));
+  commitAll(root, 'every phase merged');
+  git(wt, 'merge', '-q', '-X', 'ours', '-m', 'base', 'main');
+  rec({ build: { phase: 'phases/02-refund.md' }, phases: [{ file: 'phases/01-api.md', pr: 38 }, { file: 'phases/02-refund.md', pr: 39 }] });
+  assert.ok((await runDrift(gh, 40)).problems.includes('this pull request builds phases/02-refund.md, but the base has already built every phase of the program'));
+});
+
+test('the drift check refuses a phase on a single spec, and a phase branch for a single spec', async () => {
+  const { runDrift } = await import('../src/commands/drift.js');
+  const { root, worktree } = await buildReady();
+  const gh = new RepoGitHub(root);
+  const s = await runBuildStart(root, { slug: SLUG, gh, config: CONFIG, env: ENV, now: NOW });
+  const wt = s.worktree ?? worktree;
+  writeFileSync(join(wt, 'src/orders/cancel.js'), 'x\n');
+  commitAll(wt, 'cancel');
+  await runBuildOpen(wt, { slug: SLUG, gh, config: CONFIG, env: ENV, push });
+  const w = loadWork(wt, SLUG);
+  writeFileSync(join(wt, ITEM, 'work.json'), JSON.stringify({ ...w, build: { ...w.build, phase: 'phases/01-api.md' } }, null, 2));
+  commitAll(wt, 'phase');
+  assert.ok((await runDrift(gh, 40)).problems.includes('.sureship/work/cancel-order/work.json says this pull request builds phases/01-api.md, but "cancel-order" has no program.md'));
+  writeFileSync(join(wt, ITEM, 'work.json'), JSON.stringify(w, null, 2));
+  commitAll(wt, 'no phase');
+  git(wt, 'branch', '-m', 'sureship/cancel-order', 'sureship/x/01-api');
+  git(root, 'branch', 'sureship/cancel-order/01-api', 'sureship/x/01-api');
+  gh.pulls[0].headRef = 'sureship/cancel-order/01-api';
+  assert.ok((await runDrift(gh, 40)).problems.includes('the branch is for a phase (01-api), but "cancel-order" is built from one spec.md: its branch is sureship/cancel-order'));
 });

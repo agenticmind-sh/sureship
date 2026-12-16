@@ -353,7 +353,7 @@ export async function collectRelease({ root, gh = null, since, to = 'HEAD', vers
     }
     let work = null;
     try {
-      work = workForPr(root, p.number)?.slug || null;
+      work = workForPr(root, p.number, undefined, { phases: true })?.slug || null;
     } catch {
       work = null; // a broken work record doesn't stop the checklist; status reports it
     }
