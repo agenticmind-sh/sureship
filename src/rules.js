@@ -248,6 +248,37 @@ export function renderRulesFile(bodies, reviewPart) {
   return `# Rules for this project\n\n${UNCONFIRMED_LINE}\n\n${INTRO}\n\n${renderHouseSections(bodies)}\n${reviewPart.trim()}\n`;
 }
 
+/** The index of the line in lines[from, to) that is the placeholder outside any comment, or -1. */
+function placeholderLine(lines, from, to, placeholder) {
+  let inComment = false;
+  for (let i = from; i < to; i++) {
+    let rest = lines[i];
+    let outside = '';
+    while (rest) {
+      if (inComment) {
+        const end = rest.indexOf('-->');
+        if (end === -1) rest = '';
+        else {
+          rest = rest.slice(end + 3);
+          inComment = false;
+        }
+      } else {
+        const open = rest.indexOf('<!--');
+        if (open === -1) {
+          outside += rest;
+          rest = '';
+        } else {
+          outside += rest.slice(0, open);
+          rest = rest.slice(open + 4);
+          inComment = true;
+        }
+      }
+    }
+    if (outside.trim() === placeholder && outside.trim() === lines[i].trim()) return i;
+  }
+  return -1;
+}
+
 /** What a section says before anyone wrote in it. */
 export function placeholderFor(name) {
   return `${TO_FILL}: ${HOUSE_SECTIONS.find((s) => s.name === name).holds}`;
@@ -255,8 +286,9 @@ export function placeholderFor(name) {
 
 /**
  * Add the house-rule sections an existing rule file is missing, at the top, keeping every
- * line that is there. A section that still holds only the placeholder plain `init` wrote is
- * filled from `bodies` where it has one; a section anyone wrote in is never touched.
+ * line that is there. A section that still holds only the placeholder `init` or the template
+ * wrote (comments aside) has that one line replaced from `bodies` where it has one, and keeps
+ * its comments; a section anyone wrote in outside a comment is never touched.
  * Keeps the file's line endings. Returns { text, added: [names], filled: [names] }.
  */
 export function addHouseSections(text, bodies) {
@@ -273,7 +305,10 @@ export function addHouseSections(text, bodies) {
     if (visible(parsed.sections[name]) !== placeholderFor(name)) continue;
     const from = sc.heads[k] + 1;
     const to = k + 1 < sc.heads.length ? sc.heads[k + 1] : lines.length;
-    lines.splice(from, to - from, '', ...String(bodies[name]).trim().split('\n'), '');
+    // replace the placeholder line alone: every comment, the template's and a person's, stays
+    const at = placeholderLine(lines, from, to, placeholderFor(name));
+    if (at === -1) continue;
+    lines.splice(at, 1, ...String(bodies[name]).trim().split('\n'));
     filled.unshift(name);
   }
   const missing = SECTION_NAMES.filter((n) => parsed.sections[n] == null);
@@ -309,7 +344,11 @@ export function reviewRuleNotes(text) {
   for (const s of sections) {
     if (s.name.toLowerCase() !== 'rules') continue;
     // code blocks and comments are no rules: blank the one, drop the other, then read the list
-    const body = visible(s.lines.map((line, k) => (sc.inFence[s.start + 1 + k] ? '' : line)).join('\n'));
+    const body = s.lines
+      .map((line, k) => (sc.inFence[s.start + 1 + k] ? '' : line))
+      .join('\n')
+      .replace(/<!--[\s\S]*?(-->|$)/g, (c) => c.replace(/[^\n]/g, ''))
+      .replace(/^[ \t]+/gm, (lead) => lead.replace(/ {0,3}\t/g, '    ')); // tabs to 4-column stops
     const items = [];
     let open = null; // the item being read: { lines, indent } where indent is where its text starts
     let blank = false;
@@ -320,12 +359,13 @@ export function reviewRuleNotes(text) {
         blank = true;
         continue;
       }
-      if (/^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(line) || /^ {0,3}#/.test(line)) {
+      if (/^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(line) || /^ {0,3}#{1,6}([ \t]|$)/.test(line)) {
         open = null; // a thematic break or a heading ends the list
       } else if (open && indent >= open.indent) {
         open.lines.push(line); // a nested item or a continuation belongs to the item it is under
       } else if (marker) {
-        open = { lines: [line], indent: marker[1].length + marker[2].length + marker[3].length };
+        // five spaces or more after the marker: the text starts one space after it (the rest is code)
+        open = { lines: [line], indent: marker[1].length + marker[2].length + (marker[3].length > 4 ? 1 : marker[3].length) };
         items.push(open.lines);
       } else if (open && !blank) {
         open.lines.push(line); // a lazy continuation of the item's paragraph

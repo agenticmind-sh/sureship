@@ -298,11 +298,17 @@ async function main(argv) {
           if (typeof args[name] !== 'string') throw new Error(`--${name} needs a value`);
           return args[name];
         };
+        let reads = null;
+        try {
+          reads = rulesFileOf(root);
+        } catch {
+          reads = null; // a broken config is for `sureship doctor`; the template still writes
+        }
         const r = runRulesTemplate(root, { example: value('example'), out: value('out') });
         if (r.wrote) {
           const lines = [`sureship rules: wrote ${r.source} to ${r.wrote} (from the project's root).`];
           lines.push(r.source.startsWith('examples/') ? 'It is an example: rewrite every section for this project before anyone confirms it.' : 'Fill in every section marked (to fill in), then a person runs `sureship rules confirm`.');
-          if (r.wrote !== rulesFileOf(root)) lines.push(`Sureship reads ${rulesFileOf(root)}: to use this file, set "rules": "${r.wrote}" in .sureship/config.json.`);
+          if (r.wrote !== reads) lines.push(`${reads ? `Sureship reads ${reads}: to` : 'To'} use this file, set "rules": "${r.wrote}" in .sureship/config.json.`);
           console.log(lines.join('\n'));
         }
         else process.stdout.write(r.text);

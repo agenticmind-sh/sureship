@@ -173,3 +173,31 @@ test('the note on a rule with no reason reads lists the way markdown does', () =
   assert.match(notes('Some words first.\n\n  - Two.')[0] ?? '', /^Rules: "Two\."/, 'an indented marker is stripped too');
   assert.equal(notes('1. First.\r\n2) Second, because.').length, 1);
 });
+
+test("init keeps a person's comments when it fills a placeholder, and the list reader counts columns", () => {
+  const note = '<!-- TODO(ana): Go 1.25 and Postgres 16, ask about CI -->';
+  const mine = TEMPLATE.replace(placeholderFor('Stack'), `${placeholderFor('Stack')}\n${note}`);
+  const r = addHouseSections(mine, { Stack: '- Go 1.25' });
+  assert.deepEqual(r.filled, ['Stack']);
+  assert.ok(r.text.includes(note), 'the comment stays');
+  assert.equal(visible(parseRules(r.text).sections.Stack), '- Go 1.25');
+  assert.ok(!r.text.includes(placeholderFor('Stack')));
+  // a placeholder written inside a comment only is no placeholder line: nothing replaced
+  const hidden = TEMPLATE.replace(placeholderFor('Naming'), `<!-- ${placeholderFor('Naming')} -->`);
+  assert.equal(addHouseSections(hidden, { Naming: 'x' }).filled.includes('Naming'), false);
+  const notes = (list) => reviewRuleNotes(`# Rules\n\n## Rules\n\n${list}\n`);
+  assert.deepEqual(notes('- Rule.\n\n\tWhy: a tab is four columns.'), []);
+  assert.deepEqual(notes('-     Rule. Why: x.\n  - child'), [], 'five spaces after a marker: the text starts one after it');
+  assert.deepEqual(notes('- Fixes the bug in\n#123 because the id was wrong.'), [], 'a # that is no heading continues the item');
+  assert.deepEqual(notes('    - code, not a rule'), [], 'an indented first line is code');
+});
+
+test('a broken config never stops the template from being written', () => {
+  const root = project();
+  mkdirSync(join(root, '.sureship'));
+  writeFileSync(join(root, '.sureship/config.json'), '{ not json');
+  const r = spawnSync(process.execPath, [BIN, 'rules', 'template', '--out', 'docs/r.md'], { cwd: root, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /To use this file, set "rules": "docs\/r\.md"/);
+  assert.ok(existsSync(join(root, 'docs/r.md')));
+});
