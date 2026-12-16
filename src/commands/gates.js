@@ -5,7 +5,7 @@
 import { writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { runGates } from '../evidence.js';
-import { headSha, isDirty, changedFiles } from '../git.js';
+import { headSha, isDirty, changedFiles, tryGit } from '../git.js';
 import { short } from '../state.js';
 
 export function evidencePath(root, number) {
@@ -21,7 +21,18 @@ export async function runGatesCommand({ root, config, gh, number, base, only, lo
     if (pr.headSha !== sha) throw new Error(`this checkout is at ${short(sha)}, but #${number} is at ${short(pr.headSha)}: check out the pull request's head first`);
     files = await gh.listFiles(number);
   } else {
-    files = changedFiles(base || `origin/${config.baseBranches[0]}`, root);
+    const ref = base || `origin/${config.baseBranches[0]}`;
+    // a clone that never fetched the base branch has nothing to compare with: say so plainly
+    if (!tryGit(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], root)) {
+      throw new Error(base
+        ? `there is no commit "${base}" in this clone to compare with: pass a branch or commit that exists`
+        : `there is no ${ref} in this clone to compare with: run \`git fetch origin ${config.baseBranches[0]}\`, or pass --base <branch or commit>`);
+    }
+    // a shallow clone (CI's usual depth of 1) has the branch but not the commit both grew from
+    if (!tryGit(['merge-base', ref, 'HEAD'], root)) {
+      throw new Error(`this clone has no commit that ${ref} and HEAD share, so the changed files can't be worked out: fetch more history (\`git fetch --unshallow\`, or fetch-depth: 0 in GitHub Actions)`);
+    }
+    files = changedFiles(ref, root);
   }
   log(`sureship gates: ${files.length} changed file(s) at ${short(sha)}`);
   const evidence = runGates(config, files, {

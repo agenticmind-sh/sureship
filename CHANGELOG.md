@@ -12,6 +12,10 @@
 - `sureship status` says what a reviewed pull request still waits on before the merge, such as
   a person's approval on a sensitive path, going by the base branch's settings as `merge`
   does, instead of only `sureship merge`.
+- `sureship gates` with no `--pr` says plainly when the clone has no copy of the base branch to
+  compare with (run `git fetch origin main`, or pass `--base`), or when a shallow clone lacks
+  the commit both share (`git fetch --unshallow`), instead of a raw git error. `--base` is in
+  the help, and `--pr` with `--base` is refused.
 - `SURESHIP_DEBUG=1` prints the stack of an error that is a bug in Sureship itself (a
   TypeError, ReferenceError or RangeError), for a bug report. The evals set it, so a crash
   never passes for a refusal.
