@@ -7,6 +7,7 @@ import { filterFiles } from './glob.js';
 import { countFindings } from './verdict.js';
 import { short } from './state.js';
 import { acceptances, auditProblems } from './security.js';
+import { signoffProblems } from './program.js';
 
 export const SKIP_REASON_RE = /^[ \t>*-]*sureship-skip-reason:[ \t]*(\S.*)$/im;
 
@@ -115,6 +116,10 @@ export function evaluate(config, facts, opts = {}) {
     problems.push(...(drift.problems || []).map((p) => `spec: ${p}`));
     for (const f of drift.findings || []) problems.push(`drift: ${f.title}`);
     notes.push(...(drift.notes || []));
+    // an exit gate that isn't code: a person signs it off on the head commit
+    const signed = signoffProblems(drift.spec, reviews, pr);
+    problems.push(...signed.problems);
+    notes.push(...signed.notes);
   }
 
   // GitHub lists at most 3000 changed files: past that, a sensitive path or a plan change could hide

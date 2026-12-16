@@ -4,6 +4,7 @@
 
 import { execFileSync } from 'node:child_process';
 import { hasAcceptance } from './security.js';
+import { hasSignoff, hasContinue } from './program.js';
 
 export class GitHubError extends Error {
   constructor(method, path, status, message) {
@@ -159,6 +160,13 @@ export class GitHub {
     const owner = this.repo.split('/')[0];
     const list = await this.request('GET', this.r(`/pulls?state=open&head=${encodeURIComponent(`${owner}:${branch}`)}&per_page=1`));
     return list?.length ? normalizePR(list[0]) : null;
+  }
+
+  /** Every pull request from `branch` in this repository, open, closed or merged, newest first. */
+  async findPulls(branch) {
+    const owner = this.repo.split('/')[0];
+    const list = await this.request('GET', this.r(`/pulls?state=all&head=${encodeURIComponent(`${owner}:${branch}`)}&per_page=20`));
+    return (list || []).map((p) => ({ ...normalizePR(p), merged: Boolean(p.merged_at) }));
   }
 
   /** Replace a pull request's body. */
@@ -370,7 +378,8 @@ export async function withWriters(gh, reviews) {
   const out = [];
   for (const r of reviews) {
     // an approval signs off; an acceptance of a security finding counts only from a teammate too
-    if ((r.state !== 'APPROVED' && !hasAcceptance(r)) || !r.login) {
+    // so do a sign-off of an exit gate and a line that lifts the cap on review rounds (src/program.js)
+    if ((r.state !== 'APPROVED' && !hasAcceptance(r) && !hasSignoff(r) && !hasContinue(r)) || !r.login) {
       out.push(r);
       continue;
     }
@@ -395,5 +404,5 @@ export async function gatherFacts(gh, config, number, pr) {
   } catch (e) {
     drift = { spec: null, findings: [], problems: [`couldn't read the spec this pull request is built from: ${e.message}`], signoff: [], notes: [] };
   }
-  return { pr, files, verdict, verdictComment: comment, ignored, rejected, reviews, drift };
+  return { pr, files, comments, verdict, verdictComment: comment, ignored, rejected, reviews, drift };
 }

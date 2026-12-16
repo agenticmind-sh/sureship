@@ -325,10 +325,18 @@ test('a program\'s phases give the paths and rows, and a broken phase list is a 
   const gh = specced({ files: ['src/orders/cancel.js', 'src/ui/button.js', 'src/other.js'], head: files, base: files });
   for (const side of [SHA, 'main']) delete gh.blobs[side][`${ITEM}/spec.md`];
   gh.blobs[SHA]['src/ui/button.js'] = 'x';
+  // the second phase, after the first merged as #5: checked against its own tasks and rows
+  gh.pr = pr({ headRef: `sureship/${SLUG}/02-ui` });
+  gh.blobs.main[`${ITEM}/work.json`] = work({ pr: 5, build: { kind: 'build', branch: `sureship/${SLUG}/01-api`, base: 'main', startedAt: 'x', by: 'Zach', phase: 'phases/01-api.md' } });
+  gh.blobs[SHA][`${ITEM}/work.json`] = work({ pr: 7, phases: [{ file: 'phases/01-api.md', pr: 5 }], build: { kind: 'build', branch: `sureship/${SLUG}/02-ui`, base: 'main', startedAt: 'x', by: 'Zach', phase: 'phases/02-ui.md' } });
   const r = await runDrift(gh, 7);
   assert.equal(r.spec.file, `${ITEM}/program.md`);
-  assert.deepEqual(r.spec.rows.map((x) => x.id), ['V1', 'V2', 'V3']);
-  assert.deepEqual(r.findings.map((f) => f.file), ['src/other.js']);
+  assert.equal(r.spec.phase, 'phases/02-ui.md');
+  assert.deepEqual(r.problems, []);
+  assert.deepEqual(r.spec.rows.map((x) => x.id), ['V3']);
+  // the first phase's file is the first phase's: in the second it is drift, named against the phase file
+  assert.deepEqual(r.findings.map((f) => f.file), ['src/orders/cancel.js', 'src/other.js']);
+  assert.match(r.findings[0].problem, /No task in \.sureship\/work\/cancel-order\/phases\/02-ui\.md has src\/orders\/cancel\.js/);
   gh.blobs[SHA][`${ITEM}/program.md`] = program('- phases/01-api.md: the handler\n- nonsense');
   assert.match((await runDrift(gh, 7)).problems.join('\n'), /program\.md: Phases: "nonsense" doesn't start with a phase file/);
 });
@@ -424,6 +432,9 @@ function programmed({ second = specText(ANCHOR, { Tasks: '1. The button.\n   Pat
   const plan = { [`${ITEM}/program.md`]: PROGRAM_TEXT('- phases/01-api.md: the handler\n- phases/02-ui.md: the button'), [`${ITEM}/phases/01-api.md`]: specText(ANCHOR, { Tasks: '1. The handler.\n   Path: new src/orders/cancel.js\n   Gate: node --test test/orders.test.js (I1)' }), [`${ITEM}/phases/02-ui.md`]: second };
   const gh = specced({ files, head: plan, base: plan });
   for (const side of [SHA, 'main']) delete gh.blobs[side][`${ITEM}/spec.md`];
+  // the build of its first phase
+  gh.pr = pr({ headRef: `sureship/${SLUG}/01-api` });
+  gh.blobs[SHA][`${ITEM}/work.json`] = work({ pr: 7, build: { kind: 'build', branch: `sureship/${SLUG}/01-api`, base: 'main', startedAt: 'x', by: 'Zach', phase: 'phases/01-api.md' } });
   return gh;
 }
 

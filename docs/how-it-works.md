@@ -349,14 +349,69 @@ repository (a fork's branch name, like `main`, says nothing). Another pull reque
 
 The build runs this check again when it starts and when it opens its pull request.
 
+### Programs
+
+Work bigger than one pull request is a program (`program.md` and its `phases/*.md`). Each phase
+is one pull request, built, reviewed and merged before the next starts.
+
+- `sureship program next <name> [--json]`, run in the main checkout, says what the program
+  needs now: `plan` (the concept or the spec check doesn't hold), `build` (start the next
+  phase), `open` (its branch exists, its pull request isn't open), `review`, `fix`, `merge`,
+  `pull` (merged on GitHub, pull it here), `paused-rounds`, `paused-signoff`, `blocked`,
+  `closed` (a phase's pull request closed without a merge) or `done`. It lists every phase as
+  `merged`, `open`, `started` or `todo`, with the command to run and the worktree to run it in.
+  It exits 0 when the work can go on, 2 when it waits on a person and 1 when it is refused.
+  It needs GitHub; without it the answer is `offline`.
+- `sureship program build <name>` starts the next phase: everything `build start` checks, plus
+  the phase before is merged on GitHub and no pull request is open or merged for this one. The
+  branch is `sureship/<name>/<phase>` (for `phases/02-ui.md`, `sureship/<name>/02-ui`) in the
+  worktree `<name>--<phase>`. `work.json` there gets `build.phase` and `phases`, the list of
+  the phases before with their pull requests. The pull request carries only this phase's
+  verification rows.
+- The drift check holds the pull request to its phase: the phase must be the next one the base
+  hasn't merged, the list of earlier phases must match the base, and the branch must name the
+  phase. Only the phase's paths, gates and rows count.
+- A program's merge stage holds only once its last phase is merged.
+
+**Review rounds.** Each signed verdict on a new commit of a phase's pull request is a round.
+When `review.maxRounds` rounds have asked for changes and the latest isn't `ship`, the program
+pauses (`paused-rounds`) with what keeps failing: findings raised in more than one round, and
+verification rows failed in more than one. A teammate who can write to the repo (not the
+author, not a bot) lets it go on by adding a line to a review on the pull request:
+
+```
+Sureship-Continue: the refund rule was unclear in the spec; it is fixed now
+```
+
+Rounds are counted again from that line.
+
+**Exit gates a person signs off.** A task whose gate starts with `sign-off:` is checked by a
+person, not a test:
+
+```
+2. The refund email.
+   Path: new src/orders/email.txt
+   Gate: sign-off: a person reads the refund email (I2)
+```
+
+The `sureship/verdict` check and `sureship merge` fail the phase's pull request until a
+teammate who can write to the repo (not the author, not a bot) adds this line to an approving
+or commenting review on its head commit:
+
+```
+Sureship-Signoff T2: read the email, the wording is right
+```
+
+A new commit needs the sign-off again. `program next` says `paused-signoff` while one is missing.
+
 ### The build
 
 `sureship build start <name>` checks again, now, everything the build stands on: the concept
 is confirmed (its signed record), the spec passes `spec check` as it is (the receipt in
 `work.json` is not signed, so the check itself is run again, without writing anything), it is
-the file that passed, and the clash check passes. A program is refused for now: its phases are
-built one at a time by `sureship program` in 0.4. The work folder must be committed, because
-the build starts from it.
+the file that passed, and the clash check passes. A program is refused here: its phases are
+built one at a time with `sureship program` (see [Programs](#programs)). The work folder must be
+committed, because the build starts from it.
 
 Then it makes branch `sureship/<name>` from the current commit, which must be on the base
 branch (so the pull request carries only what it builds), in its own worktree
@@ -459,8 +514,8 @@ request that isn't spec'd is checked as before. For a spec'd pull request:
   file, a folder or a submodule) that the pull request's head doesn't have and the pull
   request doesn't change. The work item's own records (its `.md` and `.json` files) are never
   drift; any other file in its folder is. A named file that the pull request deletes is the
-  change itself, not drift. Until a program builds one phase per pull request (M14), every
-  phase's paths and rows count.
+  change itself, not drift. In a program, only the paths, gates and rows of the phase the pull
+  request builds count.
 - `review submit` refuses a verdict that misses a row or answers one the spec doesn't have,
   and a `ship` verdict when the spec can't be read or checked. It adds the drift findings that
   the verdict doesn't already carry, and keeps each at least major, so a verdict with drift

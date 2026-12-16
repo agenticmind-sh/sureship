@@ -13,13 +13,15 @@ import { PATHS, STAGE_INFO, SUPPORTED_PATHS, newItem, loadItem, itemPr, nextStep
 import { projectTree, hasCommit } from './tree.js';
 import { rulesFileOf } from './config.js';
 import { checkConfirmationRecord, CONCEPT_FILE } from './concept.js';
-import { stageDigest, PROGRAM_FILE } from './spec.js';
+import { stageDigest, PROGRAM_FILE, PHASE_RE, phaseFiles } from './spec.js';
+import { phaseState } from './program.js';
 import { execFileSync } from 'node:child_process';
 
 export const WORK_DIR = '.sureship/work';
 export const WORK_FILE = 'work.json';
 export const SLUG_PATTERN = '^[a-z0-9][a-z0-9-]{0,62}$';
 const RESERVED = /^pr-\d+$/;
+const PHASE_PATTERN = PHASE_RE.source;
 
 export const workSchema = {
   type: 'object',
@@ -41,12 +43,20 @@ export const workSchema = {
       additionalProperties: false,
       properties: {
         kind: { type: 'string', enum: ['build', 'fix'] },
-        branch: { type: 'string', pattern: '^sureship/[a-z0-9][a-z0-9-]{0,62}$' },
+        // a program's phase is built on sureship/<name>/<phase>
+        branch: { type: 'string', pattern: '^sureship/[a-z0-9][a-z0-9-]{0,62}(/[a-z0-9][a-z0-9-]{0,62})?$' },
         base: { type: 'string', minLength: 1 },
         startedAt: { type: 'string', minLength: 1 },
         by: { type: ['string', 'null'] },
         spec: { type: 'string', pattern: '^sha256:[0-9a-f]{64}$' },
+        // the phase of a program this build is: phases/02-ui.md
+        phase: { type: 'string', pattern: PHASE_PATTERN },
       },
+    },
+    // a program's phases built before the current one, in order, each with its merged pull request
+    phases: {
+      type: 'array',
+      items: { type: 'object', required: ['file', 'pr'], additionalProperties: false, properties: { file: { type: 'string', pattern: PHASE_PATTERN }, pr: { type: 'integer', min: 1 } } },
     },
     passed: {
       type: 'object',
@@ -238,7 +248,19 @@ export function itemForWork(root, work, ctx = { root }) {
       item.steps[step] = { status: 'done', sha: item.sha, pr: itemPr(item), at: r.at, file: r.file, digest: r.digest, source: WORK_FILE };
     }
   }
+  // a program merges once per phase: its merge stage holds only when no phase is left
+  const left = programLeft(root, work, ctx);
+  if (left) item.phasesLeft = left;
+  else delete item.phasesLeft;
   return syncBuild(item, ctx);
+}
+
+/** The phases of a program work item still to build after the current one, or null for a spec. */
+function programLeft(root, work, ctx) {
+  const tree = ctx.tree || projectTree(ctx.root || root);
+  const buf = tree.read(`${WORK_DIR}/${work.slug}/${PROGRAM_FILE}`);
+  if (!buf) return null;
+  return phaseState(phaseFiles(buf.toString('utf8')), work).left;
 }
 
 /**
@@ -368,6 +390,7 @@ function stageWait(stage, item, work, ctx) {
     }
     case 'build':
       if (!slug) waitsOn = 'a pull request';
+      else if (item.phasesLeft) waitsOn = `the program's phases, one pull request each: \`sureship program next ${slug}\` says the next step`;
       else if (work.build) waitsOn = `the build on ${work.build.branch} to open its pull request: \`sureship build open ${slug}\` in its worktree`;
       else waitsOn = `the build to start: \`sureship build start ${slug}\` (once started, its record is on branch sureship/${slug}: run status in its worktree)`;
       break;
@@ -377,7 +400,8 @@ function stageWait(stage, item, work, ctx) {
       else waitsOn = `a signed review of ${short(item.sha)}: \`sureship review prepare ${pr}\``;
       break;
     case 'merge':
-      waitsOn = `\`sureship merge ${pr}\` on ${short(item.sha)}`;
+      if (item.phasesLeft?.length && s?.status === 'done' && s.sha === item.sha) waitsOn = `the program's next phase (${item.phasesLeft.length} left): \`sureship program next ${slug}\``;
+      else waitsOn = `\`sureship merge ${pr}\` on ${short(item.sha)}${item.phasesLeft?.length ? `, then the program's next phase (${item.phasesLeft.length} left)` : ''}`;
       break;
     case 'qa':
       waitsOn = `a release QA checklist that includes #${pr}: \`${info.check}\`${soon}`;

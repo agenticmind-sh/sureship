@@ -19,6 +19,8 @@ import { loadWork, saveWork, createWork, linkWork, itemForWork, withSigners, wor
 import { rulesFileOf } from '../config.js';
 import { insideProject, writePlainText } from '../tree.js';
 import { INVESTIGATIONS_DIR } from '../investigation.js';
+import { phaseState, phaseBranch, phaseStem, phasesAfter } from '../program.js';
+import { phaseFiles, PROGRAM_FILE } from '../spec.js';
 import { signers } from './concept.js';
 import { runSpecCheck } from './spec.js';
 import { runClaimsCheck } from './claims.js';
@@ -61,7 +63,7 @@ function baseOf(root, config, base) {
 }
 
 /** What the build stage needs to hold now: the earlier stages, the spec check and the clash check. */
-async function checkReady(root, work, { gh, offline, config, env, branch }) {
+async function checkReady(root, work, { gh, offline, config, env, branch, phase = null }) {
   const problems = [];
   const notes = [];
   const ctx = ctxFor(root, config, env);
@@ -71,10 +73,14 @@ async function checkReady(root, work, { gh, offline, config, env, branch }) {
   } catch (e) {
     problems.push(e.message);
   }
-  const spec = runSpecCheck(root, { slug: work.slug, config, env, record: false });
+  let spec = runSpecCheck(root, { slug: work.slug, config, env, record: false });
   if (!spec.ok) problems.push(...spec.problems.map((p) => `spec check: ${p}`));
-  else if (spec.phases.length) problems.push(`${spec.file} is a program: its phases are built one at a time by \`sureship program\`, which arrives in 0.4. Build a single pull request from a spec.md`);
+  else if (spec.phases.length && !phase) problems.push(`${spec.file} is a program: each phase is built in a pull request of its own, started with \`sureship program build ${work.slug}\``);
+  else if (!spec.phases.length && phase) problems.push(`the build is for phase ${phase}, but ${spec.file} is one spec, not a program`);
+  else if (phase && !spec.phases.includes(phase)) problems.push(`the build is for phase ${phase}, which ${spec.file} doesn't list`);
   else if (work.passed?.spec?.digest !== spec.digest) problems.push(`spec check: ${spec.file} is not the file that passed: run \`sureship spec check ${work.slug}\` again`);
+  // a phase's pull request carries its own tasks and rows; the digest stays the program's, phases and all
+  if (phase && spec.ok) spec = { ...spec, phase, tasks: spec.tasks.filter((t) => t.phase === phase), rows: spec.rows.filter((r) => r.phase === phase) };
   const claims = await runClaimsCheck(root, { slug: work.slug, gh, offline, env, branch });
   problems.push(...claims.problems.map((p) => `clash check: ${p}`));
   for (const h of claims.clashes) problems.push(`clash check: ${h.kind} ${h.value} is already claimed by ${h.pr == null ? `${h.slug} on ${h.where}` : `#${h.pr} (${h.slug})`}`);
@@ -98,11 +104,11 @@ function onBase(root, base) {
  * A folder for worktrees inside the project is kept out of git in this clone, so it must be
  * one git has nothing in: never the project itself, .sureship or a folder of the code.
  */
-function makeWorktree(root, slug, branch, config) {
+function makeWorktree(root, slug, branch, config, name = slug) {
   if (tryGit(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], root)) {
     return { problem: `the branch ${branch} already exists: the build may have started already (\`git worktree list\`), or delete the branch first` };
   }
-  const dir = worktreeFor(root, slug, config);
+  const dir = worktreeFor(root, name, config);
   const folder = relative(root, dirname(dir)).split('\\').join('/');
   const inside = folder !== '..' && !folder.startsWith('../') && !isAbsolute(folder);
   if (inside) {
@@ -136,7 +142,7 @@ function result(slug, kind, over = {}) {
 }
 
 /** Check, then start the build: branch `sureship/<name>` in its own worktree. */
-export async function runBuildStart(root, { slug, gh, offline = null, config = {}, env = process.env, base, by, now = new Date() } = {}) {
+export async function runBuildStart(root, { slug, gh, offline = null, config = {}, env = process.env, base, by, program = false, now = new Date() } = {}) {
   const work = loadWork(root, slug);
   if (!work) throw new Error(`no work item "${slug}": start one with \`sureship work new ${slug} --path full\``);
   const out = result(slug, 'build');
@@ -144,11 +150,19 @@ export async function runBuildStart(root, { slug, gh, offline = null, config = {
     out.problems.push(`work item "${slug}" is on the ${work.path} path, which has no build stage: a small change with no spec is \`sureship fix start <name>\``);
     return out;
   }
-  if (work.pr) out.problems.push(`work item "${slug}" already has pull request #${work.pr}`);
+  const listed = programPhases(root, slug);
+  let phase = null;
+  let branch = branchFor(slug);
+  if (listed && program) {
+    const next = await nextPhaseToStart(root, work, listed, { gh, offline });
+    out.problems.push(...next.problems);
+    phase = next.phase;
+    if (phase) branch = phaseBranch(slug, phase);
+  } else if (program) out.problems.push(`"${slug}" has no ${PROGRAM_FILE}: a single spec is built with \`sureship build start ${slug}\``);
+  else if (work.pr) out.problems.push(`work item "${slug}" already has pull request #${work.pr}`);
   else if (work.build) out.problems.push(`the build of "${slug}" already started on ${work.build.branch}`);
   if (out.problems.length) return out;
-  const branch = branchFor(slug);
-  const r = await checkReady(root, work, { gh, offline, config, env, branch });
+  const r = await checkReady(root, work, { gh, offline, config, env, branch, phase: listed ? phase : null });
   out.problems.push(...r.problems);
   out.notes.push(...r.notes);
   const folder = workFile(slug, '').replace(/\/$/, '');
@@ -156,22 +170,58 @@ export async function runBuildStart(root, { slug, gh, offline = null, config = {
   if (out.problems.length) return out;
   out.base = baseOf(root, config, base);
   const off = onBase(root, out.base);
-  const made = off ? { problem: off } : makeWorktree(root, slug, branch, config);
+  // git can't hold the branch sureship/<name> beside the phases' sureship/<name>/<phase>
+  const clash = phase ? tryGit(['rev-parse', '--verify', '--quiet', `refs/heads/${branchFor(slug)}`], root) : null;
+  const made = off ? { problem: off } : clash ? { problem: `the branch ${branchFor(slug)} exists, so git can't make ${branch} for the phase: rename or delete ${branchFor(slug)} first` } : makeWorktree(root, slug, branch, config, phase ? `${slug}--${phaseStem(phase)}` : slug);
   if (made.problem) {
     out.problems.push(made.problem);
     return out;
   }
   try {
     const built = loadWork(made.dir, slug);
-    built.build = { kind: 'build', branch, base: out.base, startedAt: now.toISOString(), by: who(root, by), spec: r.spec.digest };
+    if (phase) {
+      // the phase before this one is merged: it moves to the list of built phases
+      const done = phasesAfter(built);
+      if (done.length) built.phases = done;
+      built.pr = null;
+    }
+    built.build = { kind: 'build', branch, base: out.base, startedAt: now.toISOString(), by: who(root, by), spec: r.spec.digest, ...(phase ? { phase } : {}) };
     saveWork(made.dir, built);
-    commitIn(made.dir, [workFile(slug, WORK_FILE)], `Start building ${slug}`);
+    commitIn(made.dir, [workFile(slug, WORK_FILE)], phase ? `Start building ${slug}, ${phase}` : `Start building ${slug}`);
     recordStarted(made.dir, built, r.ctx, now);
   } catch (e) {
     dropWorktree(root, made.dir, branch);
     throw e;
   }
-  return { ...out, ok: true, branch, worktree: made.dir, rows: r.spec.rows.length };
+  return { ...out, ok: true, branch, worktree: made.dir, rows: r.spec.rows.length, ...(phase ? { phase } : {}) };
+}
+
+/** The phases a work item's program lists, read from this checkout, or null when it has none. */
+function programPhases(root, slug) {
+  const text = tryGit(['show', `HEAD:${workFile(slug, PROGRAM_FILE)}`], root);
+  return text == null ? null : phaseFiles(text);
+}
+
+/**
+ * The phase to start next: the first one this checkout's record hasn't built. The phase before
+ * it has to be merged, and GitHub must have no pull request for the next one yet (a merge this
+ * checkout hasn't pulled). Returns { phase, problems }.
+ */
+async function nextPhaseToStart(root, work, listed, { gh, offline }) {
+  const problems = [];
+  const st = phaseState(listed, work);
+  if (!gh) return { phase: null, problems: [`can't start a phase without GitHub${offline ? ` (${offline})` : ''}: it checks the phase before is merged`] };
+  if (work.build && !st.current) problems.push(`the build of "${work.slug}" started on ${work.build.branch} as one pull request, not by phase`);
+  else if (st.current && !work.pr) problems.push(`phase ${st.current} already started on ${work.build.branch}: open its pull request with \`sureship build open ${work.slug}\` in its worktree`);
+  else if (st.current) {
+    const pr = await gh.getPR(work.pr);
+    if (!pr.merged) problems.push(`phase ${st.current} is pull request #${work.pr}, which isn't merged yet: merge it, pull it into this checkout, then start the next phase`);
+  } else if (work.pr) problems.push(`work item "${work.slug}" already has pull request #${work.pr}`);
+  if (problems.length) return { phase: null, problems };
+  if (!st.next) return { phase: null, problems: [`every phase of "${work.slug}" is built: nothing is left to start`] };
+  const earlier = (await gh.findPulls(phaseBranch(work.slug, st.next))).find((p) => p.state === 'open' || p.merged);
+  if (earlier) problems.push(`#${earlier.number} is already ${earlier.merged ? 'merged' : 'open'} for ${st.next}: ${earlier.merged ? 'pull the base branch into this checkout' : 'the phase has started'}, then run \`sureship program next ${work.slug}\``);
+  return { phase: problems.length ? null : st.next, problems };
 }
 
 /** The local cache says the build started; the pull request is what finishes it. */
@@ -333,7 +383,7 @@ export async function runBuildOpen(root, { slug, gh, offline = null, config = {}
     }
     // the link commit can be written by hand too: the checks still have to hold
     if (kind === 'build') {
-      const r = await checkReady(root, work, { gh, offline, config, env, branch: out.branch });
+      const r = await checkReady(root, work, { gh, offline, config, env, branch: out.branch, phase: work.build.phase ?? null });
       out.problems.push(...r.problems);
       for (const c of openContradictions(reportedContradictions(root, slug), work.passed?.spec?.digest)) out.problems.push(`the code contradicts the spec: ${renderContradiction(c)}. Fix the spec, pass \`sureship spec check ${slug}\` again, then go on`);
       if (!r.problems.length && !tableMatches(open.body, r.spec.rows, { empty: false })) out.problems.push(`#${work.pr}'s body doesn't carry the spec's verification table: a build's pull request comes from \`build open\``);
@@ -361,7 +411,7 @@ export async function runBuildOpen(root, { slug, gh, offline = null, config = {}
   else if (!diff.files.length) out.problems.push(`nothing is built yet: the branch changes no file outside ${workFile(slug, '')} since ${diff.ref}`);
   let r = null;
   if (kind === 'build') {
-    r = await checkReady(root, work, { gh, offline, config, env, branch: out.branch });
+    r = await checkReady(root, work, { gh, offline, config, env, branch: out.branch, phase: work.build.phase ?? null });
     out.problems.push(...r.problems);
     out.notes.push(...r.notes);
     const open = openContradictions(reportedContradictions(root, slug), work.passed?.spec?.digest);
@@ -383,16 +433,16 @@ export async function runBuildOpen(root, { slug, gh, offline = null, config = {}
     return out;
   }
   push(root, out.branch);
-  const body = pullBody({ work, kind, specFile: r?.spec.file, specDigest: r?.spec.digest, anchor: r?.spec.anchor, tasks: r?.spec.tasks ?? [], rows: r?.spec.rows ?? [], summary });
+  const body = pullBody({ work, kind, specFile: r?.spec.file, specDigest: r?.spec.digest, anchor: r?.spec.anchor, tasks: r?.spec.tasks ?? [], rows: r?.spec.rows ?? [], phase: r?.spec.phase ?? null, summary });
   if (pr) {
     if (kind === 'build' && !tableMatches(pr.body, r.spec.rows)) {
       // opened by hand: the body gets the spec's table, the author's words kept above it
       const own = [authorText(pr.body), summary.trim()].filter(Boolean).join('\n\n');
-      const fresh = pullBody({ work, kind, specFile: r.spec.file, specDigest: r.spec.digest, anchor: r.spec.anchor, tasks: r.spec.tasks, rows: r.spec.rows, summary: own });
+      const fresh = pullBody({ work, kind, specFile: r.spec.file, specDigest: r.spec.digest, anchor: r.spec.anchor, tasks: r.spec.tasks, rows: r.spec.rows, phase: r.spec.phase ?? null, summary: own });
       await gh.updatePullBody(pr.number, fresh);
       out.notes.push(`#${pr.number} was already open for ${out.branch}: linked it, and put the spec's verification table in its body`);
     } else out.notes.push(`#${pr.number} was already open for ${out.branch}: linked it, and left its body as it is`);
-  } else pr = await gh.createPull({ title: String(title || work.title), head: out.branch, base: out.base, body, draft: Boolean(draft) });
+  } else pr = await gh.createPull({ title: String(title || (work.build.phase ? `${work.title}: ${phaseStem(work.build.phase)}` : work.title)), head: out.branch, base: out.base, body, draft: Boolean(draft) });
   linkWork(root, slug, pr.number);
   commitIn(root, [workFile(slug, WORK_FILE)], `Link ${slug} to #${pr.number}`);
   try {

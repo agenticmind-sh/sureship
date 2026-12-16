@@ -81,6 +81,14 @@ Usage:
   sureship fix open <name> [--title <t>] [--summary <text>] [--draft] [--json]
       A small change with no spec (review-only path), in its own branch and worktree. Refused
       past 10 files or 400 changed lines: bigger work gets a spec.
+  sureship program next <name> [--json]
+      In the main checkout: read the program's phases and their pull requests from GitHub,
+      and say the one step that comes next (build, open, review, fix, merge, pull) or what a
+      person must do (a phase past its review rounds, an exit gate to sign off). Exits 0 when
+      the program can go on, 2 when it waits on a person, 1 when it is refused.
+  sureship program build <name> [--base <branch>] [--json]
+      Start the program's next phase: branch sureship/<name>/<phase> in its own worktree,
+      once the phase before it is merged and pulled. Then build it and \`sureship build open\`.
   sureship investigate start <name> --title <the symptom>
   sureship investigate check <name> [--json]
   sureship investigate done <name> [--json]
@@ -457,6 +465,31 @@ async function main(argv) {
       if (results.some((r) => r.status === 'fail')) return 1;
       // nothing wrong was found, but the required check was not verified: say so in the exit code too
       return !args.offline && results.some((r) => r.unverified) ? 2 : 0;
+    }
+    case 'program': {
+      const [sub, slug] = rest;
+      const prog = await import('./commands/program.js');
+      const config = loadConfig(root);
+      let gh = null;
+      let offline = null;
+      try {
+        gh = github(root);
+      } catch (e) {
+        offline = e.message;
+      }
+      if (sub === 'next') {
+        const r = await prog.runProgramNext(root, { slug, gh, offline, config });
+        if (args.json) console.log(JSON.stringify(assertValid(r, prog.programNextSchema, 'program next'), null, 2));
+        else (r.action === 'refused' ? console.error : console.log)(prog.renderProgramNext(r));
+        return r.action === 'refused' ? 1 : r.person ? 2 : 0;
+      }
+      if (sub === 'build') {
+        const r = await prog.runProgramBuild(root, { slug, gh, offline, config, base: typeof args.base === 'string' ? args.base : undefined });
+        if (args.json) console.log(JSON.stringify(assertValid(r, buildResultSchema, 'program build'), null, 2));
+        else (r.ok ? console.log : console.error)(renderBuild(r, 'start'));
+        return r.ok ? 0 : 1;
+      }
+      throw new Error('use `sureship program next|build <name>`');
     }
     case 'investigate': {
       const [sub, slug] = rest;
