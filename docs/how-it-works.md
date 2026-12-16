@@ -399,6 +399,35 @@ Only `review-only` runs end to end in this version. The engine already enforces 
 chain; the idea, spec and build stages run now, and review against the spec arrives with the
 drift check.
 
+### Investigations
+
+`sureship investigate start <name>` writes `.sureship/investigations/<name>.md`: a report
+with a symptom, the evidence asked for, the evidence, hypotheses, the root cause and the
+hand-off. It is for a bug whose cause isn't known yet. The agent has no production access: it
+asks the developer for one piece of evidence at a time, with the exact command to get it, and
+records each answer as `reported` (the developer gave it) or `observed` (the agent read it in
+the code or a test run). Reports are committed for the team and never published; text that
+looks like a secret is refused.
+
+`sureship investigate done <name>` marks the cause found only when it rests on evidence:
+
+- every request has an answer (`From: R1` on a piece of evidence) or is skipped with a reason;
+- no hypothesis is still open, and exactly one is confirmed, with the evidence it rests on;
+- the root cause names a cause, evidence that shares at least one item with the confirmed
+  hypothesis, and a place in the code (`file:line` or `file:line-line`) that exists in the
+  project, or `none: <why>` when the cause is outside the code;
+- the hand-off says `To: fix` or `To: spec`, and why.
+
+Every id (R, E, H) is numbered, used once, and refers only to ids that exist. While the report
+is open, `investigate check` lists the gaps as notes; once it is found, a gap is a problem.
+
+`sureship investigate hand <name>` starts the next step from a found report. To a fix, it makes
+the work item, branch and worktree as `fix start` does. To a spec, it makes a work item on the
+full path whose concept starts from the cause. Either way the work item records the
+investigation, the fix's pull request body links the report, and the report's status becomes
+`handed` (commit that change in the main checkout). An investigation is not a stage: it comes
+before the work item it hands to.
+
 ### Review against the spec, and the drift check
 
 A pull request is **spec'd** when it is a work item's build pull request and the item is on

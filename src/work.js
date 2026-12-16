@@ -33,6 +33,8 @@ export const workSchema = {
     owner: { type: ['string', 'null'] },
     pr: { type: ['integer', 'null'], min: 1 },
     createdAt: { type: 'string', minLength: 1 },
+    // the investigation this work came from: .sureship/investigations/<name>.md
+    investigation: { type: 'string', pattern: SLUG_PATTERN },
     build: {
       type: 'object',
       required: ['kind', 'branch', 'base', 'startedAt'],

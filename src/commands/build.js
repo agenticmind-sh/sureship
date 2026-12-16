@@ -183,7 +183,7 @@ function recordStarted(dir, work, ctx, now) {
 }
 
 /** A small change with no spec: a work item on the review-only path, in its own worktree. */
-export async function runFixStart(root, { slug, title, config = {}, base, by, now = new Date() } = {}) {
+export async function runFixStart(root, { slug, title, config = {}, base, by, investigation = null, now = new Date() } = {}) {
   assertSlug(slug);
   const out = result(slug, 'fix');
   if (loadWork(root, slug)) {
@@ -201,6 +201,7 @@ export async function runFixStart(root, { slug, title, config = {}, base, by, no
   try {
     const { work } = createWork(made.dir, { slug, title, path: 'review-only', owner: who(root, by), now });
     work.build = { kind: 'fix', branch, base: out.base, startedAt: now.toISOString(), by: who(root, by) };
+    if (investigation) work.investigation = investigation;
     saveWork(made.dir, work);
     commitIn(made.dir, [workFile(slug, WORK_FILE)], `Start fix ${slug}`);
   } catch (e) {
