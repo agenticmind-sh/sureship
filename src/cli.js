@@ -461,11 +461,11 @@ async function main(argv) {
     case 'investigate': {
       const [sub, slug] = rest;
       const inv = await import('./commands/investigate.js');
-      const { investigationCheckSchema, investigationHandSchema } = await import('./investigation.js');
+      const { investigationStartSchema, investigationCheckSchema, investigationHandSchema } = await import('./investigation.js');
       const str = (v) => (typeof v === 'string' ? v : undefined);
       if (sub === 'start') {
         const r = inv.runInvestigateStart(root, { slug, title: str(args.title) });
-        console.log(args.json ? JSON.stringify(r, null, 2) : inv.renderInvestigation(r, 'start'));
+        console.log(args.json ? JSON.stringify(assertValid(r, investigationStartSchema, 'investigate start'), null, 2) : inv.renderInvestigation(r, 'start'));
         return 0;
       }
       if (sub === 'check' || sub === 'done') {

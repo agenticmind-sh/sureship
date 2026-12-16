@@ -24,6 +24,7 @@
 import { readSections, structureProblems, listItems, field, unsettled, brief, visibleLines } from './concept.js';
 import { redact } from './evidence.js';
 import { SLUG_PATTERN } from './work.js';
+import { validate } from './schema.js';
 
 export const INVESTIGATIONS_DIR = '.sureship/investigations';
 export const INVESTIGATION_STATUS = Object.freeze(['open', 'found', 'handed']);
@@ -50,6 +51,37 @@ export const investigationFrontSchema = {
     handedTo: { type: 'string', pattern: `^(fix|spec):${SLUG_PATTERN.replace(/^\^|\$$/g, '')}$` },
   },
 };
+
+/** What `investigate start` reports. */
+export const investigationStartSchema = {
+  type: 'object',
+  required: ['slug', 'file'],
+  additionalProperties: false,
+  properties: { slug: { type: 'string', pattern: SLUG_PATTERN }, file: { type: 'string' } },
+};
+
+// Secrets as they show up in pasted logs: the patterns gate output is redacted with, and more.
+const SECRET_LINE_PATTERNS = [
+  /\b[a-z][a-z0-9+.-]*:\/\/[^\s:@/]*:[^\s@/]+@/i, // a password in a URL: postgres://u:pw@, https://u:pw@, redis://:pw@
+  /\bbearer\s+[A-Za-z0-9._~+/-]{16,}=*/i,
+  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/, // a JWT
+  /\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{10,}/, // Stripe
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
+  // key=value or "key": "value", as in env files, query strings and JSON logs
+  /\b[A-Za-z0-9_]*(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)[A-Za-z0-9_]*(?:\s*=\s*|["']\s*:\s*["'])(?!\[redacted\]|\*{3,}|<|\$)[^\s"',;&]{4,}/i,
+];
+
+/** Where the report holds something that looks like a secret: "line 12 (Evidence)". */
+function secretsIn(text) {
+  const out = [];
+  let section = 'the top';
+  String(text).split(/\r?\n/).forEach((line, i) => {
+    const h = /^##[ \t]+(.+?)[ \t]*#*[ \t]*$/.exec(line);
+    if (h) section = h[1];
+    if (redact(line) !== line || SECRET_LINE_PATTERNS.some((re) => re.test(line))) out.push(`line ${i + 1} (${section})`);
+  });
+  return out;
+}
 
 /** What `investigate check` reports. */
 export const investigationCheckSchema = {
@@ -136,14 +168,25 @@ function numbered(body, letter, section, problems) {
  */
 export function checkInvestigation(text, { codeLines = () => null } = {}) {
   const parsed = readSections(text, INVESTIGATION_SECTION_NAMES, { frontMatter: true });
-  const problems = [...parsed.frontProblems, ...structureProblems(parsed, INVESTIGATION_SECTION_NAMES, 'investigation')];
+  const frontProblems = parsed.front
+    ? parsed.frontProblems
+    : ['the file must start with a front matter block: a `---` line, `status: open`, then `---`'];
+  const problems = [...frontProblems, ...structureProblems(parsed, INVESTIGATION_SECTION_NAMES, 'investigation')];
   const notes = [];
   const front = parsed.front || {};
   const status = INVESTIGATION_STATUS.includes(front.status) ? front.status : null;
   if (parsed.front && !status) problems.push(`front matter: status is "${front.status ?? ''}"; it is one of ${INVESTIGATION_STATUS.join(', ')}`);
-  for (const k of Object.keys(front)) if (!['status', 'handedTo'].includes(k)) problems.push(`front matter: "${k}" is not a field of an investigation`);
+  if (parsed.front) {
+    for (const k of Object.keys(front)) if (!['status', 'handedTo'].includes(k)) problems.push(`front matter: "${k}" is not a field of an investigation`);
+    if (front.handedTo != null && validate({ handedTo: front.handedTo }, { type: 'object', properties: { handedTo: investigationFrontSchema.properties.handedTo } }).length) {
+      problems.push(`front matter: handedTo is "${brief(String(front.handedTo))}"; it is fix:<name> or spec:<name>, as \`investigate hand\` writes it`);
+    }
+    if (status === 'handed' && front.handedTo == null) problems.push('front matter: status is handed, so handedTo says where (fix:<name> or spec:<name>)');
+    if (status && status !== 'handed' && front.handedTo != null) problems.push(`front matter: handedTo is set but status is ${status}`);
+  }
   for (const name of INVESTIGATION_SECTION_NAMES) if (parsed.sections[name] == null) problems.push(`## ${name} is missing`);
-  if (String(text) !== redact(String(text))) problems.push('the report has text that looks like a secret (a token, a key or a password in a connection string): take it out, and keep only the part of the log that matters');
+  const secrets = secretsIn(text);
+  if (secrets.length) problems.push(`text that looks like a secret (a token, a key, or a password in a URL or a setting) at ${secrets.slice(0, 5).join(', ')}${secrets.length > 5 ? ` and ${secrets.length - 5} more` : ''}: take it out, and keep only the part of the log that matters`);
 
   const s = parsed.sections;
   const requests = numbered(s['Evidence asked for'], 'R', 'Evidence asked for', problems);
@@ -201,23 +244,29 @@ export function checkInvestigation(text, { codeLines = () => null } = {}) {
   }
   if (codeText == null || unsettled(codeText, { noneCounts: true })) {
     gaps.push('Root cause: give Code: the file and line where it goes wrong (src/orders.js:42), or Code: none: <why> when the cause is outside the code');
-  } else if (/^none\b\s*[:,-]?\s*\S/i.test(codeText)) {
-    notes.push(`the root cause is outside the code: ${codeText.replace(/^none\b\s*[:,-]?\s*/i, '')}`);
+  } else if (/^none\b/i.test(codeText)) {
+    if (/^none\b\s*[:,-]?\s*\S/i.test(codeText)) notes.push(`the root cause is outside the code: ${codeText.replace(/^none\b\s*[:,-]?\s*/i, '')}`);
+    else gaps.push('Root cause: Code: none needs a reason: Code: none: <where the cause is instead>');
   } else {
-    for (const place of codeText.split(/[,;]\s*|\s+and\s+/).map((p) => p.trim().replace(/^`|`$/g, '')).filter(Boolean)) {
-      const m = /^([^\s:]+):(\d+)(?:-(\d+))?$/.exec(place);
+    for (const raw of codeText.split(/[,;]\s*|\s+and\s+/).map((p) => p.trim()).filter(Boolean)) {
+      // a place can carry a note: src/orders.js:42 (the retry)
+      const place = raw.replace(/\s+\([^()]*\)$/, '').replace(/^`|`$/g, '');
+      const m = /^([^\s:`]+):(\d+)(?:-(\d+))?$/.exec(place);
       if (!m) {
-        gaps.push(`Root cause: Code: "${brief(place)}" is not a file and line, like src/orders.js:42`);
+        gaps.push(`Root cause: Code: "${brief(raw)}" is not a file and line, like src/orders.js:42`);
         continue;
       }
+      const [from, to] = [Number(m[2]), Number(m[3] || m[2])];
       const lines = codeLines(m[1]);
-      if (lines == null) gaps.push(`Root cause: Code: ${m[1]} isn't in the project`);
-      else if (Number(m[3] || m[2]) > lines || Number(m[2]) < 1) gaps.push(`Root cause: Code: ${m[1]} has ${lines} lines, so ${place} isn't in it`);
+      if (lines == null) gaps.push(`Root cause: Code: ${m[1]} isn't a file git tracks in the project (outside .git and .sureship)`);
+      else if (from < 1 || to < from) gaps.push(`Root cause: Code: ${place} isn't a range of lines: the first line comes first`);
+      else if (to > lines) gaps.push(`Root cause: Code: ${m[1]} has ${lines} lines, so ${place} isn't in it`);
       else code.push(place);
     }
   }
   const handText = String(lineField(s['Hand-off'], 'To') || '').toLowerCase().trim();
-  const handTo = HAND_TO.find((h) => new RegExp(`^${h}\\b`).test(handText)) || null;
+  // the whole value is the choice: "fix or spec" hasn't chosen
+  const handTo = HAND_TO.find((h) => new RegExp(`^${h}[.!]?(?:\\s+\\([^()]*\\))?$`).test(handText)) || null;
   if (!handTo) gaps.push('Hand-off: give To: fix (a small, clear change) or To: spec (it needs decisions)');
   if (unsettled(lineField(s['Hand-off'], 'Why'))) gaps.push('Hand-off: give Why: what makes it a fix or a spec');
 

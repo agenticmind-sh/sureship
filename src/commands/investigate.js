@@ -7,10 +7,11 @@
 // The investigating itself (reading code, asking the developer for exact evidence) is done by
 // the agent, as the investigate skill describes. The agent never needs production access.
 
-import { readFileSync, existsSync, lstatSync } from 'node:fs';
+import { readFileSync, existsSync, lstatSync, rmSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { readPlainText, writePlainText, plainFile } from '../tree.js';
-import { assertSlug, loadWork, saveWork, workFile } from '../work.js';
+import { assertSlug, loadWork, saveWork, workFile, WORK_DIR } from '../work.js';
+import { git, tryGit } from '../git.js';
 import { CONCEPT_FILE } from '../concept.js';
 import { INVESTIGATIONS_DIR, HAND_TO, checkInvestigation, blankInvestigation, setInvestigationStatus } from '../investigation.js';
 import { runFixStart } from './build.js';
@@ -18,10 +19,17 @@ import { runWorkNew } from './work.js';
 
 export const investigationFile = (slug) => `${INVESTIGATIONS_DIR}/${slug}.md`;
 
-/** Lines of a project file, or null when it isn't a plain file inside the project. */
+/**
+ * Lines of a project file, or null when it isn't a plain file git tracks inside the project:
+ * never in .git or .sureship, never ignored or untracked.
+ */
 export function codeLinesIn(root) {
+  let tracked = null;
   return (rel) => {
     try {
+      if (/^\.?\//.test(rel) || /(^|\/)\.\.?(\/|$)/.test(rel) || /^(\.git|\.sureship)(\/|$)/.test(rel)) return null;
+      tracked ??= new Set((tryGit(['ls-files', '-z'], root) || '').split('\0').filter(Boolean));
+      if (!tracked.has(rel)) return null;
       const file = plainFile(root, rel);
       if (!file || !existsSync(file) || !lstatSync(file).isFile()) return null;
       const text = readFileSync(file, 'utf8');
@@ -36,6 +44,10 @@ function read(root, slug) {
   assertSlug(slug);
   const file = investigationFile(slug);
   const text = readPlainText(root, file);
+  if (text == null) {
+    const handed = handedOnBranch(root, file);
+    if (handed) throw new Error(`${file} was already handed to ${handed}: it is on that fix's branch, and reaches this one when the fix merges`);
+  }
   if (text == null) throw new Error(`no investigation "${slug}": start it with \`sureship investigate start ${slug} --title "<the symptom>"\``);
   return { file, text };
 }
@@ -58,8 +70,9 @@ export function runInvestigateCheck(root, { slug } = {}) {
 export function runInvestigateDone(root, { slug } = {}) {
   const { file, text } = read(root, slug);
   const r = { slug, file, ...checkInvestigation(text, { codeLines: codeLinesIn(root) }) };
-  if (r.status === 'handed') {
-    r.problems.push(`it was already handed to ${r.handedTo}`);
+  const already = r.status === 'handed' ? r.handedTo : handedOnBranch(root, file);
+  if (already) {
+    r.problems.push(`it was already handed to ${already}`);
     return r;
   }
   if (!r.ready) {
@@ -71,54 +84,83 @@ export function runInvestigateDone(root, { slug } = {}) {
   return { ...r, status: 'found' };
 }
 
+/** The fix branch that already carries this report as handed, if any. */
+function handedOnBranch(root, file) {
+  const refs = (tryGit(['for-each-ref', '--format=%(refname:short)', 'refs/heads/sureship/'], root) || '').split('\n').filter(Boolean);
+  for (const ref of refs) {
+    const m = /^status:[ \t]*handed[ \t]*$[\s\S]*?^handedTo:[ \t]*(\S+)/m.exec(tryGit(['show', `${ref}:${file}`], root) || '');
+    if (m) return m[1];
+  }
+  return null;
+}
+
+/** Put this checkout's copy of the report back as its last commit has it (or remove it). */
+function leaveAsCommitted(root, file) {
+  if (tryGit(['ls-files', '--error-unmatch', '--', file], root) != null) git(['checkout', '--quiet', '--', file], root);
+  else unlinkSync(join(root, file));
+}
+
 /**
- * Hand a found root cause on: `fix` starts a fix (branch and worktree); `spec` makes a work item
- * on the full path whose concept starts from the cause. Refuses until the investigation is found.
+ * Hand a found root cause on: `fix` starts a fix (branch and worktree) whose first commit carries
+ * the report, marked handed; `spec` makes a work item on the full path, in this checkout, whose
+ * concept starts from the cause. Refuses until the investigation is found.
  */
 export async function runInvestigateHand(root, { slug, to, name, config, base, log = () => {}, now = new Date() } = {}) {
   const { file, text } = read(root, slug);
   const r = { slug, file, ...checkInvestigation(text, { codeLines: codeLinesIn(root) }) };
-  if (r.status === 'handed') throw new Error(`${file} was already handed to ${r.handedTo}`);
-  if (r.status !== 'found' || !r.ready) {
-    throw new Error(`${file} isn't found yet: run \`sureship investigate done ${slug}\` and fix what it lists first${r.problems.length ? ` (${r.problems[0]})` : ''}`);
-  }
   const target = to === true || to == null ? r.handTo : String(to);
-  if (!HAND_TO.includes(target)) throw new Error('give --to fix or --to spec');
-  if (target !== r.handTo) throw new Error(`the Hand-off section says To: ${r.handTo}; change it there (with Why:) if it should be a ${target}`);
   const work = name && name !== true ? String(name) : slug;
   assertSlug(work);
+  const out = { slug, file, to: HAND_TO.includes(target) ? target : (r.handTo ?? 'fix'), work, ok: false, problems: [], notes: [] };
+  const already = r.status === 'handed' ? r.handedTo : handedOnBranch(root, file);
+  if (already) out.problems.push(`${file} was already handed to ${already}`);
+  else if (r.status !== 'found' || !r.ready) {
+    out.problems.push(`${file} isn't found yet: run \`sureship investigate done ${slug}\` and fix what it lists first${r.problems.length ? ` (${r.problems[0]})` : ''}`);
+  } else if (!HAND_TO.includes(target)) out.problems.push('give --to fix or --to spec');
+  else if (target !== r.handTo) out.problems.push(`the Hand-off section says To: ${r.handTo}; change it there (with Why:) if it should be a ${target}`);
+  if (out.problems.length) return out;
+
   const title = `${r.rootCause.cause.split(/(?<=[.!?])\s/)[0].slice(0, 120)}`;
-  let out;
+  const handed = setInvestigationStatus(text, 'handed', `${target}:${work}`);
   if (target === 'fix') {
-    const fix = await runFixStart(root, { slug: work, title, config, base, investigation: slug, now });
-    if (!fix.ok) return { slug, file, to: target, work, ok: false, problems: fix.problems, notes: [] };
-    out = { branch: fix.branch, worktree: fix.worktree };
-  } else {
-    if (loadWork(root, work)) throw new Error(`work item "${work}" already exists: give --name <another>`);
-    const made = runWorkNew(root, config, { slug: work, title, path: 'full', log });
-    const w = { ...made.work, investigation: slug };
-    saveWork(root, w);
-    const concept = workFile(work, CONCEPT_FILE);
-    const ctext = readPlainText(root, concept);
-    if (ctext != null) {
-      const from = `From the investigation \`${file}\`: ${r.rootCause.cause} The evidence is ${r.rootCause.evidence.join(', ')} there${r.rootCause.code.length ? `, and the code is at ${r.rootCause.code.join(', ')}` : ''}.`;
-      writePlainText(root, concept, ctext.replace(/## Problem\r?\n/, (m) => `${m}\n${from}\n`));
-    }
-    out = { concept };
+    // the report goes on the fix's branch, so its pull request carries what it links to
+    const fix = await runFixStart(root, { slug: work, title, config, base, investigation: slug, carry: { [file]: handed }, now });
+    if (!fix.ok) return { ...out, problems: fix.problems, notes: fix.notes };
+    leaveAsCommitted(root, file);
+    return { ...out, ok: true, notes: [...fix.notes, `the report is on ${fix.branch} now, marked handed; it reaches ${fix.base} when the fix merges`], branch: fix.branch, worktree: fix.worktree };
   }
-  writePlainText(root, file, setInvestigationStatus(text, 'handed', `${target}:${work}`));
-  return { slug, file, to: target, work, ok: true, problems: [], notes: [], ...out };
+  if (loadWork(root, work) || existsSync(join(root, WORK_DIR, work))) {
+    out.problems.push(`work item "${work}" already exists: give --name <another>`);
+    return out;
+  }
+  let concept;
+  try {
+    const made = runWorkNew(root, config, { slug: work, title, path: 'full', log });
+    saveWork(root, { ...made.work, investigation: slug });
+    concept = workFile(work, CONCEPT_FILE);
+    const ctext = readPlainText(root, concept);
+    if (ctext == null) throw new Error(`${concept} wasn't made`);
+    const from = `From the investigation \`${file}\`: ${r.rootCause.cause} The evidence is ${r.rootCause.evidence.join(', ')} there${r.rootCause.code.length ? `, and the code is at ${r.rootCause.code.join(', ')}` : ''}.`;
+    writePlainText(root, concept, ctext.replace(/## Problem\r?\n/, (m) => `${m}\n${from}\n`));
+    writePlainText(root, file, handed);
+  } catch (e) {
+    // nothing half-done: the work item goes, and the report stays found
+    rmSync(join(root, WORK_DIR, work), { recursive: true, force: true });
+    writePlainText(root, file, text);
+    throw e;
+  }
+  return { ...out, ok: true, notes: [`commit ${file} with ${WORK_DIR}/${work}/`], concept };
 }
 
 export function renderInvestigation(r, verb) {
   const lines = [];
   if (verb === 'start') return `sureship investigate: started ${r.file}. Fill in the symptom, then ask the developer for exact evidence, one request at a time.`;
   if (verb === 'hand') {
-    if (!r.ok) return [`sureship investigate: couldn't hand "${r.slug}" to a ${r.to}:`, ...r.problems.map((p) => `  - ${p}`)].join('\n');
+    if (!r.ok) return [`sureship investigate: couldn't hand "${r.slug}" on:`, ...r.problems.map((p) => `  - ${p}`), ...r.notes.map((n) => `  note: ${n}`)].join('\n');
     lines.push(`sureship investigate: handed "${r.slug}" to the ${r.to} "${r.work}".`);
     if (r.to === 'fix') lines.push(`  Branch ${r.branch}, worktree ${r.worktree}. The fix skill takes it from here (/sureship:fix).`);
     else lines.push(`  The concept ${r.concept} starts from the cause. The idea skill takes it from here (/sureship:idea).`);
-    lines.push(`  Commit ${r.file} so the team has the report.`);
+    for (const n of r.notes) lines.push(`  note: ${n}`);
     return lines.join('\n');
   }
   const head = verb === 'done'

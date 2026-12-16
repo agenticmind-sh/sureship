@@ -2,18 +2,18 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync, readFileSync, mkdtempSync, mkdirSync } from 'node:fs';
+import { writeFileSync, readFileSync, existsSync, mkdirSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { checkInvestigation, blankInvestigation, setInvestigationStatus, investigationCheckSchema, investigationHandSchema } from '../src/investigation.js';
-import { runInvestigateStart, runInvestigateCheck, runInvestigateDone, runInvestigateHand, investigationFile } from '../src/commands/investigate.js';
+import { runInvestigateStart, runInvestigateCheck, runInvestigateDone, runInvestigateHand, investigationFile, codeLinesIn } from '../src/commands/investigate.js';
 import { pullBody } from '../src/build.js';
 import { loadWork, workSchema } from '../src/work.js';
 import { validate } from '../src/schema.js';
 import { config as testConfig } from './helpers.js';
-import { buildReady, NOW } from './work-fixture.js';
+import { buildReady, NOW, git } from './work-fixture.js';
 
 const BIN = fileURLToPath(new URL('../src/cli.js', import.meta.url));
 const CONFIG = testConfig();
@@ -90,21 +90,39 @@ test('a root cause that rests on evidence is ready; each gap is named', () => {
   fails({ 'Root cause': 'Cause: the retry.\nCode: src/orders/state.js:1' }, /Root cause: give Evidence:/);
   fails({ 'Root cause': 'Cause: the retry.\nEvidence: E2\nCode: src/orders/state.js:1', Hypotheses: '- H1: retry\n  Status: confirmed\n  Evidence: E1, E3' }, /shares nothing with H1/);
   // a place in the code that isn't there
-  fails({ 'Root cause': 'Cause: the retry.\nEvidence: E1\nCode: src/orders/gone.js:4' }, /src\/orders\/gone\.js isn't in the project/);
+  fails({ 'Root cause': 'Cause: the retry.\nEvidence: E1\nCode: src/orders/gone.js:4' }, /src\/orders\/gone\.js isn't a file git tracks in the project/);
   fails({ 'Root cause': 'Cause: the retry.\nEvidence: E1\nCode: src/orders/state.js:40' }, /has 3 lines, so src\/orders\/state\.js:40 isn't in it/);
   fails({ 'Root cause': 'Cause: the retry.\nEvidence: E1\nCode: somewhere in orders' }, /is not a file and line/);
+  // a range runs forwards and stays inside the file
+  fails({ 'Root cause': 'Cause: the retry.\nEvidence: E1\nCode: src/orders/state.js:3-1' }, /isn't a range of lines: the first line comes first/);
+  fails({ 'Root cause': 'Cause: the retry.\nEvidence: E1\nCode: src/orders/state.js:0' }, /isn't a range of lines/);
+  assert.deepEqual(checkInvestigation(report({ 'Root cause': 'Cause: the retry.\nEvidence: E1\nCode: `src/orders/state.js:1-3` (the retry), src/orders/state.js:2' }), { codeLines: CODE }).rootCause.code, ['src/orders/state.js:1-3', 'src/orders/state.js:2']);
+  fails({ 'Root cause': 'Cause: the retry.\nEvidence: E1\nCode: none' }, /Code: none needs a reason/);
   // outside the code is allowed, with a reason
   r = checkInvestigation(report({ 'Root cause': 'Cause: the provider retries on its side.\nEvidence: E1, E3\nCode: none: the provider\'s retry setting' }), { codeLines: CODE });
   assert.equal(r.ready, true, r.problems.join('\n'));
   assert.ok(r.notes.some((n) => /outside the code/.test(n)));
   // a hand-off that isn't fix or spec
   fails({ 'Hand-off': 'To: later\nWhy: x' }, /Hand-off: give To: fix/);
+  fails({ 'Hand-off': 'To: fix or spec\nWhy: not sure yet' }, /Hand-off: give To: fix/);
+  assert.equal(checkInvestigation(report({ 'Hand-off': 'To: Spec. (it needs a choice)\nWhy: x' }), { codeLines: CODE }).handTo, 'spec');
   // ids
   fails({ Evidence: '- two lines\n  Source: x\n  Kind: reported' }, /has no id: start it with E1:/);
   fails({ Hypotheses: '- H1: a\n  Status: confirmed\n  Evidence: E1\n- H1: b\n  Status: ruled out\n  Evidence: E3' }, /H1 is used twice/);
   // a missing section, a secret
   fails({ Symptom: 'x', 'Hand-off': undefined }, /## Hand-off is missing/);
-  fails({ Evidence: '- E1: the line\n  From: R1\n  Source: DATABASE_URL=postgres://app:hunter22@db/orders\n  Kind: reported' }, /looks like a secret/);
+  fails({ Evidence: '- E1: the line\n  From: R1\n  Source: DATABASE_URL=postgres://app:hunter22@db/orders\n  Kind: reported' }, /looks like a secret .* at line \d+ \(Evidence\)/);
+  for (const secret of [['sk', 'live', 'x'.repeat(24)].join('_') /* built here so scanners don't take the test for a real key */, 'password=hunter22', 'Authorization: Bearer eyJhbGciOiJIUzI1.eyJzdWIiOiIxMjM0.SflKxwRJSMeKKF2QT4', 'amqp://app:hunter22@mq', 'redis://:hunter22@cache', `AWS_SECRET_ACCESS_KEY=${'y'.repeat(20)}`, '-----BEGIN RSA PRIVATE KEY-----']) {
+    fails({ Symptom: `It fails; the log shows ${secret} near the error.` }, /looks like a secret/);
+  }
+  // words about a token, a redacted value or a variable aren't secrets
+  for (const fine of ['the session token: expired at 14:03', 'password=[redacted]', 'API_KEY=${API_KEY}', 'https://example.com/orders?id=1234']) {
+    assert.deepEqual(checkInvestigation(report({ Symptom: `It fails: ${fine}.` }), { codeLines: CODE }).problems, [], fine);
+  }
+  // the front matter is checked against its schema
+  assert.match(checkInvestigation(report({}).replace('status: found', 'status: found\nhandedTo: ../../etc'), { codeLines: CODE }).problems.join('\n'), /handedTo is "\.\.\/\.\.\/etc"; it is fix:<name> or spec:<name>/);
+  assert.match(checkInvestigation(report({}, 'handed'), { codeLines: CODE }).problems.join('\n'), /status is handed, so handedTo says where/);
+  assert.match(checkInvestigation(report({}).replace(/^---\nstatus: found\n---\n/, ''), { codeLines: CODE }).problems.join('\n'), /start with a front matter block: a `---` line, `status: open`/);
 });
 
 test('while open, the gaps are notes; found or handed makes them problems', () => {
@@ -133,15 +151,26 @@ test('investigate start, done and hand to a fix, from the CLI functions', async 
   assert.notEqual(d.status, 'found');
   assert.match(d.problems.join('\n'), /Symptom: say what is seen/);
   // hand refuses before it's found
-  await assert.rejects(runInvestigateHand(root, { slug: 'charged-twice', to: 'fix', config: CONFIG }), /isn't found yet/);
+  let h = await runInvestigateHand(root, { slug: 'charged-twice', to: 'fix', config: CONFIG });
+  assert.equal(h.ok, false);
+  assert.match(h.problems.join('\n'), /isn't found yet/);
+  assert.deepEqual(validate(h, investigationHandSchema), []);
   writeFileSync(join(root, s.file), report({}, 'open'));
   d = runInvestigateDone(root, { slug: 'charged-twice' });
   assert.deepEqual(d.problems, []);
   assert.equal(d.status, 'found');
   assert.match(readFileSync(join(root, s.file), 'utf8'), /^---\nstatus: found\n/);
   // the hand-off says fix: asking for a spec is refused
-  await assert.rejects(runInvestigateHand(root, { slug: 'charged-twice', to: 'spec', config: CONFIG }), /Hand-off section says To: fix/);
-  const h = await runInvestigateHand(root, { slug: 'charged-twice', to: 'fix', name: 'charge-retry', config: CONFIG, now: NOW });
+  h = await runInvestigateHand(root, { slug: 'charged-twice', to: 'spec', config: CONFIG });
+  assert.match(h.problems.join('\n'), /Hand-off section says To: fix/);
+  // a fix that can't start leaves the report found, and says why
+  git(root, 'checkout', '-q', '-b', 'elsewhere');
+  h = await runInvestigateHand(root, { slug: 'charged-twice', name: 'charge-retry', config: CONFIG, now: NOW });
+  assert.equal(h.ok, false);
+  assert.match(h.problems.join('\n'), /not main: switch to main first/);
+  assert.match(readFileSync(join(root, s.file), 'utf8'), /^---\nstatus: found\n/);
+  git(root, 'checkout', '-q', 'main');
+  h = await runInvestigateHand(root, { slug: 'charged-twice', to: 'fix', name: 'charge-retry', config: CONFIG, now: NOW });
   assert.equal(h.ok, true, h.problems.join('\n'));
   assert.deepEqual(validate(h, investigationHandSchema), []);
   const work = loadWork(h.worktree, 'charge-retry');
@@ -149,10 +178,35 @@ test('investigate start, done and hand to a fix, from the CLI functions', async 
   assert.equal(work.build.kind, 'fix');
   assert.deepEqual(validate(work, workSchema), []);
   assert.match(pullBody({ work, kind: 'fix' }), /Root cause:\*\* found in the investigation `\.sureship\/investigations\/charged-twice\.md`/);
-  assert.match(readFileSync(join(root, s.file), 'utf8'), /^---\nstatus: handed\nhandedTo: fix:charge-retry\n---/);
-  // once handed, it can't be handed again or marked found again
-  await assert.rejects(runInvestigateHand(root, { slug: 'charged-twice', to: 'fix', config: CONFIG }), /already handed to fix:charge-retry/);
-  assert.match(runInvestigateDone(root, { slug: 'charged-twice' }).problems.join('\n'), /already handed/);
+  // the report is on the fix's branch, in its first commit, marked handed; the main checkout is clean
+  assert.match(readFileSync(join(h.worktree, s.file), 'utf8'), /^---\nstatus: handed\nhandedTo: fix:charge-retry\n---/);
+  assert.match(git(h.worktree, 'show', '--stat', '--format=%s', 'HEAD'), /Start fix charge-retry[\s\S]*\.sureship\/investigations\/charged-twice\.md/);
+  assert.equal(existsSync(join(root, s.file)), false);
+  assert.equal(git(root, 'status', '--porcelain'), '');
+  // once handed, it can't be handed again or marked found again, from the report or from the branch
+  writeFileSync(join(root, s.file), report({}, 'found'));
+  h = await runInvestigateHand(root, { slug: 'charged-twice', name: 'charge-retry-2', config: CONFIG });
+  assert.match(h.problems.join('\n'), /already handed to fix:charge-retry/);
+  assert.match(runInvestigateDone(root, { slug: 'charged-twice' }).problems.join('\n'), /already handed to fix:charge-retry/);
+  writeFileSync(join(root, s.file), setInvestigationStatus(report({}), 'handed', 'fix:charge-retry'));
+  h = await runInvestigateHand(root, { slug: 'charged-twice', config: CONFIG });
+  assert.match(h.problems.join('\n'), /already handed to fix:charge-retry/);
+});
+
+test('a place in the code is a file git tracks in the project, and nothing else', async () => {
+  const { root } = await buildReady({ spec: false });
+  const at = codeLinesIn(root);
+  assert.equal(at('src/orders/state.js'), 1);
+  writeFileSync(join(root, 'untracked.js'), 'x\n');
+  mkdirSync(join(root, '.sureship/investigations'), { recursive: true });
+  writeFileSync(join(root, '.sureship/investigations/self.md'), 'x\n');
+  symlinkSync('/etc/hostname', join(root, 'link.js'));
+  git(root, 'add', 'link.js', '.sureship/investigations/self.md');
+  git(root, 'commit', '-qm', 'link');
+  const fresh = codeLinesIn(root);
+  for (const rel of ['untracked.js', '.sureship/investigations/self.md', '.git/HEAD', '../x.js', '/etc/hostname', './src/orders/state.js', 'src/../src/orders/state.js', 'link.js']) {
+    assert.equal(fresh(rel), null, rel);
+  }
 });
 
 test('hand to a spec makes a work item on the full path whose concept starts from the cause', async () => {
@@ -171,6 +225,17 @@ test('hand to a spec makes a work item on the full path whose concept starts fro
   assert.match(concept, /## Problem\n\nFrom the investigation `\.sureship\/investigations\/slow-search\.md`: charge\(\) retries .* The evidence is E1, E3 there, and the code is at src\/orders\/state\.js:1\./);
   // the person still writes the problem: the concept isn't ready just from the cause
   assert.match(concept, /What is wrong or missing/);
+  assert.match(readFileSync(file, 'utf8'), /^---\nstatus: handed\nhandedTo: spec:slow-search\n---/);
+  assert.ok(h.notes.some((n) => /commit \.sureship\/investigations\/slow-search\.md with \.sureship\/work\/slow-search\//.test(n)));
+
+  // a work item of that name already there: refused, and the report stays found
+  runInvestigateStart(root, { slug: 'slow-list', title: 'The list is slow' });
+  const file2 = join(root, investigationFile('slow-list'));
+  writeFileSync(file2, report({ 'Hand-off': 'To: spec\nWhy: it needs a decision.' }, 'found'));
+  const again = await runInvestigateHand(root, { slug: 'slow-list', name: 'slow-search', config: CONFIG });
+  assert.equal(again.ok, false);
+  assert.match(again.problems.join('\n'), /work item "slow-search" already exists: give --name <another>/);
+  assert.match(readFileSync(file2, 'utf8'), /^---\nstatus: found\n/);
 });
 
 test('the investigate commands from a terminal', async () => {
@@ -188,6 +253,19 @@ test('the investigate commands from a terminal', async () => {
   r = run('investigate', 'done', 'charged-twice', '--json');
   assert.equal(r.status, 0, r.stderr);
   assert.equal(JSON.parse(r.stdout).status, 'found');
+  // hand from a terminal: refusals are JSON too, and exit 1
+  r = run('investigate', 'hand', 'charged-twice', '--to', 'spec', '--json');
+  assert.equal(r.status, 1);
+  assert.match(JSON.parse(r.stdout).problems.join('\n'), /Hand-off section says To: fix/);
+  r = run('investigate', 'hand', 'charged-twice', '--name', 'charge-retry');
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /handed "charged-twice" to the fix "charge-retry"/);
+  // the report moved to the fix's branch: asking again says where it went
+  r = run('investigate', 'hand', 'charged-twice', '--json');
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /already handed to fix:charge-retry: it is on that fix's branch/);
+  r = run('investigate', 'start', 'other', '--title', 'x', '--json');
+  assert.deepEqual(JSON.parse(r.stdout), { slug: 'other', file: '.sureship/investigations/other.md' });
   r = run('investigate', 'check', 'nope');
   assert.notEqual(r.status, 0);
   assert.match(r.stderr, /no investigation "nope"/);

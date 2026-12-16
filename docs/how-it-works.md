@@ -421,12 +421,19 @@ looks like a secret is refused.
 Every id (R, E, H) is numbered, used once, and refers only to ids that exist. While the report
 is open, `investigate check` lists the gaps as notes; once it is found, a gap is a problem.
 
-`sureship investigate hand <name>` starts the next step from a found report. To a fix, it makes
-the work item, branch and worktree as `fix start` does. To a spec, it makes a work item on the
-full path whose concept starts from the cause. Either way the work item records the
-investigation, the fix's pull request body links the report, and the report's status becomes
-`handed` (commit that change in the main checkout). An investigation is not a stage: it comes
-before the work item it hands to.
+`sureship investigate hand <name>` starts the next step from a found report, and refuses one
+already handed. To a fix, it makes the work item, branch and worktree as `fix start` does, and
+the fix's first commit carries the report, marked `handed`: the pull request has the report its
+body links to, and the main checkout is left as its last commit had it. The report doesn't
+count toward a fix's size. To a spec, it makes a work item on the full path in the main
+checkout, whose concept starts from the cause, and marks the report `handed` there; commit the
+report with the work item. Either way the work item records the investigation. An
+investigation is not a stage: it comes before the work item it hands to.
+
+A place in the code is a file git tracks in the project, outside `.git` and `.sureship`, and a
+range runs forwards inside it. The secret check looks for tokens and keys, passwords in URLs
+and in `key=value` settings, bearer tokens and private keys; it is a guard, not a guarantee, so
+paste only the lines that matter.
 
 ### Review against the spec, and the drift check
 
