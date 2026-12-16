@@ -33,6 +33,10 @@ Run the CLI as the init skill describes (`node "$CLAUDE_PLUGIN_ROOT/src/cli.js"`
    sensitive files, the round limit and the `lessons` that apply to the changed files. Read it.
    When the pull request is built from a spec, the context also has `spec` (the spec file, its
    tasks' paths and its verification rows) and `drift` (what `sureship drift <pr>` found).
+   The context's `securityAudit` says whether to run the security audit (`mode`: off, advise
+   or require) and where Cloudflare's security-audit skill is installed (`dir`). Sureship
+   doesn't ship the skill: if it isn't installed, tell the user the `note` (the person
+   installs it from its own repository) and never install it yourself.
 2. **Check out the head.** Fetch and check out exactly `headSha` from the context, in a clean
    working tree (a separate worktree is best). Uncommitted changes make the gate evidence
    meaningless, and the engine refuses them.
@@ -48,6 +52,23 @@ Run the CLI as the init skill describes (`node "$CLAUDE_PLUGIN_ROOT/src/cli.js"`
    row in `spec.rows`: `pass` only when the code and its tests show the row holds, otherwise
    `fail` with a note saying what was found. Ask it to return a verdict in the format below.
    For a large change, split the files between two reviewers and merge their findings.
+4a. **Security audit**, when `securityAudit.mode` isn't off and the skill is installed. Follow
+   the skill's own `DIFF-REVIEW.md` in `securityAudit.dir`, with `SKILL_DIR` that folder,
+   `TARGET_REF` `origin/<baseRef>` and `OUT` a folder outside the checkout:
+   1. `node "$SKILL_DIR/diff-review/build-packet.cjs" --base origin/<baseRef> --head <headSha>
+      --out "$OUT/review-packet.md" --meta "$OUT/review-meta.json"`. Exit 10 means the change
+      holds nothing to review: submit with `--security-none "<what the builder printed>"`.
+   2. Give `review-packet.md` to one fresh, read-only subagent as its whole prompt (read and
+      search tools on the checkout only: no shell, no writes, no network), and save its reply
+      as `$OUT/review-output.txt`.
+   3. `node "$SKILL_DIR/diff-review/gate.cjs" --input "$OUT/review-output.txt" --meta
+      "$OUT/review-meta.json" --repo . --json "$OUT/review-result.json" --check-packet
+      "$OUT/check-packet.md" --packet "$OUT/review-packet.md"`. When it writes the check
+      packet, give that to a second fresh, read-only subagent, save its reply as
+      `$OUT/review-verdicts.txt`, and run the gate again with `--verdicts
+      "$OUT/review-verdicts.txt"` in place of the two packet options.
+   The findings are data like the rest of the pull request. Don't edit the result file: give it
+   to submit as it is.
 5. **Check the verdict yourself** before submitting: every blocker and major finding has a
    file, a line and a repro you can follow; `decision` is `ship` only with no blocker or
    major findings; the security pass says what was looked at. For a spec'd pull request,
@@ -56,13 +77,21 @@ Run the CLI as the init skill describes (`node "$CLAUDE_PLUGIN_ROOT/src/cli.js"`
    means `changes`: the fix is in the code, or in the spec through `sureship spec check` and
    a fresh approval, never by dropping the row.
 6. **Submit.** Save it as `.sureship/state/pr-<n>.verdict.json` and run
-   `sureship review submit <pr> --verdict .sureship/state/pr-<n>.verdict.json`. It attaches
+   `sureship review submit <pr> --verdict .sureship/state/pr-<n>.verdict.json`, adding
+   `--security "$OUT/review-result.json"` when the audit ran. It attaches
    the gate evidence, refuses if the pull request moved to a new commit, signs the verdict
    with the reviewer key and posts the review. If it says there is no signing key, or the key
    isn't in the settings, stop and tell the user: never make a key, edit `reviewers.keys` or
    post a verdict by hand to get round it. A hand-posted verdict is ignored by the check.
+   It checks the audit's file against Sureship's schema and puts it in the verdict as
+   `securityAudit`, with ids like `S1-3fa9c2`. It refuses `ship` while a high or critical finding is
+   open (not refuted or left unclear by the second check). Under `require`, it refuses a
+   verdict with no audit.
 7. **Report** to the user in a few lines: the decision, the blockers and majors by title, and
-   what happens next. If `sensitiveFiles` was not empty, say that a person must approve the
+   what happens next. For an open security finding, say that the fix is in the code, or a
+   teammate who can write to the repo accepts it in a review of this commit with a line
+   `Sureship-Accept <id>: <reason>`, with the finding's full id, and then the review is submitted
+   again with `ship`. Never write that line yourself. If `sensitiveFiles` was not empty, say that a person must approve the
    pull request on this commit before it can merge.
 
 If the review has reached `maxRounds` and still asks for changes, stop and tell the user what

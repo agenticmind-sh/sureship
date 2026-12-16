@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Security audit with Cloudflare's skill.** `/sureship:review` runs Cloudflare's
+  security-audit skill (installed by you, not shipped) on the diff, and
+  `review submit --security <result.json>` adds its findings to the verdict. An open high or
+  critical finding blocks the check until a teammate accepts it with a
+  `Sureship-Accept S1-3fa9c2: <reason>` line in a review on the head commit. `sureship audit
+  <final.json> --version <v>` records a full audit before a release, with counts and ids only.
+  `doctor` checks the skill is installed. New setting `review.securityAudit` (`advise` by
+  default). Existing projects get `advise`: a review with no audit shows a note and still passes.
 - **Review against the spec, and the drift check.** For a pull request built from a spec,
   `sureship review prepare` adds the spec and its verification rows to the context, and the
   verdict gains a `verification` section with one pass or fail per row. `sureship drift <pr>`

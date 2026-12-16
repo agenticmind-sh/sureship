@@ -81,6 +81,7 @@ export const configSchema = {
         maxRounds: { type: 'integer', min: 1, max: 10 },
         requireSecurityPass: { type: 'boolean' },
         planSignoff: { type: 'boolean' },
+        securityAudit: { type: 'string', enum: ['off', 'advise', 'require'] },
       },
     },
     gates: { type: 'array', items: gateSchema },
@@ -102,7 +103,7 @@ export const DEFAULTS = Object.freeze({
       '**/{payment,payments,billing,checkout}/**',
     ],
   },
-  review: { maxRounds: 3, requireSecurityPass: true, planSignoff: true },
+  review: { maxRounds: 3, requireSecurityPass: true, planSignoff: true, securityAudit: 'advise' },
   gates: [],
 });
 

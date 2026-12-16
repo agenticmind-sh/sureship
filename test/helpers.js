@@ -1,4 +1,6 @@
 // Shared test helpers: a fake GitHub with the same methods as the real REST client.
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { normalizeConfig } from '../src/config.js';
 import { renderComment } from '../src/verdict.js';
 import { generateSigningKey, signingKeyFrom, signVerdict } from '../src/signing.js';
@@ -166,3 +168,13 @@ export async function signConcept(root, slug, { key = KEY, repo = REPO, by = 'An
 
 /** The reviewer keys and repository a confirmed stage is checked against in tests. */
 export const SIGNERS = Object.freeze({ keys: normalizeConfig({ version: 1, reviewers: { keys: KEYS_SETTING } }).reviewers.keys, repo: REPO });
+
+/** A stand-in for Cloudflare's security-audit skill: the files Sureship looks for, in `<dir>/security-audit`. */
+export function fakeSkill(dir) {
+  const skill = join(dir, 'security-audit');
+  mkdirSync(join(skill, 'diff-review'), { recursive: true });
+  writeFileSync(join(skill, 'SKILL.md'), '---\nname: security-audit\n---\n');
+  writeFileSync(join(skill, 'diff-review', 'gate.cjs'), '');
+  writeFileSync(join(skill, 'diff-review', 'build-packet.cjs'), '');
+  return skill;
+}

@@ -7,6 +7,7 @@ import { validate, SchemaError } from './schema.js';
 import { evidenceEntrySchema } from './evidence.js';
 import { VERDICT_MARKER } from './config.js';
 import { verifyVerdict } from './signing.js';
+import { securityAuditSchema, isOpen } from './security.js';
 
 export const SEVERITIES = Object.freeze(['blocker', 'major', 'minor', 'nit']);
 const SHA = '^[0-9a-f]{40}$';
@@ -48,6 +49,7 @@ export const verdictSchema = {
       },
     },
     findings: { type: 'array', items: findingSchema },
+    securityAudit: securityAuditSchema,
     verified: { type: 'array', items: { type: 'string' } },
     verification: {
       type: 'array',
@@ -112,6 +114,11 @@ export function checkVerdict(v) {
     ids.add(r.id);
     if (r.result === 'fail' && !(r.note && r.note.trim())) errors.push(`verification[${i}] (${r.id}) failed: say in "note" what was found`);
   }
+  const sids = new Set();
+  for (const [i, f] of (v.securityAudit?.findings || []).entries()) {
+    if (sids.has(f.id)) errors.push(`securityAudit.findings[${i}]: ${f.id} is there more than once`);
+    sids.add(f.id);
+  }
   const failed = (v.verification || []).filter((r) => r.result === 'fail').map((r) => r.id);
   if (v.decision === 'ship' && failed.length) errors.push(`decision is "ship" but verification ${failed.join(', ')} failed`);
   for (const e of v.evidence || []) {
@@ -149,6 +156,26 @@ function fmtFinding(f, i) {
 }
 
 /** The full comment body: readable review plus machine-readable data. */
+const cell = (t) => String(t ?? '').replace(/\r?\n/g, ' ').replace(/\|/g, '\\|');
+
+/** The security audit's part of the comment. */
+function renderAudit(a) {
+  const out = ["### 🛡️ Security audit (Cloudflare's security-audit skill)"];
+  if (a.status !== 'ran') return [...out, `${a.status}${a.reason ? `: ${a.reason}` : ''}`];
+  const list = a.findings || [];
+  out.push(list.length ? `${list.length} finding${list.length === 1 ? '' : 's'}, ${list.filter(isOpen).length} open high or critical` : 'no findings');
+  if (a.complete === false) out.push('', "The audit didn't read every changed line, or couldn't say it did.");
+  if (list.length) {
+    out.push('', '| Id | Severity | Second check | Where | Finding |', '|---|---|---|---|---|');
+    for (const f of list) {
+      const state = f.accepted ? `accepted by ${f.accepted.by}: ${f.accepted.reason}` : f.check;
+      out.push(`| ${f.id} | ${f.severity} (${f.confidence} confidence) | ${cell(state)} | \`${cell(f.file)}:${f.line}\` | ${cell(f.title)} |`);
+    }
+  }
+  if (a.more) out.push('', `${a.more} more finding${a.more === 1 ? '' : 's'} didn't fit in this review${a.moreOpen ? `, ${a.moreOpen} of them open high or critical` : ''}${a.moreMaybeOpen ? ', and some the skill left out may be open' : ''}.`);
+  return out;
+}
+
 export function renderComment(v, { skip } = {}) {
   const c = countFindings(v.findings);
   const head = v.decision === 'ship' ? '✅ Ready to ship' : '❌ Changes needed';
@@ -169,6 +196,7 @@ export function renderComment(v, { skip } = {}) {
     list.forEach((f, i) => out.push('', fmtFinding(f, i)));
   }
   out.push('', '### 🔐 Security pass', `${v.securityPass.status}${v.securityPass.note ? `: ${v.securityPass.note}` : ''}`);
+  if (v.securityAudit) out.push('', ...renderAudit(v.securityAudit));
   if (v.verification?.length) {
     out.push('', '### 📋 Verification against the spec', '', '| Row | Result | What was found |', '|---|---|---|');
     for (const r of v.verification) out.push(`| ${r.id} | ${r.result === 'pass' ? '✅ pass' : '❌ fail'} | ${String(r.note ?? '').replace(/\r?\n/g, ' ').replace(/\|/g, '\\|')} |`);

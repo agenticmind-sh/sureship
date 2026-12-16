@@ -85,8 +85,12 @@ Usage:
       Gather what a fresh reviewer needs into .sureship/state/pr-<n>.context.json.
   sureship gates [--pr <n>] [--only a,b]
       Run the gates this change needs on the current commit and record the evidence.
-  sureship review submit <pr> --verdict <file.json>
+  sureship review submit <pr> --verdict <file.json> [--security <result.json> | --security-none <why>]
       Check the verdict, attach the evidence, sign it and post the review on the pull request.
+      --security is the result of Cloudflare's security-audit skill (its gate's --json file).
+  sureship audit <final.json> [--version <v>] [--baseline <baseline.json>] [--force] [--json]
+      Before a release: record a summary of a full audit with Cloudflare's skill in
+      .sureship/releases/<version>/audit.json, beside the QA checklist.
   sureship keys new [--name <name>] [--out <file>] [--force]
       Make the reviewer signing key and add its public key to .sureship/config.json.
   sureship keys show
@@ -163,7 +167,7 @@ function github(root) {
 async function main(argv) {
   const args = parseArgs(argv, { boolean: ['dryRun', 'force', 'post', 'help', 'offline', 'json', 'new', 'fromCode', 'questions', 'program', 'draft'] });
   const [cmd, ...rest] = args._;
-  if (args.version && cmd !== 'qa') return console.log(VERSION); // qa takes --version <v> for the release
+  if (args.version && cmd !== 'qa' && cmd !== 'audit') return console.log(VERSION); // qa and audit take --version <v> for the release
   if (!cmd || args.help || cmd === 'help') return console.log(HELP);
   if (cmd === 'keys') {
     const [sub] = rest;
@@ -393,7 +397,9 @@ async function main(argv) {
       }
       if (sub === 'submit') {
         if (!args.verdict || args.verdict === true) throw new Error('--verdict <file.json> is required');
-        await submitReview({ root, config, gh, number: prNumber(n), verdictFile: args.verdict });
+        if (args.security === true) throw new Error('--security needs the file the skill\'s gate wrote (gate.cjs --json)');
+        if (args.securityNone === true) throw new Error('--security-none needs a reason, such as "only docs changed"');
+        await submitReview({ root, config, gh, number: prNumber(n), verdictFile: args.verdict, securityFile: args.security, securityNone: args.securityNone });
         return 0;
       }
       throw new Error('use `sureship review prepare <pr>` or `sureship review submit <pr> --verdict <file>`');
@@ -443,6 +449,12 @@ async function main(argv) {
       if (results.some((r) => r.status === 'fail')) return 1;
       // nothing wrong was found, but the required check was not verified: say so in the exit code too
       return !args.offline && results.some((r) => r.unverified) ? 2 : 0;
+    }
+    case 'audit': {
+      const { runAudit, renderAudit } = await import('./commands/audit.js');
+      const r = runAudit({ root, report: rest[0], version: args.version, baseline: args.baseline, force: args.force });
+      console.log(args.json ? JSON.stringify(r, null, 2) : renderAudit(r));
+      return 0;
     }
     case 'qa': {
       let gh = null;

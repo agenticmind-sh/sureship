@@ -44,6 +44,7 @@ turn the check off for itself.
 | `review.maxRounds` | `3` | After this many rounds of changes, a person should look |
 | `review.requireSecurityPass` | `true` | A verdict with a skipped security pass blocks the merge |
 | `review.planSignoff` | `true` | A change to a plan the base branch already has (a spec, its phases or the concept) needs an approving review from someone who can write to the repo. Turn it off when you work alone |
+| `review.securityAudit` | `advise` | Cloudflare's security audit on each review: `off`, `advise` (missing audit is a note) or `require` (no verdict without it). An open high or critical finding blocks unless a teammate accepts it. See [Security audit](how-it-works.md#security-audit-with-cloudflares-skill) |
 
 ## Gates
 
