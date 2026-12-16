@@ -17,7 +17,8 @@ import { git, tryGit, defaultBranch } from '../git.js';
 import { PATHS, assertCanStart, saveItem, syncBuild } from '../state.js';
 import { loadWork, saveWork, createWork, linkWork, itemForWork, withSigners, workFile, assertSlug, WORK_FILE } from '../work.js';
 import { rulesFileOf } from '../config.js';
-import { insideProject } from '../tree.js';
+import { insideProject, writePlainText } from '../tree.js';
+import { INVESTIGATIONS_DIR } from '../investigation.js';
 import { signers } from './concept.js';
 import { runSpecCheck } from './spec.js';
 import { runClaimsCheck } from './claims.js';
@@ -182,8 +183,11 @@ function recordStarted(dir, work, ctx, now) {
   saveItem(dir, item);
 }
 
-/** A small change with no spec: a work item on the review-only path, in its own worktree. */
-export async function runFixStart(root, { slug, title, config = {}, base, by, now = new Date() } = {}) {
+/**
+ * A small change with no spec: a work item on the review-only path, in its own branch and worktree. `carry` is { path: text } of files to add to the
+ * fix's first commit, such as the investigation that found its cause.
+ */
+export async function runFixStart(root, { slug, title, config = {}, base, by, investigation = null, carry = {}, now = new Date() } = {}) {
   assertSlug(slug);
   const out = result(slug, 'fix');
   if (loadWork(root, slug)) {
@@ -201,8 +205,10 @@ export async function runFixStart(root, { slug, title, config = {}, base, by, no
   try {
     const { work } = createWork(made.dir, { slug, title, path: 'review-only', owner: who(root, by), now });
     work.build = { kind: 'fix', branch, base: out.base, startedAt: now.toISOString(), by: who(root, by) };
+    if (investigation) work.investigation = investigation;
     saveWork(made.dir, work);
-    commitIn(made.dir, [workFile(slug, WORK_FILE)], `Start fix ${slug}`);
+    for (const [rel, text] of Object.entries(carry)) writePlainText(made.dir, rel, text);
+    commitIn(made.dir, [workFile(slug, WORK_FILE), ...Object.keys(carry)], `Start fix ${slug}`);
   } catch (e) {
     dropWorktree(root, made.dir, branch);
     throw e;
@@ -248,7 +254,8 @@ function changes(root, base, slug) {
     .split('\n')
     .filter(Boolean)
     .map((l) => l.split('\t'))
-    .filter(([, , f]) => !f.startsWith(folder));
+    // the work folder and investigation reports are records, not the change
+    .filter(([, , f]) => !f.startsWith(folder) && !f.startsWith(`${INVESTIGATIONS_DIR}/`));
   const lines = rows.reduce((n, [a, d]) => n + (Number(a) || 0) + (Number(d) || 0), 0);
   const binary = rows.filter(([a]) => a === '-').length;
   return { ref, files: rows.map((r) => r[2]), lines, binary };

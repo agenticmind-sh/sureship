@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Investigations.** `sureship investigate start <name>` writes a root-cause report in
+  `.sureship/investigations/`, `investigate done` marks the cause found only when it rests on
+  evidence (every request answered or skipped, one hypothesis confirmed and none open, a place
+  in the code that exists), and `investigate hand` starts a fix or a spec from it, linked in
+  the work item and the pull request. The `/sureship:investigate` skill asks the developer for
+  exact evidence one request at a time, with no production access.
 - **Security audit with Cloudflare's skill.** `/sureship:review` runs Cloudflare's
   security-audit skill (installed by you, not shipped) on the diff, and
   `review submit --security <result.json>` adds its findings to the verdict. An open high or

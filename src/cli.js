@@ -81,6 +81,14 @@ Usage:
   sureship fix open <name> [--title <t>] [--summary <text>] [--draft] [--json]
       A small change with no spec (review-only path), in its own branch and worktree. Refused
       past 10 files or 400 changed lines: bigger work gets a spec.
+  sureship investigate start <name> --title <the symptom>
+  sureship investigate check <name> [--json]
+  sureship investigate done <name> [--json]
+  sureship investigate hand <name> [--to fix|spec] [--name <work>] [--base <branch>] [--json]
+      Find a bug's root cause from evidence, in .sureship/investigations/<name>.md. done passes
+      only when one hypothesis is confirmed by evidence, none is open, every request for
+      evidence is answered or skipped, and the root cause names evidence and a place in the
+      code. hand then starts the fix, or a work item whose concept starts from the cause.
   sureship review prepare <pr>
       Gather what a fresh reviewer needs into .sureship/state/pr-<n>.context.json.
   sureship gates [--pr <n>] [--only a,b]
@@ -449,6 +457,30 @@ async function main(argv) {
       if (results.some((r) => r.status === 'fail')) return 1;
       // nothing wrong was found, but the required check was not verified: say so in the exit code too
       return !args.offline && results.some((r) => r.unverified) ? 2 : 0;
+    }
+    case 'investigate': {
+      const [sub, slug] = rest;
+      const inv = await import('./commands/investigate.js');
+      const { investigationStartSchema, investigationCheckSchema, investigationHandSchema } = await import('./investigation.js');
+      const str = (v) => (typeof v === 'string' ? v : undefined);
+      if (sub === 'start') {
+        const r = inv.runInvestigateStart(root, { slug, title: str(args.title) });
+        console.log(args.json ? JSON.stringify(assertValid(r, investigationStartSchema, 'investigate start'), null, 2) : inv.renderInvestigation(r, 'start'));
+        return 0;
+      }
+      if (sub === 'check' || sub === 'done') {
+        const r = sub === 'check' ? inv.runInvestigateCheck(root, { slug }) : inv.runInvestigateDone(root, { slug });
+        if (args.json) console.log(JSON.stringify(assertValid(r, investigationCheckSchema, `investigate ${sub}`), null, 2));
+        else (r.problems.length ? console.error : console.log)(inv.renderInvestigation(r, sub));
+        return r.problems.length || (sub === 'done' && r.status !== 'found') ? 1 : 0;
+      }
+      if (sub === 'hand') {
+        const r = await inv.runInvestigateHand(root, { slug, to: args.to, name: args.name, config: loadConfig(root), base: str(args.base) });
+        if (args.json) console.log(JSON.stringify(assertValid(r, investigationHandSchema, 'investigate hand'), null, 2));
+        else (r.ok ? console.log : console.error)(inv.renderInvestigation(r, 'hand'));
+        return r.ok ? 0 : 1;
+      }
+      throw new Error('use `sureship investigate start|check|done|hand <name>`');
     }
     case 'audit': {
       const { runAudit, renderAudit } = await import('./commands/audit.js');

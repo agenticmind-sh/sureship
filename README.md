@@ -108,7 +108,9 @@ yourself by copying its `skills/security-audit` folder to `~/.claude/skills/secu
 
 0.2 is complete in the code: `status`, work items, lessons, `doctor`, the QA checklist and the
 deploy check. 0.3 adds
-`spec`, the clash check, `build` and `fix` (in the code now), and review against the spec with the drift check. See the [changelog](CHANGELOG.md).
+`spec`, the clash check, `build` and `fix` (in the code now), and review against the spec with the drift check.
+`/sureship:investigate` finds a bug's root cause from evidence the developer gives, without
+production access, and hands it to a fix or a spec. See the [changelog](CHANGELOG.md).
 
 ## Licence
 

@@ -193,6 +193,7 @@ export function pullBody({ work, kind, specFile = null, specDigest = null, ancho
   } else {
     out.push(`**Work item:** \`${work.slug}\`, a small fix with no spec (review-only path).`);
   }
+  if (work.investigation) out.push('', `**Root cause:** found in the investigation \`.sureship/investigations/${work.investigation}.md\`.`);
   return out.join('\n');
 }
 
