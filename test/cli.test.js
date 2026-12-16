@@ -83,6 +83,10 @@ test('gates refuses a dirty tree and a checkout that is not the pull request hea
   // a clone with no copy of the base branch to compare with
   await assert.rejects(runGatesCommand({ root, config: loadConfig(root), log: () => {} }), /there is no origin\/main in this clone to compare with: run `git fetch origin main`, or pass --base/);
   await assert.rejects(runGatesCommand({ root, config: loadConfig(root), base: 'no-such-branch', log: () => {} }), /there is no commit "no-such-branch" in this clone/);
+  // a tag or a commit works as --base
+  execFileSync('git', ['tag', 'v1', 'HEAD'], { cwd: root });
+  assert.equal((await runGatesCommand({ root, config: loadConfig(root), base: 'v1', log: () => {} })).evidence.sha, sha);
+  assert.equal((await runGatesCommand({ root, config: loadConfig(root), base: sha, log: () => {} })).evidence.sha, sha);
   const ok = new FakeGitHub({ pr: pr({ headSha: sha }), files: ['a.js'] });
   const r = await runGatesCommand({ root, config: loadConfig(root), gh: ok, number: 7, log: () => {} });
   assert.equal(r.evidence.sha, sha);
@@ -218,4 +222,20 @@ test('the merge gate is the merge command, and ship is no longer a command', () 
   const old = run(['ship', '1'], root);
   assert.notEqual(old.status, 0);
   assert.match(old.stderr, /unknown command "ship"/);
+});
+
+test('gates refuses --base with no value, --pr with --base, and a shallow clone with no shared commit', async () => {
+  const { root } = repo();
+  let r = run(['gates', '--base'], root);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /--base needs a value/);
+  r = run(['gates', '--pr', '7', '--base', 'main'], root);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /use --pr or --base, not both/);
+
+  // a depth-1 clone: origin/main is there, the commit it shares with HEAD is not
+  const g = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8' }).trim();
+  const clone = mkdtempSync(join(tmpdir(), 'sureship-shallow-'));
+  g(clone, 'clone', '-q', '--depth', '1', '--no-single-branch', `file://${root}`, '.');
+  await assert.rejects(runGatesCommand({ root: clone, config: loadConfig(clone), log: () => {} }), /no commit that origin\/main and HEAD share[\s\S]*git fetch --unshallow/);
 });

@@ -433,6 +433,8 @@ async function main(argv) {
     }
     case 'gates': {
       const config = loadConfig(root);
+      if (args.base !== undefined && typeof args.base !== 'string') throw new Error('--base needs a value: a branch or commit to compare with');
+      if (args.pr !== undefined && args.base !== undefined) throw new Error('use --pr or --base, not both: with --pr the files come from the pull request');
       const number = args.pr ? prNumber(args.pr) : null;
       const gh = number ? github(root) : null;
       const only = typeof args.only === 'string' ? args.only.split(',') : undefined;

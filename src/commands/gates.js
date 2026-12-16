@@ -28,6 +28,10 @@ export async function runGatesCommand({ root, config, gh, number, base, only, lo
         ? `there is no commit "${base}" in this clone to compare with: pass a branch or commit that exists`
         : `there is no ${ref} in this clone to compare with: run \`git fetch origin ${config.baseBranches[0]}\`, or pass --base <branch or commit>`);
     }
+    // a shallow clone (CI's usual depth of 1) has the branch but not the commit both grew from
+    if (!tryGit(['merge-base', ref, 'HEAD'], root)) {
+      throw new Error(`this clone has no commit that ${ref} and HEAD share, so the changed files can't be worked out: fetch more history (\`git fetch --unshallow\`, or fetch-depth: 0 in GitHub Actions)`);
+    }
     files = changedFiles(ref, root);
   }
   log(`sureship gates: ${files.length} changed file(s) at ${short(sha)}`);
