@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- `risk.authorSignoff` (off by default) lets a repo one person owns sign off a sensitive path
+  or a plan change when that person opened the pull request, as happens when a coding agent
+  works under the owner's account: GitHub doesn't let an author approve their own pull request,
+  so nobody could sign off. The author, an admin of the repo, adds a review on the head commit
+  whose first line is `Sureship-Owner-Signoff: <what they checked>`, and the status, `merge` and
+  `verify-deploy` say it was signed off by the author alone. `doctor` warns when it is on and
+  more than one person can write to the repo, or the workflow doesn't run on edited reviews.
+  The workflow `init` writes now also runs when a review is edited, so taking a sign-off back updates the check (add `edited` to the
+  `pull_request_review` types in an existing workflow). Found in the first trial on a real
+  repo.
 - The CLI works behind a web proxy. Node's fetch ignores `HTTPS_PROXY` unless it starts with
   `NODE_USE_ENV_PROXY=1`, so every GitHub call failed or hung; the CLI now starts itself with it
   when a proxy is set (Node 22.21+ or 24+), and on an older Node a failed GitHub call names the

@@ -102,7 +102,9 @@ Run the CLI as the init skill describes (`node "$CLAUDE_PLUGIN_ROOT/src/cli.js"`
    teammate who can write to the repo accepts it in a review of this commit with a line
    `Sureship-Accept <id>: <reason>`, with the finding's full id, and then the review is submitted
    again with `ship`. Never write that line yourself. If `sensitiveFiles` was not empty, say that a person must approve the
-   pull request on this commit before it can merge.
+   pull request on this commit before it can merge (or, where the settings turn on
+   `risk.authorSignoff`, the author signs off with a `Sureship-Owner-Signoff:` line in a review
+   of this commit; never write that line yourself).
 
 If the review has reached `maxRounds` and still asks for changes, stop and tell the user what
 keeps failing instead of starting another round.

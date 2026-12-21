@@ -11,6 +11,58 @@ import { signoffProblems, roundCap, capProblem } from './program.js';
 
 export const SKIP_REASON_RE = /^[ \t>*-]*sureship-skip-reason:[ \t]*(\S.*)$/im;
 
+/**
+ * The author's own sign-off on a sensitive change, for a repo where one person both opens the
+ * pull requests and owns the repo (risk.authorSignoff). GitHub doesn't let an author approve
+ * their own pull request, so it is a line in a review: `Sureship-Owner-Signoff: <reason>`.
+ * It counts only as the review's first line, at the start of the line, so it is plain text every
+ * reader sees: nothing before it can hide it in a code block, an HTML comment or other raw HTML.
+ */
+export const OWNER_SIGNOFF_RE = /^sureship-owner-signoff[ \t]*:(.*)$/i;
+const firstLine = (body) => {
+  const text = String(body || '').replace(/^\uFEFF/, '');
+  const at = text.search(/\S/);
+  if (at < 0) return '';
+  const start = text.lastIndexOf('\n', at) + 1; // the line's own start, so an indented line stays indented
+  const end = text.indexOf('\n', at);
+  return text.slice(start, end < 0 ? undefined : end).replace(/\r$/, '');
+};
+const ownerLine = (r) => OWNER_SIGNOFF_RE.exec(firstLine(r.body));
+export const hasOwnerSignoff = (r) => Boolean(ownerLine(r));
+// characters that show nothing or change how text around them reads: control and format
+// characters, private-use, combining joiners, variation selectors, tags and blank fillers
+const HIDDEN = /[\p{C}\u034F\u115F\u1160\u3164\uFFA0\uFE00-\uFE0F\u{E0000}-\u{E01EF}]/gu;
+const cleanReason = (text) => {
+  const plain = String(text).replace(HIDDEN, '').replace(/\p{Z}+/gu, ' ').trim();
+  return [...plain].slice(0, 200).join('').trim();
+};
+const realReason = (reason) => !reason.includes('<') && (reason.match(/[\p{L}\p{N}]/gu) || []).length >= 8;
+
+/**
+ * The author's sign-off that counts on this commit: { login, reason } or null, and why the
+ * author's own lines didn't count (`ignored`). A line counts when it is in a review (approving or
+ * a comment) on the head commit, by the pull request's author, not a bot, who is an admin of the
+ * repo, with a real reason. Only when the base branch's settings turn risk.authorSignoff on.
+ */
+export function ownerSignoff(reviews, pr, config) {
+  const ignored = [];
+  if (config.risk.authorSignoff !== true || !pr.author) return { signoff: null, ignored };
+  for (const r of [...reviews].reverse()) {
+    if (r.login !== pr.author || r.userType === 'Bot') continue;
+    if (r.state !== 'APPROVED' && r.state !== 'COMMENTED') continue;
+    const m = ownerLine(r);
+    if (!m) continue;
+    const reason = cleanReason(m[1]);
+    let why = null;
+    if (r.commitId !== pr.headSha) why = `it is on commit ${short(r.commitId || '')}, not ${short(pr.headSha)}`;
+    else if (r.role !== 'admin') why = r.writerError ? `${r.login}'s access couldn't be checked` : `${r.login} isn't an admin of the repo`;
+    else if (!realReason(reason)) why = 'it needs a real reason: say what was checked';
+    if (!why) return { signoff: { login: r.login, reason }, ignored };
+    if (ignored.length < 3) ignored.push(`the author's Sureship-Owner-Signoff line doesn't count: ${why}`);
+  }
+  return { signoff: null, ignored };
+}
+
 export function skipReason(body) {
   const m = String(body || '').match(SKIP_REASON_RE);
   return m ? m[1].trim().slice(0, 300) : null;
@@ -145,19 +197,25 @@ export function evaluate(config, facts, opts = {}) {
   }
 
   const approvals = reviews.filter((r) => r.state === 'APPROVED' && r.commitId === head && r.userType !== 'Bot' && r.login !== pr.author);
-  const signedOff = approvals.some((r) => r.writer === true);
+  const byTeammate = approvals.some((r) => r.writer === true);
   const outsiders = approvals.filter((r) => r.writer !== true).map((r) => r.login);
-  const hint = outsiders.length ? ` (an approval from ${outsiders.slice(0, 3).join(', ')} doesn't count: only someone who can write to the repo signs off${approvals.some((r) => r.writerError) ? ', and their access couldn\'t be checked' : ''})` : '';
+  const byOwner = byTeammate ? { signoff: null, ignored: [] } : ownerSignoff(reviews, pr, config);
+  const owner = byOwner.signoff;
+  const signedOff = byTeammate || Boolean(owner);
+  let hint = outsiders.length ? ` (an approval from ${outsiders.slice(0, 3).join(', ')} doesn't count: only someone who can write to the repo signs off${approvals.some((r) => r.writerError) ? ', and their access couldn\'t be checked' : ''})` : '';
+  if (config.risk.authorSignoff === true) hint += `${hint ? ';' : ','} or the author, an admin of the repo, starts a review of it with a line "Sureship-Owner-Signoff: <what they checked>"`;
   const risky = filterFiles(files, config.risk.humanSignoff);
-  if (risky.length && !signedOff) {
-    const list = risky.slice(0, 3).join(', ') + (risky.length > 3 ? ` and ${risky.length - 3} more` : '');
-    problems.push(`changes to sensitive paths (${list}) need an approving review from a person on commit ${short(head)}${hint}`);
-  }
+  const needs = [];
+  if (risky.length) needs.push(`changes to sensitive paths (${risky.slice(0, 3).join(', ') + (risky.length > 3 ? ` and ${risky.length - 3} more` : '')}) need`);
   // a change of course goes through a teammate, like a sensitive path (unless the repo turned it off)
-  if (config.review.planSignoff !== false) {
-    for (const reason of drift?.signoff || []) {
-      if (!signedOff) problems.push(`${reason}: it needs an approving review from a person on commit ${short(head)}${hint}`);
-    }
+  if (config.review.planSignoff !== false) for (const reason of drift?.signoff || []) needs.push(`${reason}: it needs`);
+  if (!signedOff) {
+    for (const what of needs) problems.push(`${what} an approving review from a person on commit ${short(head)}${hint}`);
+    if (needs.length) notes.push(...byOwner.ignored);
+  } else if (owner && needs.length) {
+    // shown on the status and in the summary, so whoever reads it sees no second person checked
+    notes.push(`signed off by the author ${owner.login} alone, as an admin of the repo (risk.authorSignoff): ${owner.reason}`);
+    return result({ description: `Reviewed; signed off by the author ${owner.login} alone: ${owner.reason}`, ownerSignoff: owner });
   }
 
   return result({});

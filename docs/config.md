@@ -41,6 +41,7 @@ turn the check off for itself.
 | `skip.label` | `sureship:skip` | The label that skips the check, with a `Sureship-Skip-Reason:` line |
 | `reviewers.keys` | `[]` | Public keys of the reviewers. Only verdicts signed with one of them count. With none, nothing can pass in `enforce` mode |
 | `risk.humanSignoff` | see above | Paths that need an approving review on the head commit from a person who can write to the repo (not the author, not a bot) |
+| `risk.authorSignoff` | `false` | For a repo one person owns and works in alone: the pull request's author, when they are an admin of the repo, may sign off a sensitive path or a plan change with a review on the head commit whose first line is `Sureship-Owner-Signoff: <what they checked>`. The status and the merge say it was signed off by the author alone. See [Working alone](how-it-works.md#working-alone-the-authors-sign-off) |
 | `review.maxRounds` | `3` | After this many review rounds of a program phase ask for changes, the program pauses until a teammate adds a `Sureship-Continue:` line |
 | `review.requireSecurityPass` | `true` | A verdict with a skipped security pass blocks the merge |
 | `review.planSignoff` | `true` | A change to a plan the base branch already has (a spec, its phases or the concept) needs an approving review from someone who can write to the repo. Turn it off when you work alone |

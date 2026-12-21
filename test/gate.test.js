@@ -146,3 +146,74 @@ test('report lists what blocks the merge', () => {
   assert.match(md, /### ❌ sureship\/verdict for #7/);
   assert.match(md, /What blocks the merge/);
 });
+
+test("with risk.authorSignoff, the repo's admin who opened the pull request can sign off a sensitive change alone", () => {
+  const files = ['db/migrations/0042_add_index.sql'];
+  const owner = (o) => ({ login: 'dev', state: 'COMMENTED', commitId: SHA, userType: 'User', writer: true, role: 'admin', body: 'Sureship-Owner-Signoff: ran the migration on a copy of production', ...o });
+  const on = config({ risk: { humanSignoff: ['**/migrations/**'], authorSignoff: true } });
+  // off by default: the author's line counts for nothing, and the problem doesn't mention it
+  let r = evaluate(config(), facts({ files, reviews: [owner()] }));
+  assert.equal(r.state, 'failure');
+  assert.doesNotMatch(r.problems[0], /Sureship-Owner-Signoff/);
+  // on: the author's line on the head commit signs off, and the status says no second person checked
+  r = evaluate(on, facts({ files, reviews: [owner()] }));
+  assert.equal(r.state, 'success', r.problems.join('; '));
+  assert.match(r.description, /^Reviewed; signed off by the author dev alone: ran the migration on a copy of production/);
+  assert.match(r.notes.join('\n'), /signed off by the author dev alone, as an admin of the repo \(risk\.authorSignoff\)/);
+  assert.deepEqual(r.ownerSignoff, { login: 'dev', reason: 'ran the migration on a copy of production' });
+  assert.equal(evaluate(on, facts({ files, reviews: [owner({ state: 'APPROVED' })] })).state, 'success');
+  // what doesn't count
+  const fails = (o, why) => {
+    const x = evaluate(on, facts({ files, reviews: [owner(o)] }));
+    assert.equal(x.state, 'failure', why);
+    assert.match(x.problems[0], /or the author, an admin of the repo, starts a review of it with a line "Sureship-Owner-Signoff: <what they checked>"/, why);
+    return x;
+  };
+  // the author's own lines that don't count say why
+  assert.match(fails({ commitId: SHA2 }, 'a sign-off on an older commit').notes.join('\n'), /the author's Sureship-Owner-Signoff line doesn't count: it is on commit /);
+  assert.match(fails({ role: 'write' }, 'the author can write but is not an admin').notes.join('\n'), /dev isn't an admin of the repo/);
+  assert.match(fails({ role: 'none', writerError: 'timed out' }, 'access not checked').notes.join('\n'), /dev's access couldn't be checked/);
+  fails({ role: undefined }, 'access not checked');
+  assert.match(fails({ body: 'Sureship-Owner-Signoff: <what they checked>' }, 'the placeholder').notes.join('\n'), /needs a real reason/);
+  fails({ body: 'Sureship-Owner-Signoff: ok' }, 'a reason too short to say what was checked');
+  fails({ body: 'Notes:\n```\nSureship-Owner-Signoff: ran the migration on a copy\n```' }, 'a line in a code block');
+  fails({ body: '<!--\nSureship-Owner-Signoff: ran the migration on a copy\n-->' }, 'a line in an HTML comment the review does not show');
+  // only the review's first line counts, at the start of the line, so nothing can hide it
+  for (const body of [
+    '```\nx\n```\nSureship-Owner-Signoff: ran the migration on a copy',
+    '<!x\nSureship-Owner-Signoff: ran the migration on a copy\n>',
+    '<style>\nSureship-Owner-Signoff: ran the migration on a copy\n</style>',
+    '    Sureship-Owner-Signoff: ran the migration on a copy',
+    '> Sureship-Owner-Signoff: ran the migration on a copy',
+    'Looks good.\nSureship-Owner-Signoff: ran the migration on a copy',
+  ]) fails({ body }, JSON.stringify(body));
+  assert.equal(evaluate(on, facts({ files, reviews: [owner({ body: '\n\nSureship-Owner-Signoff: ran the migration on a copy\n\nMore notes below.' })] })).state, 'success', 'the first line, after blank lines, with more text after it');
+  // a reason has to say something a reader can see
+  assert.match(fails({ body: 'Sureship-Owner-Signoff: \u00a0\u200b\u3164\u{E0041}\u{E0042}' }, 'an invisible reason').notes.join('\n'), /needs a real reason/);
+  fails({ body: 'Sureship-Owner-Signoff: <what I checked> ok fine' }, 'a placeholder left in');
+  fails({ body: 'Sureship-Owner-Signoff: checked everything here <!--' }, 'an unclosed tag that would hide the rest of the status page');
+  const tagged = evaluate(on, facts({ files, reviews: [owner({ body: 'Sureship-Owner-Signoff: ran the migration\u{E0049}\u{E0047} on a copy' })] }));
+  assert.equal(tagged.state, 'success');
+  assert.doesNotMatch(tagged.description, /[\u{E0000}-\u{E007F}]/u, 'hidden tag characters are dropped');
+  // a hostile body is read in linear time
+  const started = Date.now();
+  for (const body of ['`'.repeat(65536), '~'.repeat(65536), '<!--'.repeat(16384), ' '.repeat(65535) + 'x']) evaluate(on, facts({ files, reviews: [owner({ body })] }));
+  assert.ok(Date.now() - started < 1000, `took ${Date.now() - started} ms`);
+  assert.equal(evaluate(on, facts({ files, reviews: [owner({ body: 'Sureship-Owner-Signoff: ran it\u202e on a copy of prod' })] })).description.includes('\u202e'), false, 'control and direction characters are dropped');
+  fails({ login: 'someone' }, 'another person writes the line: they approve instead');
+  fails({ userType: 'Bot' }, 'a bot');
+  fails({ body: 'Sureship-Owner-Signoff:' }, 'no reason');
+  fails({ body: 'looks fine' }, 'no line');
+  fails({ state: 'CHANGES_REQUESTED' }, 'a review asking for changes');
+  // a teammate's approval still counts the usual way, with no owner note
+  const lead = { login: 'lead', state: 'APPROVED', commitId: SHA, userType: 'User', writer: true };
+  r = evaluate(on, facts({ files, reviews: [owner(), lead] }));
+  assert.equal(r.state, 'success');
+  assert.equal(r.ownerSignoff, undefined);
+  // with nothing sensitive in the change, the line changes nothing
+  r = evaluate(on, facts({ reviews: [owner()] }));
+  assert.equal(r.state, 'success');
+  assert.equal(r.ownerSignoff, undefined);
+  // the setting comes from the base branch's settings like every other: a pull request can't turn it on
+  assert.throws(() => config({ risk: { authorSignoff: 'yes' } }), /authorSignoff/);
+});

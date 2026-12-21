@@ -72,6 +72,7 @@ export const configSchema = {
       additionalProperties: false,
       properties: {
         humanSignoff: { type: 'array', items: { type: 'string', minLength: 1 } },
+        authorSignoff: { type: 'boolean' },
       },
     },
     review: {

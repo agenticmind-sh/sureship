@@ -29,3 +29,6 @@ Run the CLI as the init skill describes. Below it is written as `sureship`.
 - Never retry with different options after a refusal to get around it, and never change the
   project's Sureship settings, labels or branch protection to make a merge pass.
 - A pull request with the `sureship:skip` label is merged by a person, not by this skill.
+- Never write a `Sureship-Owner-Signoff:` line, never post a review or approval to get a
+  sensitive change through, and never turn on `risk.authorSignoff`. The sign-off is the person's
+  own record that they checked the change; tell them it is theirs to write.

@@ -5,6 +5,7 @@
 import { execFileSync } from 'node:child_process';
 import { hasAcceptance } from './security.js';
 import { hasSignoff, hasContinue } from './program.js';
+import { hasOwnerSignoff } from './gate.js';
 
 import { proxyHint } from './proxy.js';
 
@@ -98,6 +99,13 @@ export class GitHub {
       if (list.length < 100) break;
     }
     return out;
+  }
+
+  /** The logins of everyone who can write to the repository (write, maintain or admin). */
+  async writers() {
+    const list = await this.paginate(this.r('/collaborators?affiliation=all'), null, 10);
+    const p = (u) => u.permissions || {};
+    return list.filter((u) => u.login && (p(u).admin || p(u).maintain || p(u).push)).map((u) => u.login);
   }
 
   async getPR(number) {
@@ -423,13 +431,13 @@ export async function withWriters(gh, reviews) {
   for (const r of reviews) {
     // an approval signs off; an acceptance of a security finding counts only from a teammate too
     // so do a sign-off of an exit gate and a line that lifts the cap on review rounds (src/program.js)
-    if ((r.state !== 'APPROVED' && !hasAcceptance(r) && !hasSignoff(r) && !hasContinue(r)) || !r.login) {
+    if ((r.state !== 'APPROVED' && !hasAcceptance(r) && !hasSignoff(r) && !hasContinue(r) && !hasOwnerSignoff(r)) || !r.login) {
       out.push(r);
       continue;
     }
     if (!roles.has(r.login)) roles.set(r.login, await gh.permission(r.login).then((p) => ({ p }), (e) => ({ p: 'none', error: e.message })));
     const { p, error } = roles.get(r.login);
-    out.push({ ...r, writer: WRITE_ROLES.has(p), ...(error ? { writerError: error } : {}) });
+    out.push({ ...r, writer: WRITE_ROLES.has(p), role: p, ...(error ? { writerError: error } : {}) });
   }
   return out;
 }
