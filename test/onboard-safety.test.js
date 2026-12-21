@@ -9,7 +9,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseRules, checkRules, confirmRulesText, renderRulesFile, addHouseSections, placeholderFor, SECTION_NAMES } from '../src/rules.js';
 import { answersSchema } from '../src/interview.js';
-import { draftBrand, draftNaming } from '../src/draft.js';
+import { draftBrand, draftNaming, notBrandSource, styleTier, listProjectFiles } from '../src/draft.js';
 import { runInit, REVIEW_RULES, RULES_TEMPLATE } from '../src/commands/init.js';
 import { runRulesCheck, runRulesConfirm } from '../src/commands/rules.js';
 import { runDoctor } from '../src/commands/doctor.js';
@@ -286,4 +286,191 @@ test('init --force keeps the rule file the settings name', () => {
   assert.equal(JSON.parse(readFileSync(join(root, '.sureship/config.json'), 'utf8')).rules, 'docs/house.md');
   assert.ok(existsSync(join(root, 'docs/house.md')));
   assert.equal(existsSync(join(root, '.sureship/rules.md')), false);
+});
+
+test('the brand draft skips test and sample files, and puts the design tokens first', () => {
+  const files = {
+    'web/src/styles/games.css': ':root { --screen-text: #f3f5f8; }\n',
+    'web/src/styles/tokens.css': ':root { --bg: #f7f8fa; --text: #0b0e14; }\n',
+    'e2e/fixtures/logo.png': 'x',
+    'internal/qrcode/testdata/dots-logo-max.svg': '<svg/>',
+    'web/src/Logo.stories.tsx': 'export default {}',
+    'tests/brand.css': ':root { --brand-test: #ff0000; }\n',
+    'internal/public/static/brand/favicon.svg': '<svg/>',
+    'web/public/logo.svg': '<svg/>',
+  };
+  const root = repo(files);
+  const out = draftBrand(root, Object.keys(files)).lines.join('\n');
+  assert.match(out, /Colours: `--bg` #f7f8fa \(web\/src\/styles\/tokens\.css\); `--text` #0b0e14 \(web\/src\/styles\/tokens\.css\); `--screen-text`/);
+  assert.match(out, /Logo files: `internal\/public\/static\/brand\/favicon\.svg`, `web\/public\/logo\.svg`$/m);
+  assert.doesNotMatch(out, /e2e|testdata|stories|--brand-test/);
+});
+
+test('the brand draft skips files named as tests, stories or fixtures', () => {
+  const files = {
+    'web/src/brand.test.css': ':root { --brand-from-test: #ff0000; }\n',
+    'web/src/logo.fixture.svg': '<svg/>',
+    'web/src/Hero.stories.tsx': "import { Lobster } from 'next/font/google';\n",
+    'web/fixtures/fonts/Comic-Regular.woff2': 'x',
+    'web/app/layout.tsx': "import { Inter } from 'next/font/google';\n",
+    'web/public/logo.svg': '<svg/>',
+    'web/app/globals.css': ':root { --primary: #0f766e; }\n',
+  };
+  const out = draftBrand(repo(files), Object.keys(files)).lines.join('\n');
+  assert.match(out, /Colours: `--primary` #0f766e \(web\/app\/globals\.css\)$/m);
+  assert.match(out, /Logo files: `web\/public\/logo\.svg`$/m);
+  assert.match(out, /Fonts: Inter$/m);
+  assert.doesNotMatch(out, /brand-from-test|fixture|Lobster|Comic/);
+});
+
+test('the common token files and global stylesheets are read before a screen', () => {
+  const screen = 'src/features/games/screen.css';
+  const cases = [
+    ['app/globals.css', 1],
+    ['src/index.css', 1],
+    ['src/app.css', 1],
+    ['styles/_root.scss', 1],
+    ['src/tokens/base.css', 0],
+    ['src/theme/dark.css', 0],
+    ['src/styles/_color.scss', 0],
+    ['src/styles/design-tokens.css', 0],
+  ];
+  for (const [file, tier] of cases) {
+    assert.equal(styleTier(file), tier, file);
+    const files = {
+      [screen]: ':root { --primary: #111111; --text: #222222; }\n',
+      [file]: ':root { --primary: #0f766e; }\n',
+    };
+    const out = draftBrand(repo(files), Object.keys(files)).lines.join('\n');
+    assert.match(out, new RegExp(`Colours: \`--primary\` #0f766e \\(${file.replace(/[./]/g, '\\$&')}\\); \`--text\` #222222`), file);
+  }
+  // a component whose name holds a token word is an ordinary file, and a deep index is too
+  for (const f of ['src/components/ThemeToggle.css', 'src/inputs/TokenInput.module.css', 'src/cards/BrandCard.css', 'a/b/c/d/index.css']) {
+    assert.equal(styleTier(f), 2, f);
+  }
+  const files = {
+    'src/components/ThemeToggle.css': ':root { --primary: #ff00ff; }\n',
+    'src/styles/tokens.css': ':root { --primary: #0f766e; }\n',
+  };
+  assert.match(draftBrand(repo(files), Object.keys(files)).lines.join('\n'), /`--primary` #0f766e \(src\/styles\/tokens\.css\)/);
+});
+
+test('folders that may be product code are read last, not skipped', () => {
+  const files = {
+    'src/stories/theme.css': ':root { --primary: #aa0000; --accent: #bb0000; }\n',
+    'design/mocks/logo.svg': '<svg/>',
+    'src/routes/demo/page.tsx': "import { Lobster } from 'next/font/google';\n",
+    'examples/basic/tailwind.config.js': "module.exports = { theme: { colors: {\n  brand: '#cc0000',\n} } };\n",
+    'src/app/layout.tsx': "import { Inter } from 'next/font/google';\n",
+    'src/screens/home.css': ':root { --primary: #0f766e; }\n',
+    'public/logo.svg': '<svg/>',
+  };
+  const out = draftBrand(repo(files), Object.keys(files)).lines.join('\n');
+  assert.match(out, /Colours: `--primary` #0f766e \(src\/screens\/home\.css\); `--accent` #bb0000 \(src\/stories\/theme\.css\); `brand` #cc0000/);
+  assert.match(out, /Logo files: `public\/logo\.svg`, `design\/mocks\/logo\.svg`$/m);
+  assert.match(out, /Fonts: Inter, Lobster$/m);
+  assert.equal(styleTier('src/stories/theme.css'), 3);
+});
+
+test('clearly-test folders are skipped and product folders are not', () => {
+  for (const f of [
+    'src/__fixtures__/logo.svg', 'src/test-utils/logo.svg', 'src/test_utils/logo.svg', 'src/test-helpers/logo.svg',
+    'src/testing/logo.svg', 'integration_test/logo.png', 'app/src/androidTest/res/logo.png', 'ios/MyAppTests/logo.png',
+    'ios/MyAppUITests/logo.png', 'ios/MyApp/Preview Content/logo.png', 'src/__image_snapshots__/logo.png',
+    'tests/home.spec.ts-snapshots/logo.png', 'storybook-static/logo.svg', 'test-results/logo.png',
+    'playwright-report/logo.png', 'spec/fixtures/logo.png', 'web/src/brand.test.css', 'web/src/logo.fixture.svg',
+  ]) assert.equal(notBrandSource(f), true, f);
+  for (const f of [
+    'src/stories/logo.svg', 'src/routes/demo/logo.svg', 'design/mocks/logo.svg', 'examples/logo.svg', 'samples/logo.svg',
+    'docs/specs/logo.svg', 'src/contests/logo.svg', 'src/latests/logo.svg', 'src/Tests.swift', 'public/logo.svg',
+  ]) assert.equal(notBrandSource(f), false, f);
+  const t = Date.now();
+  notBrandSource(`${'a-'.repeat(50_000)}Tests/${'x'.repeat(50_000)}.test`);
+  assert.ok(Date.now() - t < 500, `took ${Date.now() - t} ms`);
+});
+
+// These read the files the way init does: listProjectFiles, in git's own sorted order, where
+// src/components/... comes before src/styles/....
+const brandOf = (files) => {
+  const root = repo(files);
+  return draftBrand(root, listProjectFiles(root)).lines.join('\n');
+};
+const primaryFrom = (file) => new RegExp(`Colours: \`--primary\` #0f766e \\(${file.replace(/[./]/g, '\\$&')}\\)`);
+
+test("a component's or feature's index or styles file is not a global stylesheet", () => {
+  for (const f of ['src/components/Avatar/index.css', 'src/components/Card/styles.module.css', 'src/features/games/index.css', 'src/pages/Home/main.scss', 'src/ui/app.css']) {
+    assert.equal(styleTier(f), 2, f);
+  }
+  for (const component of ['src/components/Avatar/index.css', 'src/components/Card/styles.module.css', 'src/features/games/index.css']) {
+    const files = {
+      [component]: ':root { --primary: #ff00ff; }\n',
+      'src/styles/globals.css': ':root { --primary: #0f766e; }\n',
+    };
+    const root = repo(files);
+    assert.deepEqual(listProjectFiles(root), [component, 'src/styles/globals.css'].sort(), component);
+    assert.match(draftBrand(root, listProjectFiles(root)).lines.join('\n'), primaryFrom('src/styles/globals.css'), component);
+  }
+  // the same names at a package's top level or in a styles folder are still global
+  for (const f of ['index.css', 'src/index.css', 'src/app.css', 'app/main.scss', 'src/styles/index.css', 'assets/css/base.css', 'src/Styles/Root.scss', 'public/style.css', 'src/app/styles/main.css']) {
+    assert.equal(styleTier(f), 1, f);
+  }
+});
+
+test('globals and application stylesheets are global at any depth, and in a monorepo package', () => {
+  const cases = [
+    // shadcn monorepo and a Next.js app in a monorepo
+    ['apps/web/src/app/globals.css', 'apps/web/src/app/(home)/page.css'],
+    ['packages/ui/src/styles/globals.css', 'packages/ui/src/components/button.css'],
+    // Rails
+    ['app/assets/stylesheets/application.css', 'app/assets/stylesheets/admin.css'],
+    ['app/assets/stylesheets/application.tailwind.css', 'app/assets/stylesheets/admin.css'],
+    ['app/assets/stylesheets/application.scss', 'app/assets/stylesheets/admin.scss'],
+    // an ambiguous name at the top of a package
+    ['packages/ui/src/styles/index.css', 'packages/ui/src/components/button.css'],
+    ['libs/shared/styles/base.scss', 'libs/shared/buttons/button.scss'],
+    ['apps/web/src/index.css', 'apps/web/src/components/Avatar/avatar.css'],
+  ];
+  for (const [global, screen] of cases) {
+    assert.equal(styleTier(global), 1, global);
+    assert.ok(screen < global, `${screen} sorts first`);
+    const out = brandOf({ [screen]: ':root { --primary: #ff00ff; }\n', [global]: ':root { --primary: #0f766e; }\n' });
+    assert.match(out, primaryFrom(global), global);
+  }
+  // a component's index in a monorepo package is not global
+  assert.equal(styleTier('apps/web/src/components/Avatar/index.css'), 2);
+  assert.equal(styleTier('packages/ui/src/features/games/index.css'), 2);
+});
+
+test("a Tailwind config's colours are read with the token files, before the global stylesheets", () => {
+  const many = Array.from({ length: 16 }, (_, i) => `--screen-${i}-text: #1111${String(i).padStart(2, '0')};`).join(' ');
+  const files = {
+    'src/features/games/screen.css': `:root { ${many} }\n`,
+    'src/index.css': ':root { --primary: #222222; }\n',
+    'src/styles/tokens.css': ':root { --bg: #f7f8fa; }\n',
+    'tailwind.config.js': "module.exports = { theme: { extend: { colors: {\n  primary: '#0f766e',\n  brand: '#134e4a',\n} } } };\n",
+  };
+  const out = brandOf(files);
+  assert.match(out, /Colours: `--bg` #f7f8fa \(src\/styles\/tokens\.css\); `primary` #0f766e \(tailwind\.config\.js\); `brand` #134e4a \(tailwind\.config\.js\); `--primary` #222222 \(src\/index\.css\); `--screen-0-text`/);
+});
+
+test("the root component's own stylesheet is not a global stylesheet", () => {
+  const cases = [
+    // Angular CLI, before and from Angular 20
+    ['src/styles.scss', 'src/app/app.component.scss'],
+    ['src/styles.scss', 'src/app/app.scss'],
+    // Nx React
+    ['apps/web/src/styles.css', 'apps/web/src/app/app.module.css'],
+    // Vite React
+    ['src/index.css', 'src/App.css'],
+  ];
+  for (const [global, component] of cases) {
+    assert.equal(styleTier(component), 2, component);
+    assert.equal(styleTier(global), 1, global);
+    const out = brandOf({ [component]: ':root { --primary: #ff00ff; }\n', [global]: ':root { --primary: #0f766e; }\n' });
+    assert.match(out, primaryFrom(global), component);
+  }
+  // SvelteKit's src/app.css and React Router v7's app/app.css are the global stylesheet
+  assert.equal(styleTier('src/app.css'), 1);
+  assert.equal(styleTier('app/app.css'), 1);
+  assert.match(brandOf({ 'app/admin/panel.css': ':root { --primary: #ff00ff; }\n', 'app/app.css': ':root { --primary: #0f766e; }\n' }), primaryFrom('app/app.css'));
 });

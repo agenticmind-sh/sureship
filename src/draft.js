@@ -456,13 +456,69 @@ export function draftMigrations(files, stackInfo = {}) {
 const COLOR_VALUE = /(#[0-9a-fA-F]{3,8}\b|rgba?\([^)]*\)|hsla?\([^)]*\)|oklch\([^)]*\))/;
 const GENERIC_FONTS = new Set(['serif', 'sans-serif', 'monospace', 'cursive', 'fantasy', 'system-ui', 'inherit', 'initial', 'unset', '-apple-system', 'blinkmacsystemfont', 'ui-sans-serif', 'ui-serif', 'ui-monospace', 'segoe ui', 'roboto', 'helvetica', 'helvetica neue', 'arial', 'apple color emoji', 'segoe ui emoji', 'segoe ui symbol', 'noto color emoji', 'var']);
 
-export function draftBrand(root, files) {
+// Test files hold stand-in logos and colours, not the brand: a fixture logo or a snapshot's
+// colours would read as the project's own. Skipped when any folder in the path is clearly a
+// test folder, or the file is named as a test, story, fixture or mock. Each check is one
+// anchored match or a fixed suffix, so a long name can't make it slow.
+const NOT_BRAND_DIR = /^(e2e|tests?|__tests__|__mocks__|__snapshots__|__image_snapshots__|__fixtures__|spec|fixtures?|testdata|test-data|test_data|testutils?|test-utils|test_utils|test-helpers|testing|integration_test|androidTest|cypress|playwright|storybook|\.storybook|storybook-static|test-results|playwright-report|coverage|Preview Content)$/i;
+const NOT_BRAND_FILE = /\.(test|spec|stories|story|fixture|mock)\.[^/]+$/i;
+const testDir = (d) => NOT_BRAND_DIR.test(d) || d.endsWith('Tests') || d.toLowerCase().endsWith('-snapshots');
+const folders = (f) => f.split('/').slice(0, -1);
+export const notBrandSource = (f) => folders(f).some(testDir) || NOT_BRAND_FILE.test(f);
+
+// Folders that may be product code (a Stories feature, a Book-a-demo route, design mocks) or may
+// be samples: their files are kept, but read after everything else.
+const MAYBE_SAMPLE_DIR = /^(stories|examples?|samples?|demos?|mocks?|specs)$/i;
+const maybeSample = (f) => folders(f).some((d) => MAYBE_SAMPLE_DIR.test(d));
+const samplesLast = (list) => [...list.filter((f) => !maybeSample(f)), ...list.filter(maybeSample)];
+
+// Stylesheets are read in tiers, and the first value seen for a property name is the one kept,
+// so the design tokens lead ahead of colours one screen sets for itself: (0) files named as the
+// tokens or kept in a token folder, (1) a global stylesheet such as app/globals.css,
+// (2) the rest, (3) anything in a folder that may hold samples. Tailwind configs are read with
+// tier 0, after its stylesheets and before tier 1.
+const TOKEN_NAME = /^(tokens?|themes?|variables|vars|colou?rs?|palette|brand|design-tokens)$/;
+const TOKEN_DIR = /^(tokens|themes?|design-tokens|brand)$/i;
+// Names only a global stylesheet has (Next's globals.css, Rails' application.css), at any depth.
+const GLOBAL_NAME = /^(globals?|application)$/;
+// Names a component's own stylesheet often has too (Avatar/index.css, Card/styles.module.css):
+// global only at a package's top level or in a folder that holds the app's styles, and no
+// more than three folders down.
+const ENTRY_NAME = /^(index|app|main|base|root|styles?)$/;
+const ENTRY_DIR = /^(src|app|styles?|css|scss|sass|assets|stylesheets|public|theme)$/i;
+// In a monorepo each app or package has its own top level.
+const PACKAGE_PREFIX = /^(apps|packages|libs)\/[^/]+\//;
+const baseName = (f) => basename(f).replace(/^_/, '').replace(/\..*$/, '').toLowerCase();
+function globalStylesheet(f) {
+  const name = baseName(f);
+  if (GLOBAL_NAME.test(name)) return true;
+  if (!ENTRY_NAME.test(name)) return false;
+  // `app` is also the root component's own stylesheet: Vite React's App.css, Angular's
+  // app.component.scss or app.scss inside src/app/, Nx's app.module.css. Those style one
+  // component, not the brand; SvelteKit's src/app.css and React Router's app/app.css stay global.
+  if (name === 'app' && (/^App\./.test(basename(f)) || /\.(component|module)\./.test(basename(f)) || /(^|\/)src\/app\/app\.[^/]+$/.test(f))) return false;
+  const dirs = folders(f.replace(PACKAGE_PREFIX, ''));
+  return dirs.length === 0 || (dirs.length <= 3 && ENTRY_DIR.test(dirs[dirs.length - 1]));
+}
+export function styleTier(f) {
+  if (maybeSample(f)) return 3;
+  if (TOKEN_NAME.test(baseName(f)) || folders(f).some((d) => TOKEN_DIR.test(d))) return 0;
+  if (globalStylesheet(f)) return 1;
+  return 2;
+}
+
+export function draftBrand(root, allFiles) {
+  const files = allFiles.filter((f) => !notBrandSource(f));
   const colors = new Map();
   const fonts = new Set();
-  const styleFiles = files.filter((f) => /\.(css|scss|sass|less)$/i.test(f)).slice(0, 100);
-  for (const f of styleFiles) {
+  const styles = files.filter((f) => /\.(css|scss|sass|less)$/i.test(f));
+  const styleFiles = [0, 1, 2, 3].flatMap((tier) => styles.filter((f) => styleTier(f) === tier)).slice(0, 100);
+  const configFiles = samplesLast(files.filter((x) => /(^|\/)tailwind\.config\.(js|cjs|mjs|ts)$/.test(x)));
+  const codeFiles = samplesLast(files.filter((x) => /\.(tsx?|jsx?|html|astro|vue|svelte)$/.test(x))).slice(0, 300);
+  const fontFiles = samplesLast(files.filter((f) => /\.(woff2?|ttf|otf)$/i.test(f)));
+  const readStyle = (f) => {
     const text = read(root, f);
-    if (!text) continue;
+    if (!text) return;
     // one custom property at a time, so a long or odd line can't make the match slow
     for (const m of text.matchAll(/(?<![\w-])(--[\w-]{1,80})[ \t]*:[ \t]*([^;}\n]{1,200})/g)) {
       if (!/(colou?r|brand|primary|secondary|accent|background|foreground|bg|fg|text|surface|muted)/i.test(m[1])) continue;
@@ -472,8 +528,8 @@ export function draftBrand(root, files) {
     for (const m of text.matchAll(/font-family\s*:\s*([^;}\n]+)/gi)) {
       for (const fam of m[1].split(',')) addFont(fonts, fam);
     }
-  }
-  for (const f of files.filter((x) => /(^|\/)tailwind\.config\.(js|cjs|mjs|ts)$/.test(x))) {
+  };
+  const readConfig = (f) => {
     const text = read(root, f) || '';
     const block = /colors\s*:\s*\{([\s\S]*?)\n\s*\}/.exec(text);
     if (block) {
@@ -483,20 +539,32 @@ export function draftBrand(root, files) {
     }
     const ff = /fontFamily\s*:\s*\{([\s\S]*?)\n\s*\}/.exec(text);
     if (ff) for (const m of ff[1].matchAll(/\[\s*['"]([^'"]+)['"]/g)) addFont(fonts, m[1]);
-  }
-  for (const f of files.filter((x) => /\.(tsx?|jsx?|html|astro|vue|svelte)$/.test(x)).slice(0, 300)) {
-    const text = read(root, f);
-    if (!text || !/next\/font|fonts\.googleapis/.test(text)) continue;
-    for (const m of text.matchAll(/import\s*\{([^}]+)\}\s*from\s*['"]next\/font\/(?:google|local)['"]/g)) {
-      for (const n of m[1].split(',')) addFont(fonts, n.trim().replace(/_/g, ' ').replace(/\s+as\s+.*/, ''));
+  };
+  // Two passes: the project's own files, then the folders that may hold samples, so a sample's
+  // colours and fonts come after every one of the project's own. In the first pass a Tailwind
+  // config's colours follow the token stylesheets and lead the global ones, so a screen's
+  // colours can't crowd them out; samples have no token tier, so their configs come last.
+  for (const sample of [false, true]) {
+    const pass = (list) => list.filter((f) => maybeSample(f) === sample);
+    const sheets = pass(styleFiles);
+    const tokens = sheets.filter((f) => styleTier(f) === 0);
+    for (const f of tokens) readStyle(f);
+    if (!sample) for (const f of pass(configFiles)) readConfig(f);
+    for (const f of sheets.filter((x) => styleTier(x) !== 0)) readStyle(f);
+    if (sample) for (const f of pass(configFiles)) readConfig(f);
+    for (const f of pass(codeFiles)) {
+      const text = read(root, f);
+      if (!text || !/next\/font|fonts\.googleapis/.test(text)) continue;
+      for (const m of text.matchAll(/import\s*\{([^}]+)\}\s*from\s*['"]next\/font\/(?:google|local)['"]/g)) {
+        for (const n of m[1].split(',')) addFont(fonts, n.trim().replace(/_/g, ' ').replace(/\s+as\s+.*/, ''));
+      }
+      for (const m of text.matchAll(/fonts\.googleapis\.com\/css2?\?([^"'\s>]+)/g)) {
+        for (const fam of m[1].matchAll(/family=([^:&]+)/g)) addFont(fonts, decodeURIComponent(fam[1].replace(/\+/g, ' ')));
+      }
     }
-    for (const m of text.matchAll(/fonts\.googleapis\.com\/css2?\?([^"'\s>]+)/g)) {
-      for (const fam of m[1].matchAll(/family=([^:&]+)/g)) addFont(fonts, decodeURIComponent(fam[1].replace(/\+/g, ' ')));
-    }
+    for (const f of pass(fontFiles.slice(0, 20))) addFont(fonts, basename(f).replace(/\.[^.]+$/, '').replace(/[-_](regular|bold|italic|medium|light|semibold|black|thin|\d{3}|variable.*)$/i, '').replace(/[-_]/g, ' '));
   }
-  const fontFiles = files.filter((f) => /\.(woff2?|ttf|otf)$/i.test(f));
-  for (const f of fontFiles.slice(0, 20)) addFont(fonts, basename(f).replace(/\.[^.]+$/, '').replace(/[-_](regular|bold|italic|medium|light|semibold|black|thin|\d{3}|variable.*)$/i, '').replace(/[-_]/g, ' '));
-  const logos = files.filter((f) => /(^|\/)[^/]*(logo|brand|wordmark|logomark)[^/]*\.(svg|png|jpe?g|webp)$/i.test(f) || /(^|\/)(favicon\.(ico|svg|png)|apple-touch-icon[^/]*\.png|icon\.svg)$/i.test(f)).slice(0, 12);
+  const logos = samplesLast(files.filter((f) => /(^|\/)[^/]*(logo|brand|wordmark|logomark)[^/]*\.(svg|png|jpe?g|webp)$/i.test(f) || /(^|\/)(favicon\.(ico|svg|png)|apple-touch-icon[^/]*\.png|icon\.svg)$/i.test(f))).slice(0, 12);
   const lines = [];
   if (colors.size) lines.push(`- Colours: ${[...colors].map(([k, v]) => `\`${k}\` ${v}`).join('; ')}`);
   if (logos.length) lines.push(`- Logo files: ${logos.map((f) => `\`${f}\``).join(', ')}`);
