@@ -287,3 +287,21 @@ test('init --force keeps the rule file the settings name', () => {
   assert.ok(existsSync(join(root, 'docs/house.md')));
   assert.equal(existsSync(join(root, '.sureship/rules.md')), false);
 });
+
+test('the brand draft skips test and sample files, and puts the design tokens first', () => {
+  const files = {
+    'web/src/styles/games.css': ':root { --screen-text: #f3f5f8; }\n',
+    'web/src/styles/tokens.css': ':root { --bg: #f7f8fa; --text: #0b0e14; }\n',
+    'e2e/fixtures/logo.png': 'x',
+    'internal/qrcode/testdata/dots-logo-max.svg': '<svg/>',
+    'web/src/Logo.stories.tsx': 'export default {}',
+    'tests/brand.css': ':root { --brand-test: #ff0000; }\n',
+    'internal/public/static/brand/favicon.svg': '<svg/>',
+    'web/public/logo.svg': '<svg/>',
+  };
+  const root = repo(files);
+  const out = draftBrand(root, Object.keys(files)).lines.join('\n');
+  assert.match(out, /Colours: `--bg` #f7f8fa \(web\/src\/styles\/tokens\.css\); `--text` #0b0e14 \(web\/src\/styles\/tokens\.css\); `--screen-text`/);
+  assert.match(out, /Logo files: `internal\/public\/static\/brand\/favicon\.svg`, `web\/public\/logo\.svg`$/m);
+  assert.doesNotMatch(out, /e2e|testdata|stories|--brand-test/);
+});

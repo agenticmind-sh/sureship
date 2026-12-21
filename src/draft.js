@@ -456,10 +456,23 @@ export function draftMigrations(files, stackInfo = {}) {
 const COLOR_VALUE = /(#[0-9a-fA-F]{3,8}\b|rgba?\([^)]*\)|hsla?\([^)]*\)|oklch\([^)]*\))/;
 const GENERIC_FONTS = new Set(['serif', 'sans-serif', 'monospace', 'cursive', 'fantasy', 'system-ui', 'inherit', 'initial', 'unset', '-apple-system', 'blinkmacsystemfont', 'ui-sans-serif', 'ui-serif', 'ui-monospace', 'segoe ui', 'roboto', 'helvetica', 'helvetica neue', 'arial', 'apple color emoji', 'segoe ui emoji', 'segoe ui symbol', 'noto color emoji', 'var']);
 
-export function draftBrand(root, files) {
+// Test and sample files hold stand-in logos and colours, not the brand: a fixture logo or a
+// snapshot's colours would read as the project's own. Matched on any folder in the path, or on
+// a test or story file name.
+const NOT_BRAND_DIR = /^(e2e|tests?|__tests__|__mocks__|__snapshots__|specs?|fixtures?|testdata|test-data|test_data|testutils?|cypress|playwright|mocks?|stories|storybook|\.storybook|examples?|samples?|demo|coverage)$/i;
+const NOT_BRAND_FILE = /\.(test|spec|stories|story|fixture|mock)\.[^/]+$/i;
+export const notBrandSource = (f) => f.split('/').slice(0, -1).some((d) => NOT_BRAND_DIR.test(d)) || NOT_BRAND_FILE.test(f);
+
+// Files whose name says they hold the design tokens come first, so the brand's own colours lead
+// the list ahead of colours one screen sets for itself.
+const TOKEN_FILE = /(^|\/)[^/]*(tokens?|theme|brand|variables|vars|colou?rs|palette|design-system)[^/]*\.(css|scss|sass|less)$/i;
+
+export function draftBrand(root, allFiles) {
+  const files = allFiles.filter((f) => !notBrandSource(f));
   const colors = new Map();
   const fonts = new Set();
-  const styleFiles = files.filter((f) => /\.(css|scss|sass|less)$/i.test(f)).slice(0, 100);
+  const styles = files.filter((f) => /\.(css|scss|sass|less)$/i.test(f));
+  const styleFiles = [...styles.filter((f) => TOKEN_FILE.test(f)), ...styles.filter((f) => !TOKEN_FILE.test(f))].slice(0, 100);
   for (const f of styleFiles) {
     const text = read(root, f);
     if (!text) continue;

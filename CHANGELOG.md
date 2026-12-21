@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `init --from-code` leaves test and sample files out of the Brand section (fixture logos,
+  test data, stories, `e2e/` and the like), and lists colours from design-token files first.
+  Found in the first trial on a real repo, where test fixtures showed up as the logo.
 - `examples/rules/field-service` is a third filled-in rule file, for a larger made-up
   product on the Program track (an API, a dashboard, a mobile app, background jobs and many
   companies in one database). `sureship rules template --example field-service` prints it.
