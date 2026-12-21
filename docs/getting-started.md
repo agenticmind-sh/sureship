@@ -85,6 +85,11 @@ In GitHub, open **Settings > Branches**, edit the rule for your main branch, tur
 **Require status checks to pass** and add `sureship/verdict`. Until you do, the check reports
 but doesn't block.
 
+GitHub offers branch protection and rulesets for private repositories only on paid plans
+(Pro, Team or Enterprise). On a private repository on the free plan the check can't be
+required, so it reports but never blocks, and only `sureship merge` checks the verdict.
+`doctor` says so.
+
 Then check the whole setup:
 
 ```

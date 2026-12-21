@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `sureship doctor` says plainly when a private repository's GitHub plan has no branch
+  protection or rulesets, so `sureship/verdict` can't be required and only `sureship merge`
+  checks the verdict, instead of asking you to check Settings > Rules. Found in the first trial
+  on a real repo.
 - **Docs and proof.** The docs site gains a Commands page (what `sureship --help` prints), the
   three-minute demo script, and an Evals page. `examples/demo-dates` is the demo's project, an
   order list whose dates show in UTC, and `examples/rules/` has two filled-in rule files
