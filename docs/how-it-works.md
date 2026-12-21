@@ -36,6 +36,30 @@ The workflow that `init` adds runs on pull request events, comments and reviews.
 A new push changes the head commit, so the old verdict stops counting and the status turns red
 until the new commits are reviewed.
 
+### Working alone: the author's sign-off
+
+A sensitive path needs an approving review from a person who isn't the author, and GitHub
+doesn't let anyone approve their own pull request. That is the point for a team, but it leaves
+no way through when one person owns the repo and their coding agent opens pull requests under
+their account: the owner is the author, so nobody can sign off.
+
+The better fix is to give the agent its own GitHub account (a machine user or a GitHub App),
+so the owner is a second person and approves as usual. Where that isn't possible, the base
+branch's settings can turn on `"risk": { "authorSignoff": true }`. Then the pull request's
+author, if they are an admin of the repo, signs off by adding a review on the head commit (a
+comment is enough) with a line:
+
+```
+Sureship-Owner-Signoff: ran the migration against a copy of production
+```
+
+The reason is required. A push makes it out of date like an approval. The status reads
+"signed off by the author … alone", and `merge` and `verify-deploy` show it too, so anyone
+reading later sees that no second person checked. Like the house rules' confirmation, the line
+is a record a person writes, not a proof: an agent that works with the owner's GitHub token
+could write it too. Sureship's skills never write it, and the reviewer never does. Leave the
+setting off on any repo with more than one person who can write to it.
+
 ## Security
 
 - The workflow uses `pull_request_target` so it can publish a status on pull requests from

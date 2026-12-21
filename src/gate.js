@@ -11,6 +11,31 @@ import { signoffProblems, roundCap, capProblem } from './program.js';
 
 export const SKIP_REASON_RE = /^[ \t>*-]*sureship-skip-reason:[ \t]*(\S.*)$/im;
 
+/**
+ * The author's own sign-off on a sensitive change, for a repo where one person both opens the
+ * pull requests and owns the repo (risk.authorSignoff). GitHub doesn't let an author approve
+ * their own pull request, so it is a line in a review: `Sureship-Owner-Signoff: <reason>`.
+ */
+export const OWNER_SIGNOFF_RE = /^[ \t>*-]*sureship-owner-signoff[ \t]*:[ \t]*(\S.*)$/im;
+export const hasOwnerSignoff = (r) => OWNER_SIGNOFF_RE.test(String(r.body || ''));
+
+/**
+ * The author's sign-off that counts on this commit, or null: a review (approving or a comment)
+ * on the head commit, by the pull request's author, not a bot, who is an admin of the repo, with
+ * a reason. Only when the base branch's settings turn risk.authorSignoff on.
+ */
+export function ownerSignoff(reviews, pr, config) {
+  if (config.risk.authorSignoff !== true || !pr.author) return null;
+  for (const r of [...reviews].reverse()) {
+    if (r.login !== pr.author || r.userType === 'Bot' || r.commitId !== pr.headSha) continue;
+    if (r.state !== 'APPROVED' && r.state !== 'COMMENTED') continue;
+    if (r.role !== 'admin') continue;
+    const m = OWNER_SIGNOFF_RE.exec(String(r.body || ''));
+    if (m) return { login: r.login, reason: m[1].replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 200) };
+  }
+  return null;
+}
+
 export function skipReason(body) {
   const m = String(body || '').match(SKIP_REASON_RE);
   return m ? m[1].trim().slice(0, 300) : null;
@@ -145,19 +170,23 @@ export function evaluate(config, facts, opts = {}) {
   }
 
   const approvals = reviews.filter((r) => r.state === 'APPROVED' && r.commitId === head && r.userType !== 'Bot' && r.login !== pr.author);
-  const signedOff = approvals.some((r) => r.writer === true);
+  const byTeammate = approvals.some((r) => r.writer === true);
   const outsiders = approvals.filter((r) => r.writer !== true).map((r) => r.login);
-  const hint = outsiders.length ? ` (an approval from ${outsiders.slice(0, 3).join(', ')} doesn't count: only someone who can write to the repo signs off${approvals.some((r) => r.writerError) ? ', and their access couldn\'t be checked' : ''})` : '';
+  const owner = byTeammate ? null : ownerSignoff(reviews, pr, config);
+  const signedOff = byTeammate || Boolean(owner);
+  let hint = outsiders.length ? ` (an approval from ${outsiders.slice(0, 3).join(', ')} doesn't count: only someone who can write to the repo signs off${approvals.some((r) => r.writerError) ? ', and their access couldn\'t be checked' : ''})` : '';
+  if (config.risk.authorSignoff === true) hint += `, or the author, as an admin of the repo, adds a review on it with a line "Sureship-Owner-Signoff: <what they checked>"`;
   const risky = filterFiles(files, config.risk.humanSignoff);
-  if (risky.length && !signedOff) {
-    const list = risky.slice(0, 3).join(', ') + (risky.length > 3 ? ` and ${risky.length - 3} more` : '');
-    problems.push(`changes to sensitive paths (${list}) need an approving review from a person on commit ${short(head)}${hint}`);
-  }
+  const needs = [];
+  if (risky.length) needs.push(`changes to sensitive paths (${risky.slice(0, 3).join(', ') + (risky.length > 3 ? ` and ${risky.length - 3} more` : '')}) need`);
   // a change of course goes through a teammate, like a sensitive path (unless the repo turned it off)
-  if (config.review.planSignoff !== false) {
-    for (const reason of drift?.signoff || []) {
-      if (!signedOff) problems.push(`${reason}: it needs an approving review from a person on commit ${short(head)}${hint}`);
-    }
+  if (config.review.planSignoff !== false) for (const reason of drift?.signoff || []) needs.push(`${reason}: it needs`);
+  if (!signedOff) {
+    for (const what of needs) problems.push(`${what} an approving review from a person on commit ${short(head)}${hint}`);
+  } else if (owner && needs.length) {
+    // shown on the status and in the summary, so whoever reads it sees no second person checked
+    notes.push(`signed off by the author ${owner.login} alone, as an admin of the repo (risk.authorSignoff): ${owner.reason}`);
+    return result({ description: `Reviewed; signed off by the author ${owner.login} alone: ${owner.reason}`, ownerSignoff: owner });
   }
 
   return result({});

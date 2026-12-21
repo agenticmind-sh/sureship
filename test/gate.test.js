@@ -146,3 +146,45 @@ test('report lists what blocks the merge', () => {
   assert.match(md, /### ❌ sureship\/verdict for #7/);
   assert.match(md, /What blocks the merge/);
 });
+
+test("with risk.authorSignoff, the repo's admin who opened the pull request can sign off a sensitive change alone", () => {
+  const files = ['db/migrations/0042_add_index.sql'];
+  const owner = (o) => ({ login: 'dev', state: 'COMMENTED', commitId: SHA, userType: 'User', writer: true, role: 'admin', body: 'Sureship-Owner-Signoff: ran the migration on a copy of production', ...o });
+  const on = config({ risk: { humanSignoff: ['**/migrations/**'], authorSignoff: true } });
+  // off by default: the author's line counts for nothing, and the problem doesn't mention it
+  let r = evaluate(config(), facts({ files, reviews: [owner()] }));
+  assert.equal(r.state, 'failure');
+  assert.doesNotMatch(r.problems[0], /Sureship-Owner-Signoff/);
+  // on: the author's line on the head commit signs off, and the status says no second person checked
+  r = evaluate(on, facts({ files, reviews: [owner()] }));
+  assert.equal(r.state, 'success', r.problems.join('; '));
+  assert.match(r.description, /^Reviewed; signed off by the author dev alone: ran the migration on a copy of production/);
+  assert.match(r.notes.join('\n'), /signed off by the author dev alone, as an admin of the repo \(risk\.authorSignoff\)/);
+  assert.deepEqual(r.ownerSignoff, { login: 'dev', reason: 'ran the migration on a copy of production' });
+  assert.equal(evaluate(on, facts({ files, reviews: [owner({ state: 'APPROVED' })] })).state, 'success');
+  // what doesn't count
+  const fails = (o, why) => {
+    const x = evaluate(on, facts({ files, reviews: [owner(o)] }));
+    assert.equal(x.state, 'failure', why);
+    assert.match(x.problems[0], /or the author, as an admin of the repo, adds a review on it with a line "Sureship-Owner-Signoff: <what they checked>"/, why);
+  };
+  fails({ commitId: SHA2 }, 'a sign-off on an older commit');
+  fails({ role: 'write' }, 'the author can write but is not an admin');
+  fails({ role: undefined }, 'access not checked');
+  fails({ login: 'someone' }, 'another person writes the line: they approve instead');
+  fails({ userType: 'Bot' }, 'a bot');
+  fails({ body: 'Sureship-Owner-Signoff:' }, 'no reason');
+  fails({ body: 'looks fine' }, 'no line');
+  fails({ state: 'CHANGES_REQUESTED' }, 'a review asking for changes');
+  // a teammate's approval still counts the usual way, with no owner note
+  const lead = { login: 'lead', state: 'APPROVED', commitId: SHA, userType: 'User', writer: true };
+  r = evaluate(on, facts({ files, reviews: [owner(), lead] }));
+  assert.equal(r.state, 'success');
+  assert.equal(r.ownerSignoff, undefined);
+  // with nothing sensitive in the change, the line changes nothing
+  r = evaluate(on, facts({ reviews: [owner()] }));
+  assert.equal(r.state, 'success');
+  assert.equal(r.ownerSignoff, undefined);
+  // the setting comes from the base branch's settings like every other: a pull request can't turn it on
+  assert.throws(() => config({ risk: { authorSignoff: 'yes' } }), /authorSignoff/);
+});

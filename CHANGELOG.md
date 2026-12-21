@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `risk.authorSignoff` (off by default) lets a repo one person owns sign off a sensitive path
+  or a plan change when that person opened the pull request, as happens when a coding agent
+  works under the owner's account: GitHub doesn't let an author approve their own pull request,
+  so nobody could sign off. The author, an admin of the repo, adds a review on the head commit
+  with `Sureship-Owner-Signoff: <what they checked>`, and the status, `merge` and
+  `verify-deploy` say it was signed off by the author alone. Found in the first trial on a real
+  repo.
 - `init --from-code` leaves test files out of the Brand section: test, fixture, snapshot and
   Storybook folders (`tests/`, `e2e/`, `__fixtures__/`, `testdata/`, Xcode `…Tests/`,
   `androidTest/` and the like) and files named `*.test.*`, `*.spec.*`, `*.stories.*`,
