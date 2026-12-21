@@ -5,9 +5,12 @@
 - `sureship init --action-ref <ref>` pins the workflow to another tag or commit of Sureship,
   such as a commit before a release is tagged. Found in the first trial on a real repo, where
   the workflow had to be edited by hand because `v0.1` doesn't exist yet.
+- `examples/rules/field-service` is a third filled-in rule file, for a larger made-up
+  product on the Program track (an API, a dashboard, a mobile app, background jobs and many
+  companies in one database). `sureship rules template --example field-service` prints it.
 - **Docs and proof.** The docs site gains a Commands page (what `sureship --help` prints), the
   three-minute demo script, and an Evals page. `examples/demo-dates` is the demo's project, an
-  order list whose dates show in UTC, and `examples/rules/` has two filled-in rule files
+  order list whose dates show in UTC, and `examples/rules/` has filled-in rule files
   (`sureship rules template --list`). `npm run evals` runs the whole stage chain, from `init`
   to the deploy check, on three projects of different sizes, each stage once passing and once
   refusing, against a local stand-in for GitHub; `npm test` runs it too. A test keeps every
