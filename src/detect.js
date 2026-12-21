@@ -29,8 +29,19 @@ function readJson(root, f) {
   }
 }
 
-/** The files of one folder as the detectors see them: has(name), read(name), readJson(name). */
-const diskView = (dir) => ({ has: (f) => has(dir, f), read: (f) => read(dir, f), readJson: (f) => readJson(dir, f) });
+function namesIn(dir) {
+  try {
+    return readdirSync(dir);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The files of one folder as the detectors see them: has(name), read(name), readJson(name), and
+ * names(), the files and folders right in it.
+ */
+const diskView = (dir) => ({ has: (f) => has(dir, f), read: (f) => read(dir, f), readJson: (f) => readJson(dir, f), names: () => namesIn(dir) });
 
 /**
  * A subfolder of a git repo: a name counts only when git lists it (tracked, or new and not
@@ -40,7 +51,8 @@ const diskView = (dir) => ({ has: (f) => has(dir, f), read: (f) => read(dir, f),
 function listedView(dir, rel, entries) {
   const disk = diskView(dir);
   const seen = (f) => entries.has(`${rel}/${f}`);
-  return { has: seen, read: (f) => (seen(f) ? disk.read(f) : null), readJson: (f) => (seen(f) ? disk.readJson(f) : null) };
+  const names = () => [...entries].filter((e) => e.startsWith(`${rel}/`)).map((e) => e.slice(rel.length + 1));
+  return { has: seen, read: (f) => (seen(f) ? disk.read(f) : null), readJson: (f) => (seen(f) ? disk.readJson(f) : null), names };
 }
 
 function runnerOf(at) {
@@ -134,12 +146,50 @@ function rustGates(at) {
   };
 }
 
-function pythonGates(at) {
-  if (!at.has('pyproject.toml') && !at.has('requirements.txt') && !at.has('setup.py')) return null;
-  let prefix = '';
-  if (at.has('uv.lock')) prefix = 'uv run ';
-  else if (at.has('poetry.lock')) prefix = 'poetry run ';
-  return { stack: `python${prefix ? ` (${prefix.split(' ')[0]})` : ''}`, gates: [{ name: 'pytest', run: `${prefix}pytest`, paths: ['**/*.py', 'pyproject.toml', 'requirements*.txt'] }] };
+const isPythonProject = (at) => at.has('pyproject.toml') || at.has('requirements.txt') || at.has('setup.py');
+
+/** The prefix pytest runs with in a Python project, and the lock file that picks it. */
+function pythonRunner(at) {
+  if (at.has('uv.lock')) return { prefix: 'uv run ', lock: 'uv.lock' };
+  if (at.has('poetry.lock')) return { prefix: 'poetry run ', lock: 'poetry.lock' };
+  return { prefix: '', lock: null };
+}
+
+/**
+ * Signs that a subfolder's Python code has tests for pytest to find. Without any, pytest
+ * collects nothing and exits 5, so a gate there would block the first change to a script in
+ * a folder such as scripts/ or infra/ that only has a requirements.txt.
+ */
+function hasPythonTests(at) {
+  if (at.has('tests') || at.has('test') || at.has('conftest.py') || at.has('pytest.ini')) return true;
+  if (at.names().some((n) => /^test_.*\.py$/.test(n) || /_test\.py$/.test(n))) return true;
+  if (/^\s*\[pytest\]/m.test(at.read('tox.ini') || '')) return true;
+  if (/^\s*\[tool:pytest\]/m.test(at.read('setup.cfg') || '')) return true;
+  return /^\s*\[tool\.pytest/m.test(at.read('pyproject.toml') || '');
+}
+
+/**
+ * At the root a Python project always gets pytest, as it always has. In a subfolder it needs
+ * test evidence (hasPythonTests). A subfolder with no uv.lock or poetry.lock of its own is most
+ * likely a member of the root's uv or Poetry workspace, where a bare `pytest` is usually not on
+ * the PATH, so it runs with the root's runner (`uv run` or `poetry run`, which find the root's
+ * environment from inside the folder), and a change to the root's lock file runs its gate.
+ * That holds for every such folder rather than leaving a listed uv workspace member to the
+ * root's pytest: the root's pytest may be set to collect only its own tests (testpaths), and
+ * reading the workspace's member globs would be one more thing to get wrong.
+ */
+function pythonGates(at, root = null) {
+  if (!isPythonProject(at)) return null;
+  if (root && !hasPythonTests(at)) return null;
+  let { prefix, lock } = pythonRunner(at);
+  let rootLock = null;
+  if (root && !lock) {
+    const top = diskView(root);
+    if (isPythonProject(top)) ({ prefix, lock: rootLock } = pythonRunner(top));
+  }
+  const gate = { name: 'pytest', run: `${prefix}pytest`, paths: ['**/*.py', 'pyproject.toml', 'requirements*.txt'] };
+  if (rootLock) gate.rootPaths = [rootLock];
+  return { stack: `python${prefix ? ` (${prefix.split(' ')[0]})` : ''}`, gates: [gate] };
 }
 
 function javaGates(at) {
@@ -151,26 +201,31 @@ function javaGates(at) {
 // The names rake looks for its task file under.
 const RAKEFILES = ['Rakefile', 'rakefile', 'Rakefile.rb', 'rakefile.rb'];
 
-function rubyGates(at, inSubfolder = false) {
+function rubyGates(at, root = null) {
   if (!at.has('Gemfile')) return null;
   if (at.has('.rspec') || at.has('spec')) return { stack: 'ruby', gates: [{ name: 'rspec', run: 'bundle exec rspec' }] };
   // At the root a Gemfile alone still gets `rake test`, as it always has. In a subfolder a
   // Gemfile is often only a tool's (CocoaPods, fastlane), so `rake test` there needs a Rakefile.
-  if (inSubfolder && !RAKEFILES.some((f) => at.has(f))) return null;
+  if (root && !RAKEFILES.some((f) => at.has(f))) return null;
   return { stack: 'ruby', gates: [{ name: 'rake-test', run: 'bundle exec rake test' }] };
 }
 
 /**
- * A detector that reads only its own folder, made to work in a subfolder too: there its
- * commands run from inside the folder, and its paths are taken relative to it (a gate with no
- * paths gets the whole folder).
+ * A detector that reads its own folder, made to work in a subfolder too: there it is also
+ * given the repo root, its commands run from inside the folder, and its paths are taken
+ * relative to it (a gate with no paths gets the whole folder). A gate's rootPaths, such as the
+ * root's lock file, are added as they are.
  */
 const inFolder = (detectIn) => (root, dir = '', at = diskView(root)) => {
-  const found = detectIn(at, Boolean(dir));
+  const found = detectIn(at, dir ? root : null);
   if (!found || !dir) return found;
   return {
     stack: found.stack,
-    gates: found.gates.map((g) => ({ name: g.name, run: `cd ${dir} && ${g.run}`, paths: g.paths ? g.paths.map((p) => `${dir}/${p}`) : [`${dir}/**`] })),
+    gates: found.gates.map((g) => ({
+      name: g.name,
+      run: `cd ${dir} && ${g.run}`,
+      paths: [...(g.paths ? g.paths.map((p) => `${dir}/${p}`) : [`${dir}/**`]), ...(g.rootPaths || [])],
+    })),
   };
 };
 
@@ -213,12 +268,15 @@ function samePath(a, b) {
  * What git lists one level into each subfolder, or null when root is not the top of a git repo:
  * `entries`, the "<folder>/<name>" files and folders, and `dirs`, the folders. Tracked files and
  * new files git doesn't ignore count. The pathspecs keep the list short in a large repo: the
- * files right in each folder, plus those under spec/ for the rspec check.
+ * files right in each folder, plus the files right in its spec/, test/ and tests/, which is
+ * enough to show those folders are there (for the rspec and pytest checks) without listing
+ * whole test trees. A test folder that holds only folders is not seen; one almost always has
+ * a file at its top (spec_helper.rb, __init__.py, conftest.py).
  */
 function gitListed(root) {
   const top = tryGit(['rev-parse', '--show-toplevel'], root);
   if (!top || !samePath(top, root)) return null;
-  const out = tryGit(['ls-files', '-co', '--exclude-standard', '-z', '--', ':(glob)*/*', ':(glob)*/spec/**'], root);
+  const out = tryGit(['ls-files', '-co', '--exclude-standard', '-z', '--', ':(glob)*/*', ':(glob)*/spec/*', ':(glob)*/test/*', ':(glob)*/tests/*'], root);
   if (out == null) return null;
   const entries = new Set();
   const dirs = new Set();

@@ -212,7 +212,12 @@ export function runInit(root, { mode, base, dryRun = false, force = false, env =
   const gates = JSON.parse(plan.files[0].content).gates;
   if (!gates.length) log('  note: no build or test commands found. Add gates to .sureship/config.json.');
   else log(`  gates: ${gates.map((g) => `${g.name} (${g.run})`).join(', ')}`);
-  if (plan.skipped.length) log(`  note: no gates for ${plan.skipped.map((s) => JSON.stringify(`${s.dir}/`)).join(', ')}: a folder name with a space or a symbol, or that starts with a dot or _, can't go into a gate's command as it is; add gates for ${plan.skipped.length === 1 ? 'it' : 'them'} by hand if you need them.`);
+  if (plan.skipped.length) {
+    const policy = plan.skipped.some((s) => /^[._]/.test(s.dir));
+    const unsafe = plan.skipped.some((s) => !/^[._]/.test(s.dir));
+    const why = [policy && 'a folder whose name starts with a dot or _ is left out on purpose', unsafe && "a name with a space or a symbol in it isn't safe in a gate's command"].filter(Boolean).join(', and ');
+    log(`  note: no gates for ${plan.skipped.map((s) => JSON.stringify(`${s.dir}/`)).join(', ')}: skipped for ${plan.skipped.length === 1 ? 'its' : 'their'} name (${why}); add gates for ${plan.skipped.length === 1 ? 'it' : 'them'} by hand if you need them.`);
+  }
   if (plan.capped.length) log(`  note: only the first ${MAX_SUBFOLDER_PROJECTS} subfolders with a project got gates; add any you need for ${plan.capped.map((d) => `${d}/`).join(', ')} by hand.`);
   if (plan.signingKey) log(`  reviewer key: ${plan.signingKey} (verdicts signed with it will count)`);
   const rules = checkRules(plan.files.find((f) => f.path === plan.rulesFile).content, { file: plan.rulesFile });

@@ -34,7 +34,14 @@ gates of its own: they run inside that folder, their names start with its name (
 and they run only when a file under it changes (`"paths": ["web/**"]`). Like the gates at the
 top, a folder's gates install nothing: they run on a checkout whose dependencies are set up.
 A `Gemfile` in a folder gets `bundle exec rake test` only when the folder has a `Rakefile`,
-since a folder's `Gemfile` is often only for a tool such as CocoaPods or fastlane.
+since a folder's `Gemfile` is often only for a tool such as CocoaPods or fastlane. Likewise a
+Python folder gets `pytest` only when it shows signs of tests (a `tests/` or `test/` folder, a
+`test_*.py` or `*_test.py` file, `conftest.py`, `pytest.ini`, a `[pytest]` section in
+`tox.ini`, `[tool:pytest]` in `setup.cfg` or `[tool.pytest...]` in `pyproject.toml`), since
+pytest fails when it finds no tests and a `requirements.txt` in `scripts/` often has none. A
+Python folder without a `uv.lock` or `poetry.lock` of its own, in a repository whose top has
+one, runs pytest with `uv run` or `poetry run` like the top does, and a change to that lock
+file runs its gate too.
 
 It never looks deeper than one level, and it skips these folders:
 
@@ -44,8 +51,9 @@ It never looks deeper than one level, and it skips these folders:
 - the platform folders of a mobile or desktop app: `android`, `ios`, `macos`, `windows` and
   `linux`. In a Flutter or React Native repo they build the app around the code at the top
   and need an Android SDK or Xcode, so a gate there would fail on most review machines;
-- folders whose name starts with a dot or `_`, or has a space or a symbol other than `.`,
-  `_` and `-` in it, because the name goes into the gate's command as it is;
+- folders whose name starts with a dot or `_`, which are left out on purpose, and folders
+  whose name has a space or a symbol other than `.`, `_` and `-` in it, because such a name
+  isn't safe in a gate's command;
 - in a git repository, folders and files that git ignores, such as a scratch clone or a
   generated Gradle wrapper. Only files git tracks, or new files it doesn't ignore, count;
 - a project the top's own build already covers: a crate in the top's Cargo workspace, or a

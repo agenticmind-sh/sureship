@@ -9,8 +9,9 @@
   app that held most of its code. Dependency, build, docs, example and test-only folders such
   as `node_modules` and `e2e`, the `android`, `ios`, `macos`, `windows` and `linux` folders of
   a mobile or desktop app, and, in a git repository, folders and files git ignores are
-  skipped. At most eight folders get gates; `init` names the folders past the eighth and
-  those it skipped because their name can't go into a command.
+  skipped. A Python folder gets `pytest` only when it has tests, and one in a uv or Poetry
+  workspace runs it with the top's `uv run` or `poetry run`. At most eight folders get gates;
+  `init` names the folders past the eighth and those it skipped for their name.
 - `examples/rules/field-service` is a third filled-in rule file, for a larger made-up
   product on the Program track (an API, a dashboard, a mobile app, background jobs and many
   companies in one database). `sureship rules template --example field-service` prints it.

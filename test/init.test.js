@@ -123,7 +123,7 @@ test('each runner gets a command that works from the repo root, and other stacks
   assert.deepEqual(runs({ 'app/package.json': pkg, 'app/bun.lock': '' }), ['cd app && bun run build', 'cd app && bun run test']);
   const go = detect(tmp({ 'svc/go.mod': 'module x' })).gates[0];
   assert.deepEqual(go, { name: 'svc-go-build', run: 'cd svc && go build ./...', paths: ['svc/**/*.go', 'svc/go.mod', 'svc/go.sum'] });
-  assert.deepEqual(detect(tmp({ 'api/pyproject.toml': '', 'api/uv.lock': '' })).gates, [{ name: 'api-pytest', run: 'cd api && uv run pytest', paths: ['api/**/*.py', 'api/pyproject.toml', 'api/requirements*.txt'] }]);
+  assert.deepEqual(detect(tmp({ 'api/pyproject.toml': '', 'api/uv.lock': '', 'api/tests/test_app.py': '' })).gates, [{ name: 'api-pytest', run: 'cd api && uv run pytest', paths: ['api/**/*.py', 'api/pyproject.toml', 'api/requirements*.txt'] }]);
   assert.deepEqual(detect(tmp({ 'api/Gemfile': '', 'api/.rspec': '' })).gates, [{ name: 'api-rspec', run: 'cd api && bundle exec rspec', paths: ['api/**'] }]);
   assert.deepEqual(detect(tmp({ 'core/Cargo.toml': '' })).stacks, ['rust in core/']);
 });
@@ -244,7 +244,7 @@ test('in a git repo, only folders and project files git lists count', () => {
   assert.deepEqual(d.capped, []);
 });
 
-test('folders whose name can\'t go into a command are skipped and named, and links are never followed', () => {
+test('folders skipped for their name are named, and links are never followed', () => {
   const pkg = { scripts: { test: 'x' } };
   const other = tmp({ 'package.json': pkg, 'go.mod': 'module y' });
   const root = tmp({
@@ -264,7 +264,14 @@ test('folders whose name can\'t go into a command are skipped and named, and lin
   runInit(root, { dryRun: true, log: (l) => lines.push(l) });
   const notes = lines.filter((l) => l.includes('note: no gates for'));
   assert.equal(notes.length, 1);
-  assert.match(notes[0], /no gates for "\.hidden\/", "_tools\/", "cost\$\/", "my app\/": a folder name with a space or a symbol/);
+  assert.match(notes[0], /no gates for "\.hidden\/", "_tools\/", "cost\$\/", "my app\/": skipped for their name \(a folder whose name starts with a dot or _ is left out on purpose, and a name with a space or a symbol in it isn't safe in a gate's command\)/);
+  const only = (files) => {
+    const out = [];
+    runInit(tmp(files), { dryRun: true, log: (l) => out.push(l) });
+    return out.find((l) => l.includes('note: no gates for'));
+  };
+  assert.match(only({ 'go.mod': 'module x', '_tools/package.json': pkg }), /"_tools\/": skipped for its name \(a folder whose name starts with a dot or _ is left out on purpose\); add gates for it by hand/);
+  assert.match(only({ 'go.mod': 'module x', 'my app/package.json': pkg }), /"my app\/": skipped for its name \(a name with a space or a symbol in it isn't safe in a gate's command\); add gates for it by hand/);
   assert.doesNotMatch(lines.join('\n'), /linked/);
   // in a git repo the link is a single entry, never a folder to look in
   execFileSync('git', ['init', '-q'], { cwd: root });
@@ -306,4 +313,69 @@ test('yarn and bun workspace members without a lock file use the root runner and
       { name: 'web-test', run: 'cd web && bun run test', paths: ['web/**', lock] },
     ]);
   }
+});
+
+test('a Python subfolder gets pytest only when it has tests, so a requirements.txt alone blocks nothing', () => {
+  const gates = (files) => detect(tmp({ 'go.mod': 'module x', ...files })).gates.filter((g) => !g.name.startsWith('go-')).map((g) => g.name);
+  // scripts/, infra/ or lambda/ with only a requirements.txt: pytest would exit 5 there
+  assert.deepEqual(gates({ 'scripts/requirements.txt': 'boto3', 'scripts/deploy.py': '' }), []);
+  assert.deepEqual(gates({ 'api/pyproject.toml': '[project]\nname = "api"', 'api/app.py': '' }), []);
+  for (const evidence of [
+    { 'scripts/tests/test_deploy.py': '' },
+    { 'scripts/test/__init__.py': '' },
+    { 'scripts/test_deploy.py': '' },
+    { 'scripts/deploy_test.py': '' },
+    { 'scripts/conftest.py': '' },
+    { 'scripts/pytest.ini': '[pytest]' },
+    { 'scripts/tox.ini': '[tox]\nenvlist = py312\n\n[pytest]\ntestpaths = .' },
+    { 'scripts/setup.cfg': '[metadata]\nname = x\n[tool:pytest]\naddopts = -q' },
+    { 'scripts/pyproject.toml': '[tool.pytest.ini_options]\ntestpaths = ["."]' },
+  ]) {
+    assert.deepEqual(gates({ 'scripts/requirements.txt': 'boto3', ...evidence }), ['scripts-pytest'], Object.keys(evidence)[0]);
+  }
+  // look-alikes are no evidence
+  assert.deepEqual(gates({ 'scripts/requirements.txt': '', 'scripts/tox.ini': '[tox]\nenvlist = py312', 'scripts/setup.cfg': '[flake8]', 'scripts/testing.py': '', 'scripts/contest.py': '' }), []);
+  // the root keeps its old gate with no tests at all
+  assert.deepEqual(detect(tmp({ 'requirements.txt': 'flask' })).gates, [{ name: 'pytest', run: 'pytest', paths: ['**/*.py', 'pyproject.toml', 'requirements*.txt'] }]);
+});
+
+test('in a git repo, a Python subfolder\'s test evidence counts only when git lists it', () => {
+  const root = tmp({
+    '.gitignore': 'tools/tests/\nlib/conftest.py\n',
+    'go.mod': 'module x',
+    'api/requirements.txt': '',
+    'api/tests/__init__.py': '',
+    'api/tests/unit/test_a.py': '',
+    'deep/requirements.txt': '',
+    'deep/tests/unit/test_a.py': '', // git is asked only one level into tests/: not seen
+    'rb/Gemfile': '',
+    'rb/spec/spec_helper.rb': '',
+    'rb/spec/models/a_spec.rb': '',
+    'tools/requirements.txt': '',
+    'tools/tests/test_a.py': '', // ignored
+    'lib/requirements.txt': '',
+    'lib/conftest.py': '', // ignored
+    'svc/requirements.txt': '',
+    'svc/svc_test.py': '',
+  });
+  execFileSync('git', ['init', '-q'], { cwd: root });
+  assert.deepEqual(detect(root).gates.map((g) => g.name), ['go-build', 'go-vet', 'go-test', 'api-pytest', 'rb-rspec', 'svc-pytest']);
+});
+
+test('a Python workspace member without its own lock file uses the root runner and its lock file', () => {
+  const member = { 'api/pyproject.toml': '[project]\nname = "api"', 'api/tests/test_api.py': '' };
+  const uv = detect(tmp({ 'pyproject.toml': '[tool.uv.workspace]\nmembers = ["api"]', 'uv.lock': '', ...member }));
+  assert.deepEqual(uv.stacks, ['python (uv)', 'python (uv) in api/']);
+  assert.deepEqual(uv.gates, [
+    { name: 'pytest', run: 'uv run pytest', paths: ['**/*.py', 'pyproject.toml', 'requirements*.txt'] },
+    { name: 'api-pytest', run: 'cd api && uv run pytest', paths: ['api/**/*.py', 'api/pyproject.toml', 'api/requirements*.txt', 'uv.lock'] },
+  ]);
+  const poetry = detect(tmp({ 'pyproject.toml': '[tool.poetry]\nname = "x"', 'poetry.lock': '', ...member }));
+  assert.deepEqual(poetry.gates[1], { name: 'api-pytest', run: 'cd api && poetry run pytest', paths: ['api/**/*.py', 'api/pyproject.toml', 'api/requirements*.txt', 'poetry.lock'] });
+  // a member with a lock of its own uses that, and the root's lock doesn't run its gate
+  const own = detect(tmp({ 'pyproject.toml': '', 'uv.lock': '', ...member, 'api/poetry.lock': '' }));
+  assert.deepEqual(own.gates[1], { name: 'api-pytest', run: 'cd api && poetry run pytest', paths: ['api/**/*.py', 'api/pyproject.toml', 'api/requirements*.txt'] });
+  // with no Python lock at the root, pytest runs bare
+  const bare = detect(tmp({ 'go.mod': 'module x', ...member }));
+  assert.deepEqual(bare.gates[3], { name: 'api-pytest', run: 'cd api && pytest', paths: ['api/**/*.py', 'api/pyproject.toml', 'api/requirements*.txt'] });
 });
