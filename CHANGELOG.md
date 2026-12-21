@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `sureship init --action-ref <ref>` pins the workflow to another tag or commit of Sureship,
+  such as a commit before a release is tagged. Found in the first trial on a real repo, where
+  the workflow had to be edited by hand because `v0.1` doesn't exist yet.
 - `examples/rules/field-service` is a third filled-in rule file, for a larger made-up
   product on the Program track (an API, a dashboard, a mobile app, background jobs and many
   companies in one database). `sureship rules template --example field-service` prints it.

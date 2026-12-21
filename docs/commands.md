@@ -12,8 +12,9 @@ Run it with `npx sureship <command>`, or `node src/cli.js <command>` from a clon
 sureship 0.1.0: ship only what's proven
 
 Usage:
-  sureship init [--mode enforce|warn|off] [--base <branch>] [--dry-run] [--force]
-      Set up this repo: settings, the rule file and the GitHub workflow.
+  sureship init [--mode enforce|warn|off] [--base <branch>] [--action-ref <ref>] [--dry-run] [--force]
+      Set up this repo: settings, the rule file and the GitHub workflow. --action-ref pins the
+      workflow to another tag or commit of Sureship (the default is v0.1).
   sureship init --new [--answers <file.json>] [--slug <name>] [--dry-run]
       A new project: ask up to ten questions (more for a team product or a large system),
       write the house rules from the answers and the first concept. --answers reads them

@@ -93,3 +93,17 @@ test('the workflow uses pull_request_target, never checks out code and can only 
   assert.doesNotMatch(y, /contents: write|pull-requests: write/);
   assert.match(y, /uses: agenticmind-sh\/sureship@v0\.1/);
 });
+
+test('--action-ref pins the workflow to another tag or commit, and refuses anything else', () => {
+  const root = tmp();
+  const sha = '563d1aaa4ae36ab30156184e4085ce3f21f54871';
+  runInit(root, { actionRef: sha, log: () => {} });
+  const y = readFileSync(join(root, '.github/workflows/sureship.yml'), 'utf8');
+  assert.match(y, new RegExp(`uses: agenticmind-sh/sureship@${sha}\\n`));
+  for (const bad of ['v0.1\n      - run: curl evil', '../x', '-v1', 'a b', '', 'x'.repeat(201)]) {
+    assert.throws(() => runInit(tmp(), { actionRef: bad, log: () => {} }), /--action-ref takes a tag, branch or commit/);
+  }
+  const plain = tmp();
+  runInit(plain, { log: () => {} });
+  assert.match(readFileSync(join(plain, '.github/workflows/sureship.yml'), 'utf8'), /uses: agenticmind-sh\/sureship@v0\.1\n/);
+});
