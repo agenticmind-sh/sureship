@@ -10,7 +10,7 @@ Sureship is an open-source delivery workflow for coding agents. Version 0.1 revi
 requests you already write and refuses to merge one until a clean review exists for its exact
 head commit and every required gate passed.
 
-**Status: 0.1, not released yet.**
+**Status: 0.1, the first release.**
 
 Start here:
 

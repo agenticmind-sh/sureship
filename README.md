@@ -12,8 +12,7 @@
   <a href="LICENSE">Apache 2.0</a>
 </p>
 
-> **Status: 0.1, not released yet.** The code for the first release is here and tested.
-> It is not on npm or tagged yet, so the install commands below work once 0.1 is released.
+> **Status: 0.1, the first release.**
 
 Sureship is an open-source delivery workflow for coding agents. Version 0.1 does one thing
 well: it reviews the pull requests you already write and refuses to merge one until the
