@@ -678,8 +678,16 @@ function restartForProxy() {
     env: { ...process.env, NODE_USE_ENV_PROXY: '1', [RESTART_MARK]: '1' },
   });
   const signals = ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT', ...(process.platform === 'win32' ? ['SIGBREAK'] : [])];
-  // Ctrl-C reaches the child from the terminal too: this process waits for the child to decide
-  for (const sig of signals) process.on(sig, () => child.kill(sig));
+  // Ctrl-C reaches the child from the terminal too: this process waits for the child to end
+  for (const sig of signals) {
+    process.on(sig, () => {
+      try {
+        child.kill(sig);
+      } catch {
+        child.kill(); // Windows passes on only some signals: end the child the plain way
+      }
+    });
+  }
   child.on('error', (e) => {
     console.error(`sureship: couldn't start again to use the proxy: ${e.message}`);
     process.exit(1);
