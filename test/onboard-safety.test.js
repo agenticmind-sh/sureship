@@ -9,7 +9,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseRules, checkRules, confirmRulesText, renderRulesFile, addHouseSections, placeholderFor, SECTION_NAMES } from '../src/rules.js';
 import { answersSchema } from '../src/interview.js';
-import { draftBrand, draftNaming, notBrandSource, styleTier } from '../src/draft.js';
+import { draftBrand, draftNaming, notBrandSource, styleTier, listProjectFiles } from '../src/draft.js';
 import { runInit, REVIEW_RULES, RULES_TEMPLATE } from '../src/commands/init.js';
 import { runRulesCheck, runRulesConfirm } from '../src/commands/rules.js';
 import { runDoctor } from '../src/commands/doctor.js';
@@ -387,4 +387,68 @@ test('clearly-test folders are skipped and product folders are not', () => {
   const t = Date.now();
   notBrandSource(`${'a-'.repeat(50_000)}Tests/${'x'.repeat(50_000)}.test`);
   assert.ok(Date.now() - t < 500, `took ${Date.now() - t} ms`);
+});
+
+// These read the files the way init does: listProjectFiles, in git's own sorted order, where
+// src/components/... comes before src/styles/....
+const brandOf = (files) => {
+  const root = repo(files);
+  return draftBrand(root, listProjectFiles(root)).lines.join('\n');
+};
+const primaryFrom = (file) => new RegExp(`Colours: \`--primary\` #0f766e \\(${file.replace(/[./]/g, '\\$&')}\\)`);
+
+test("a component's or feature's index or styles file is not a global stylesheet", () => {
+  for (const f of ['src/components/Avatar/index.css', 'src/components/Card/styles.module.css', 'src/features/games/index.css', 'src/pages/Home/main.scss', 'src/ui/app.css']) {
+    assert.equal(styleTier(f), 2, f);
+  }
+  for (const component of ['src/components/Avatar/index.css', 'src/components/Card/styles.module.css', 'src/features/games/index.css']) {
+    const files = {
+      [component]: ':root { --primary: #ff00ff; }\n',
+      'src/styles/globals.css': ':root { --primary: #0f766e; }\n',
+    };
+    const root = repo(files);
+    assert.deepEqual(listProjectFiles(root), [component, 'src/styles/globals.css'].sort(), component);
+    assert.match(draftBrand(root, listProjectFiles(root)).lines.join('\n'), primaryFrom('src/styles/globals.css'), component);
+  }
+  // the same names at a package's top level or in a styles folder are still global
+  for (const f of ['index.css', 'src/index.css', 'src/app.css', 'app/main.scss', 'src/styles/index.css', 'assets/css/base.css', 'src/Styles/Root.scss', 'public/style.css', 'src/app/styles/main.css']) {
+    assert.equal(styleTier(f), 1, f);
+  }
+});
+
+test('globals and application stylesheets are global at any depth, and in a monorepo package', () => {
+  const cases = [
+    // shadcn monorepo and a Next.js app in a monorepo
+    ['apps/web/src/app/globals.css', 'apps/web/src/app/(home)/page.css'],
+    ['packages/ui/src/styles/globals.css', 'packages/ui/src/components/button.css'],
+    // Rails
+    ['app/assets/stylesheets/application.css', 'app/assets/stylesheets/admin.css'],
+    ['app/assets/stylesheets/application.tailwind.css', 'app/assets/stylesheets/admin.css'],
+    ['app/assets/stylesheets/application.scss', 'app/assets/stylesheets/admin.scss'],
+    // an ambiguous name at the top of a package
+    ['packages/ui/src/styles/index.css', 'packages/ui/src/components/button.css'],
+    ['libs/shared/styles/base.scss', 'libs/shared/buttons/button.scss'],
+    ['apps/web/src/index.css', 'apps/web/src/components/Avatar/avatar.css'],
+  ];
+  for (const [global, screen] of cases) {
+    assert.equal(styleTier(global), 1, global);
+    assert.ok(screen < global, `${screen} sorts first`);
+    const out = brandOf({ [screen]: ':root { --primary: #ff00ff; }\n', [global]: ':root { --primary: #0f766e; }\n' });
+    assert.match(out, primaryFrom(global), global);
+  }
+  // a component's index in a monorepo package is not global
+  assert.equal(styleTier('apps/web/src/components/Avatar/index.css'), 2);
+  assert.equal(styleTier('packages/ui/src/features/games/index.css'), 2);
+});
+
+test("a Tailwind config's colours are read with the token files, before the global stylesheets", () => {
+  const many = Array.from({ length: 16 }, (_, i) => `--screen-${i}-text: #1111${String(i).padStart(2, '0')};`).join(' ');
+  const files = {
+    'src/features/games/screen.css': `:root { ${many} }\n`,
+    'src/index.css': ':root { --primary: #222222; }\n',
+    'src/styles/tokens.css': ':root { --bg: #f7f8fa; }\n',
+    'tailwind.config.js': "module.exports = { theme: { extend: { colors: {\n  primary: '#0f766e',\n  brand: '#134e4a',\n} } } };\n",
+  };
+  const out = brandOf(files);
+  assert.match(out, /Colours: `--bg` #f7f8fa \(src\/styles\/tokens\.css\); `primary` #0f766e \(tailwind\.config\.js\); `brand` #134e4a \(tailwind\.config\.js\); `--primary` #222222 \(src\/index\.css\); `--screen-0-text`/);
 });

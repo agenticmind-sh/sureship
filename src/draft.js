@@ -474,16 +474,32 @@ const samplesLast = (list) => [...list.filter((f) => !maybeSample(f)), ...list.f
 
 // Stylesheets are read in tiers, and the first value seen for a property name is the one kept,
 // so the design tokens lead ahead of colours one screen sets for itself: (0) files named as the
-// tokens or kept in a token folder, (1) a shallow global stylesheet such as app/globals.css,
-// (2) the rest, (3) anything in a folder that may hold samples.
+// tokens or kept in a token folder, (1) a global stylesheet such as app/globals.css,
+// (2) the rest, (3) anything in a folder that may hold samples. Tailwind configs are read with
+// tier 0, after its stylesheets and before tier 1.
 const TOKEN_NAME = /^(tokens?|themes?|variables|vars|colou?rs?|palette|brand|design-tokens)$/;
 const TOKEN_DIR = /^(tokens|themes?|design-tokens|brand)$/i;
-const ENTRY_NAME = /^(globals?|index|app|root|base|main|styles?)$/;
+// Names only a global stylesheet has (Next's globals.css, Rails' application.css), at any depth.
+const GLOBAL_NAME = /^(globals?|application)$/;
+// Names a component's own stylesheet often has too (Avatar/index.css, Card/styles.module.css):
+// global only at a package's top level or in a folder that holds the app's styles, and no
+// more than three folders down.
+const ENTRY_NAME = /^(index|app|main|base|root|styles?)$/;
+const ENTRY_DIR = /^(src|app|styles?|css|scss|sass|assets|stylesheets|public|theme)$/i;
+// In a monorepo each app or package has its own top level.
+const PACKAGE_PREFIX = /^(apps|packages|libs)\/[^/]+\//;
 const baseName = (f) => basename(f).replace(/^_/, '').replace(/\..*$/, '').toLowerCase();
+function globalStylesheet(f) {
+  const name = baseName(f);
+  if (GLOBAL_NAME.test(name)) return true;
+  if (!ENTRY_NAME.test(name)) return false;
+  const dirs = folders(f.replace(PACKAGE_PREFIX, ''));
+  return dirs.length === 0 || (dirs.length <= 3 && ENTRY_DIR.test(dirs[dirs.length - 1]));
+}
 export function styleTier(f) {
   if (maybeSample(f)) return 3;
   if (TOKEN_NAME.test(baseName(f)) || folders(f).some((d) => TOKEN_DIR.test(d))) return 0;
-  if (ENTRY_NAME.test(baseName(f)) && folders(f).length <= 3) return 1;
+  if (globalStylesheet(f)) return 1;
   return 2;
 }
 
@@ -496,34 +512,42 @@ export function draftBrand(root, allFiles) {
   const configFiles = samplesLast(files.filter((x) => /(^|\/)tailwind\.config\.(js|cjs|mjs|ts)$/.test(x)));
   const codeFiles = samplesLast(files.filter((x) => /\.(tsx?|jsx?|html|astro|vue|svelte)$/.test(x))).slice(0, 300);
   const fontFiles = samplesLast(files.filter((f) => /\.(woff2?|ttf|otf)$/i.test(f)));
+  const readStyle = (f) => {
+    const text = read(root, f);
+    if (!text) return;
+    // one custom property at a time, so a long or odd line can't make the match slow
+    for (const m of text.matchAll(/(?<![\w-])(--[\w-]{1,80})[ \t]*:[ \t]*([^;}\n]{1,200})/g)) {
+      if (!/(colou?r|brand|primary|secondary|accent|background|foreground|bg|fg|text|surface|muted)/i.test(m[1])) continue;
+      const v = COLOR_VALUE.exec(m[2]);
+      if (v && !colors.has(m[1]) && colors.size < 16) colors.set(m[1], `${v[1]} (${f})`);
+    }
+    for (const m of text.matchAll(/font-family\s*:\s*([^;}\n]+)/gi)) {
+      for (const fam of m[1].split(',')) addFont(fonts, fam);
+    }
+  };
+  const readConfig = (f) => {
+    const text = read(root, f) || '';
+    const block = /colors\s*:\s*\{([\s\S]*?)\n\s*\}/.exec(text);
+    if (block) {
+      for (const m of block[1].matchAll(/['"]?([\w-]+)['"]?\s*:\s*['"](#[0-9a-fA-F]{3,8})['"]/g)) {
+        if (colors.size < 16 && !colors.has(m[1])) colors.set(m[1], `${m[2]} (${f})`);
+      }
+    }
+    const ff = /fontFamily\s*:\s*\{([\s\S]*?)\n\s*\}/.exec(text);
+    if (ff) for (const m of ff[1].matchAll(/\[\s*['"]([^'"]+)['"]/g)) addFont(fonts, m[1]);
+  };
   // Two passes: the project's own files, then the folders that may hold samples, so a sample's
-  // colours and fonts come after every one of the project's own.
+  // colours and fonts come after every one of the project's own. In the first pass a Tailwind
+  // config's colours follow the token stylesheets and lead the global ones, so a screen's
+  // colours can't crowd them out; samples have no token tier, so their configs come last.
   for (const sample of [false, true]) {
     const pass = (list) => list.filter((f) => maybeSample(f) === sample);
-    for (const f of pass(styleFiles)) {
-      const text = read(root, f);
-      if (!text) continue;
-      // one custom property at a time, so a long or odd line can't make the match slow
-      for (const m of text.matchAll(/(?<![\w-])(--[\w-]{1,80})[ \t]*:[ \t]*([^;}\n]{1,200})/g)) {
-        if (!/(colou?r|brand|primary|secondary|accent|background|foreground|bg|fg|text|surface|muted)/i.test(m[1])) continue;
-        const v = COLOR_VALUE.exec(m[2]);
-        if (v && !colors.has(m[1]) && colors.size < 16) colors.set(m[1], `${v[1]} (${f})`);
-      }
-      for (const m of text.matchAll(/font-family\s*:\s*([^;}\n]+)/gi)) {
-        for (const fam of m[1].split(',')) addFont(fonts, fam);
-      }
-    }
-    for (const f of pass(configFiles)) {
-      const text = read(root, f) || '';
-      const block = /colors\s*:\s*\{([\s\S]*?)\n\s*\}/.exec(text);
-      if (block) {
-        for (const m of block[1].matchAll(/['"]?([\w-]+)['"]?\s*:\s*['"](#[0-9a-fA-F]{3,8})['"]/g)) {
-          if (colors.size < 16 && !colors.has(m[1])) colors.set(m[1], `${m[2]} (${f})`);
-        }
-      }
-      const ff = /fontFamily\s*:\s*\{([\s\S]*?)\n\s*\}/.exec(text);
-      if (ff) for (const m of ff[1].matchAll(/\[\s*['"]([^'"]+)['"]/g)) addFont(fonts, m[1]);
-    }
+    const sheets = pass(styleFiles);
+    const tokens = sheets.filter((f) => styleTier(f) === 0);
+    for (const f of tokens) readStyle(f);
+    if (!sample) for (const f of pass(configFiles)) readConfig(f);
+    for (const f of sheets.filter((x) => styleTier(x) !== 0)) readStyle(f);
+    if (sample) for (const f of pass(configFiles)) readConfig(f);
     for (const f of pass(codeFiles)) {
       const text = read(root, f);
       if (!text || !/next\/font|fonts\.googleapis/.test(text)) continue;
