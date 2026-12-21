@@ -106,9 +106,10 @@ other, and about 25 side by side.
   started tells a person to check the gates.
 - The Off-limits house rule is enforced only by the reviewer, which reads it from the rules
   file. No command refuses a change to an off-limits path by itself.
-- `init` looks for stacks only at the top of the repository. The large project's Go service
-  has its own `go.mod` under `services/`, so it gets no Go gate, and its database and
-  frameworks, declared in the apps' own `package.json` files, are not listed.
+- `init` looks for stacks at the top of the repository and one folder down, never deeper. The
+  large project's Go service has its own `go.mod` in `services/billing-go/`, two levels down,
+  so it gets no Go gate, and its database and frameworks, declared in the apps' own
+  `package.json` files, are not listed.
 - The full path ends in a QA stage that this version doesn't have yet, so status shows the
   large project's feature at QA after the merge.
 - Three generated projects are not every project. They show the chain works end to end at

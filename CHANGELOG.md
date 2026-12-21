@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `init` also finds projects in the folders one level down, such as a pnpm TypeScript app in
+  `web/` beside a Go service at the top, and writes gates that run inside that folder, are
+  named after it (`web-lint`) and run only when a file under it changes (`web/**`). Before, it
+  looked only at the top, so the first trial on a real repository got Go gates and none for the
+  app that held most of its code. Dependency, build, docs, example and test-only folders such
+  as `node_modules` and `e2e` are skipped, and at most eight folders get gates.
 - `examples/rules/field-service` is a third filled-in rule file, for a larger made-up
   product on the Program track (an API, a dashboard, a mobile app, background jobs and many
   companies in one database). `sureship rules template --example field-service` prints it.

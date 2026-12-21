@@ -28,6 +28,17 @@ writes four files. It never overwrites an existing file unless you pass `--force
 Check the gates in `.sureship/config.json`. These are the commands that must pass on the
 reviewed commit before a merge. Then commit the files and merge them into your main branch.
 
+`init` looks for projects at the top of the repository and in the folders one level down. A
+project in a folder, such as a TypeScript app in `web/` beside a Go service at the top, gets
+gates of its own: they run inside that folder, their names start with its name (`web-lint`),
+and they run only when a file under it changes (`"paths": ["web/**"]`). It doesn't look in
+dependency, build, docs, example or test-only folders (`node_modules`, `vendor`, `dist`,
+`build`, `target`, `third_party`, `testdata`, `fixtures`, `examples`, `docs`, `e2e`, `test`,
+`tests`, `__tests__`, `cypress`, `playwright`), in folders whose name starts with a dot, or
+deeper than one level, and it stops after eight folders and names the rest. Like the gates at
+the top, a folder's gates install nothing: they run on a checkout whose dependencies are set
+up.
+
 ### The house rules
 
 `.sureship/rules.md` starts with six house-rule sections that every stage reads: **Stack**,

@@ -62,7 +62,8 @@ In Claude Code:
 /sureship:init
 ```
 
-`init` asks nothing. It detects your stack (Node, Go, Rust, Python, Java, Ruby) and writes:
+`init` asks nothing. It detects your stack (Node, Go, Rust, Python, Java, Ruby), at the top of
+the repo and in the folders one level down, such as an app in `web/`, and writes:
 
 | File | What it is |
 |---|---|

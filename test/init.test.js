@@ -4,7 +4,7 @@ import { mkdtempSync, writeFileSync, readFileSync, existsSync, mkdirSync } from 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { detect, detectNodeRunner } from '../src/detect.js';
+import { detect, detectNodeRunner, MAX_SUBFOLDER_PROJECTS } from '../src/detect.js';
 import { runInit, workflowYaml } from '../src/commands/init.js';
 import { loadConfig } from '../src/config.js';
 
@@ -92,4 +92,104 @@ test('the workflow uses pull_request_target, never checks out code and can only 
   assert.match(y, /statuses: write/);
   assert.doesNotMatch(y, /contents: write|pull-requests: write/);
   assert.match(y, /uses: agenticmind-sh\/sureship@v0\.1/);
+});
+
+// ---- projects one folder down ---------------------------------------------------------------
+
+test('a Go root with a pnpm app in web/ gets web gates that run in web/ and only for web/**', () => {
+  const root = tmp({
+    'go.mod': 'module x',
+    'web/package.json': { scripts: { lint: 'eslint .', test: 'vitest run', typecheck: 'tsc --noEmit' } },
+    'web/pnpm-lock.yaml': '',
+  });
+  const d = detect(root);
+  assert.deepEqual(d.stacks, ['go', 'node (pnpm) in web/']);
+  assert.deepEqual(d.gates.map((g) => g.name), ['go-build', 'go-vet', 'go-test', 'web-typecheck', 'web-lint', 'web-test']);
+  assert.deepEqual(d.gates.slice(3), [
+    { name: 'web-typecheck', run: 'pnpm --dir web run typecheck', paths: ['web/**'] },
+    { name: 'web-lint', run: 'pnpm --dir web run lint', paths: ['web/**'] },
+    { name: 'web-test', run: 'pnpm --dir web test', paths: ['web/**'] },
+  ]);
+  const lines = [];
+  runInit(root, { dryRun: true, log: (l) => lines.push(l) });
+  assert.match(lines[0], /^sureship init: go, node \(pnpm\) in web\/;/);
+});
+
+test('each runner gets a command that works from the repo root, and other stacks run inside the folder', () => {
+  const pkg = { scripts: { build: 'x', test: 'y' } };
+  const runs = (files) => detect(tmp(files)).gates.map((g) => g.run);
+  assert.deepEqual(runs({ 'app/package.json': pkg }), ['npm --prefix app run build', 'npm --prefix app test']);
+  assert.deepEqual(runs({ 'app/package.json': pkg, 'app/yarn.lock': '' }), ['cd app && yarn run build', 'cd app && yarn run test']);
+  assert.deepEqual(runs({ 'app/package.json': pkg, 'app/bun.lock': '' }), ['cd app && bun run build', 'cd app && bun run test']);
+  const go = detect(tmp({ 'svc/go.mod': 'module x' })).gates[0];
+  assert.deepEqual(go, { name: 'svc-go-build', run: 'cd svc && go build ./...', paths: ['svc/**/*.go', 'svc/go.mod', 'svc/go.sum'] });
+  assert.deepEqual(detect(tmp({ 'api/pyproject.toml': '', 'api/uv.lock': '' })).gates, [{ name: 'api-pytest', run: 'cd api && uv run pytest', paths: ['api/**/*.py', 'api/pyproject.toml', 'api/requirements*.txt'] }]);
+  assert.deepEqual(detect(tmp({ 'api/Gemfile': '', 'api/.rspec': '' })).gates, [{ name: 'api-rspec', run: 'cd api && bundle exec rspec', paths: ['api/**'] }]);
+  assert.deepEqual(detect(tmp({ 'core/Cargo.toml': '' })).stacks, ['rust in core/']);
+});
+
+test('a package with no lock file of its own uses the root workspace runner, and the root lock file runs its gates', () => {
+  const d = detect(tmp({ 'package.json': { scripts: { test: 'pnpm -r test' } }, 'pnpm-lock.yaml': '', 'web/package.json': { scripts: { lint: 'eslint .' } } }));
+  assert.deepEqual(d.stacks, ['node (pnpm)', 'node (pnpm) in web/']);
+  assert.deepEqual(d.gates[1], { name: 'web-lint', run: 'pnpm --dir web run lint', paths: ['web/**', 'pnpm-lock.yaml'] });
+});
+
+test('dependencies, test-only packages, dot folders and the root build\'s own modules get no gates', () => {
+  const pkg = { scripts: { test: 'x' } };
+  const d = detect(tmp({
+    'go.mod': 'module x',
+    'node_modules/left-pad/package.json': pkg,
+    'e2e/package.json': pkg,
+    'tests/package.json': pkg,
+    'cypress/package.json': pkg,
+    'examples/demo/package.json': pkg,
+    'docs/package.json': pkg,
+    '.github/package.json': pkg,
+    '_tools/package.json': pkg,
+    'web/src/app/package.json': pkg, // two levels down: never looked at
+  }));
+  assert.deepEqual(d.stacks, ['go']);
+  assert.deepEqual(d.gates.map((g) => g.name), ['go-build', 'go-vet', 'go-test']);
+  // a crate in the root's Cargo workspace and a module of the root's Maven build are built by the root
+  assert.deepEqual(detect(tmp({ 'Cargo.toml': '[workspace]\nmembers = ["core"]', 'core/Cargo.toml': '' })).stacks, ['rust']);
+  assert.deepEqual(detect(tmp({ 'pom.xml': '', 'api/pom.xml': '' })).stacks, ['java (maven)']);
+});
+
+test('root-only projects get exactly the gates they got before', () => {
+  for (const files of [
+    { 'package.json': { scripts: { lint: 'eslint .', test: 'jest' } }, 'yarn.lock': '' },
+    { 'go.mod': 'module x', 'internal/x.go': 'package x', 'cmd/server/main.go': 'package main' },
+    { 'pyproject.toml': '', 'poetry.lock': '', 'src/app.py': '' },
+  ]) {
+    const d = detect(tmp(files));
+    assert.equal(d.stacks.some((s) => s.includes(' in ')), false, d.stacks.join(', '));
+    assert.equal(d.gates.some((g) => g.run.includes('cd ') || g.run.includes('--dir') || g.run.includes('--prefix')), false);
+    assert.deepEqual(d.capped, []);
+  }
+  assert.deepEqual(detect(tmp({ 'package.json': { scripts: { lint: 'eslint .', test: 'jest' } }, 'yarn.lock': '' })).gates, [{ name: 'lint', run: 'yarn run lint' }, { name: 'test', run: 'yarn test' }]);
+});
+
+test('subfolder gate names never clash with the root\'s or with each other', () => {
+  // a Node package in go/ with a build script would be "go-build", which the root's Go gate holds
+  const d = detect(tmp({ 'go.mod': 'module x', 'go/package.json': { scripts: { build: 'x' } }, 'svc/go.mod': 'module y', 'svc/package.json': { scripts: { test: 'x' } } }));
+  const names = d.gates.map((g) => g.name);
+  assert.equal(new Set(names).size, names.length, names.join(', '));
+  assert.deepEqual(names, ['go-build', 'go-vet', 'go-test', 'go-build-2', 'svc-test', 'svc-go-build', 'svc-go-vet', 'svc-go-test']);
+  assert.equal(d.gates[3].run, 'npm --prefix go run build');
+  // and the settings init writes from them are valid
+  const root = tmp({ 'go.mod': 'module x', 'Web/package.json': { scripts: { test: 'x' } } });
+  runInit(root, { log: () => {} });
+  assert.deepEqual(loadConfig(root).gates.map((g) => g.name), ['go-build', 'go-vet', 'go-test', 'web-test']);
+});
+
+test(`at most ${MAX_SUBFOLDER_PROJECTS} subfolders get gates, and init names the rest`, () => {
+  const files = {};
+  for (let i = 0; i < MAX_SUBFOLDER_PROJECTS + 2; i++) files[`pkg${i}/package.json`] = { scripts: { test: 'x' } };
+  const root = tmp(files);
+  const d = detect(root);
+  assert.equal(d.gates.length, MAX_SUBFOLDER_PROJECTS);
+  assert.deepEqual(d.capped, ['pkg8', 'pkg9']);
+  const lines = [];
+  runInit(root, { dryRun: true, log: (l) => lines.push(l) });
+  assert.match(lines.join('\n'), /only the first 8 subfolders with a project got gates; add any you need for pkg8\/, pkg9\/ by hand/);
 });
