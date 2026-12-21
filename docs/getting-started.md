@@ -34,6 +34,48 @@ writes four files. It never overwrites an existing file unless you pass `--force
 Check the gates in `.sureship/config.json`. These are the commands that must pass on the
 reviewed commit before a merge. Then commit the files and merge them into your main branch.
 
+`init` looks for projects at the top of the repository and in the folders one level down. A
+project in a folder, such as a TypeScript app in `web/` beside a Go service at the top, gets
+gates of its own: they run inside that folder, their names start with its name (`web-lint`),
+and they run only when a file under it changes (`"paths": ["web/**"]`). Like the gates at the
+top, a folder's gates install nothing: they run on a checkout whose dependencies are set up.
+A `Gemfile` in a folder gets `bundle exec rake test` only when the folder has a `Rakefile`,
+since a folder's `Gemfile` is often only for a tool such as CocoaPods or fastlane. Likewise a
+Python folder gets `pytest` only when it shows signs of tests (a `tests/` or `test/` folder, a
+`test_*.py` or `*_test.py` file, `conftest.py`, `pytest.ini`, a `[pytest]` section in
+`tox.ini`, `[tool:pytest]` in `setup.cfg` or `[tool.pytest...]` in `pyproject.toml`), since
+pytest fails when it finds no tests and a `requirements.txt` in `scripts/` often has none. A
+Python folder without a `uv.lock` or `poetry.lock` of its own, in a repository whose top has
+one, runs pytest with `uv run` or `poetry run` like the top does when that reaches the top's
+environment: the folder has no `pyproject.toml` of its own, or it is a member of the top's uv
+workspace. A change to that lock file runs its gate too. A folder with its own
+`pyproject.toml` and no lock is a separate project to Poetry and to a plain uv project, so it
+gets no gate: add one that fits how you install it.
+
+It never looks deeper than one level, and it skips these folders:
+
+- dependency, build, docs, example and test-only folders: `node_modules`, `vendor`, `dist`,
+  `build`, `target`, `third_party`, `testdata`, `fixtures`, `examples`, `docs`, `e2e`,
+  `test`, `tests`, `__tests__`, `cypress` and `playwright`;
+- the platform folders of a mobile or desktop app: `android`, `ios`, `macos`, `windows` and
+  `linux`. In a Flutter or React Native repo they build the app around the code at the top
+  and need an Android SDK or Xcode, so a gate there would fail on most review machines;
+- folders whose name starts with a dot or `_`, which are left out on purpose, and folders
+  whose name has a space or a symbol other than `.`, `_` and `-` in it, because such a name
+  isn't safe in a gate's command;
+- in a git repository, folders and files that git ignores, such as a scratch clone or a
+  generated Gradle wrapper. Only files git tracks, or new files it doesn't ignore, count;
+- a project the top's own build already covers: a crate in the top's Cargo workspace, or a
+  module the top's `settings.gradle` includes or its `pom.xml` lists under `<modules>`.
+
+It stops after eight folders. `init` prints which folders past the eighth, and which folders
+with a project in them that it skipped for their name, got no gates, so you can add gates for
+them by hand.
+
+If the top of your repository is a workspace whose scripts already run in every package, such
+as `"test": "pnpm -r test"`, the packages in its folders get gates of their own as well, and
+their tests run twice. Remove the gates you don't want from `.sureship/config.json`.
+
 ### The house rules
 
 `.sureship/rules.md` starts with six house-rule sections that every stage reads: **Stack**,

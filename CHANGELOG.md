@@ -8,6 +8,17 @@
   proxy and the Node version that can use it. Gates keep the person's own environment, a
   signal sent to the CLI reaches the restarted one, and `NODE_USE_ENV_PROXY=0` opts out. Found
   in the first trial on a real repo.
+- `init` also finds projects in the folders one level down, such as a pnpm TypeScript app in
+  `web/` beside a Go service at the top, and writes gates that run inside that folder, are
+  named after it (`web-lint`) and run only when a file under it changes (`web/**`). Before, it
+  looked only at the top, so the first trial on a real repository got Go gates and none for the
+  app that held most of its code. Dependency, build, docs, example and test-only folders such
+  as `node_modules` and `e2e`, the `android`, `ios`, `macos`, `windows` and `linux` folders of
+  a mobile or desktop app, and, in a git repository, folders and files git ignores are
+  skipped. A Python folder gets `pytest` only when it has tests; it runs with the top's `uv run` or
+  `poetry run` when that reaches the top's environment (no `pyproject.toml` of its own, or a
+  uv workspace member), and gets no gate when it is a separate project without a lock. At most eight folders get gates;
+  `init` names the folders past the eighth and those it skipped for their name.
 - `sureship doctor` says plainly when a private repository's GitHub plan has no branch
   protection or rulesets, so `sureship/verdict` can't be required and only `sureship merge`
   checks the verdict, instead of asking you to check Settings > Rules. Found in the first trial
