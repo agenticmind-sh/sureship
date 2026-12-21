@@ -452,3 +452,23 @@ test("a Tailwind config's colours are read with the token files, before the glob
   const out = brandOf(files);
   assert.match(out, /Colours: `--bg` #f7f8fa \(src\/styles\/tokens\.css\); `primary` #0f766e \(tailwind\.config\.js\); `brand` #134e4a \(tailwind\.config\.js\); `--primary` #222222 \(src\/index\.css\); `--screen-0-text`/);
 });
+
+test("the root component's own stylesheet is not a global stylesheet", () => {
+  const cases = [
+    // Angular CLI, before and from Angular 20
+    ['src/styles.scss', 'src/app/app.component.scss'],
+    ['src/styles.scss', 'src/app/app.scss'],
+    // Nx React
+    ['apps/web/src/styles.css', 'apps/web/src/app/app.module.css'],
+    // Vite React
+    ['src/index.css', 'src/App.css'],
+  ];
+  for (const [global, component] of cases) {
+    assert.equal(styleTier(component), 2, component);
+    assert.equal(styleTier(global), 1, global);
+    const out = brandOf({ [component]: ':root { --primary: #ff00ff; }\n', [global]: ':root { --primary: #0f766e; }\n' });
+    assert.match(out, primaryFrom(global), component);
+  }
+  // SvelteKit's src/app.css is the global stylesheet
+  assert.equal(styleTier('src/app.css'), 1);
+});
