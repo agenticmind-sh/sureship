@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 import { readFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { needsProxyRestart, RESTART_MARK } from './proxy.js';
 import { parseArgs, prNumber } from './args.js';
 import { loadConfig } from './config.js';
 import { GitHub, resolveRepo, resolveToken } from './github.js';
@@ -667,12 +669,50 @@ async function main(argv) {
   }
 }
 
-main(process.argv.slice(2)).then(
-  (code) => process.exit(code ?? 0),
-  (e) => {
-    console.error(`sureship: ${e.message}`);
-    // SURESHIP_DEBUG=1 shows where a bug in Sureship itself was thrown, for a report or the evals
-    if (process.env.SURESHIP_DEBUG && [TypeError, ReferenceError, RangeError].some((C) => e instanceof C)) console.error(e.stack);
+// Behind a web proxy, start again with NODE_USE_ENV_PROXY=1 so fetch goes through it (src/proxy.js).
+// The child keeps this terminal, so commands that ask a person still can. A signal sent to this
+// process goes on to the child, and the child's end is this process's end, signal included.
+function restartForProxy() {
+  const child = spawn(process.execPath, ['--disable-warning=UNDICI-EHPA', ...process.execArgv, ...process.argv.slice(1)], {
+    stdio: 'inherit',
+    env: { ...process.env, NODE_USE_ENV_PROXY: '1', [RESTART_MARK]: '1' },
+  });
+  const signals = ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT', ...(process.platform === 'win32' ? ['SIGBREAK'] : [])];
+  // Ctrl-C reaches the child from the terminal too: this process waits for the child to end
+  for (const sig of signals) {
+    process.on(sig, () => {
+      try {
+        child.kill(sig);
+      } catch {
+        child.kill(); // Windows passes on only some signals: end the child the plain way
+      }
+    });
+  }
+  child.on('error', (e) => {
+    console.error(`sureship: couldn't start again to use the proxy: ${e.message}`);
     process.exit(1);
-  },
-);
+  });
+  child.on('exit', (code, signal) => {
+    if (signal) {
+      for (const sig of signals) process.removeAllListeners(sig);
+      process.kill(process.pid, signal);
+      setTimeout(() => process.exit(1), 1000); // where the signal can't end this process
+      return;
+    }
+    process.exit(code ?? 1);
+  });
+}
+
+if (needsProxyRestart()) {
+  restartForProxy();
+} else {
+  main(process.argv.slice(2)).then(
+    (code) => process.exit(code ?? 0),
+    (e) => {
+      console.error(`sureship: ${e.message}`);
+      // SURESHIP_DEBUG=1 shows where a bug in Sureship itself was thrown, for a report or the evals
+      if (process.env.SURESHIP_DEBUG && [TypeError, ReferenceError, RangeError].some((C) => e instanceof C)) console.error(e.stack);
+      process.exit(1);
+    },
+  );
+}
