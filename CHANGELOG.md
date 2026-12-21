@@ -13,6 +13,13 @@
   (`index`, `app`, `main`, `base`, `root`, `styles`) only at a package's top level or in a
   styles folder such as `src/` or `assets/stylesheets/`, so `components/Avatar/index.css` is not.
   Found in the first trial on a real repo, where test fixtures showed up as the logo.
+- `sureship doctor` says plainly when a private repository's GitHub plan has no branch
+  protection or rulesets, so `sureship/verdict` can't be required and only `sureship merge`
+  checks the verdict, instead of asking you to check Settings > Rules. Found in the first trial
+  on a real repo.
+- `sureship init --action-ref <ref>` pins the workflow to another tag or commit of Sureship,
+  such as a commit before a release is tagged. Found in the first trial on a real repo, where
+  the workflow had to be edited by hand because `v0.1` doesn't exist yet.
 - `examples/rules/field-service` is a third filled-in rule file, for a larger made-up
   product on the Program track (an API, a dashboard, a mobile app, background jobs and many
   companies in one database). `sureship rules template --example field-service` prints it.

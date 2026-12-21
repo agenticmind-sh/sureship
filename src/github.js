@@ -366,6 +366,12 @@ export class GitHub {
     } catch (e) {
       // no rulesets on this GitHub (an older GitHub Enterprise Server): nothing more is required
       if (e.status !== 404) rulesError = e.message; // otherwise keep what classic protection showed
+      // a private repository on GitHub's free plan: branch protection and rulesets don't exist
+      // there at all, so nothing can be required (GitHub says "Upgrade to GitHub Pro or make
+      // this repository public")
+      if (e.status === 403 && /upgrade to github pro|make this repository public/i.test(e.message || '')) {
+        return { exists: true, contexts: [...contexts], adminsExempt: [...adminsExempt], rulesError, planLimited: true };
+      }
     }
     return { exists: true, contexts: [...contexts], adminsExempt: [...adminsExempt], rulesError };
   }
