@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0 (2026-12-21)
 
 - `risk.authorSignoff` (off by default) lets a repo one person owns sign off a sensitive path
   or a plan change when that person opened the pull request, as happens when a coding agent
