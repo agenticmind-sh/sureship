@@ -21,7 +21,21 @@ import { draftFromCode } from '../draft.js';
 import { workSchema, assertSlug, WORK_DIR, WORK_FILE } from '../work.js';
 import { assertValid } from '../schema.js';
 
-export const ACTION_REF = 'agenticmind-sh/sureship@v0.1';
+export const ACTION_REPO = 'agenticmind-sh/sureship';
+export const ACTION_REF = `${ACTION_REPO}@v0.1`;
+
+/**
+ * The action the workflow uses. `ref` pins another tag, branch or commit of Sureship, such as a
+ * commit before a release is tagged. Only the characters a git ref or commit can hold are taken,
+ * so the value can't add lines to the workflow.
+ */
+export function actionRefFor(ref) {
+  if (ref === undefined || ref === null) return ACTION_REF;
+  if (typeof ref !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/.test(ref) || ref.includes('..')) {
+    throw new Error(`--action-ref takes a tag, branch or commit of ${ACTION_REPO}, such as v0.1 or a 40-character commit (got "${ref}")`);
+  }
+  return `${ACTION_REPO}@${ref}`;
+}
 export const WORKFLOW_FILE = '.github/workflows/sureship.yml';
 
 export function buildConfig({ base, gates, mode = 'enforce', keys = [], rules = DEFAULT_RULES_FILE }) {
@@ -119,7 +133,8 @@ function rulesPath(root) {
  * concept; `fromCode` drafts the house rules from the code. Returns { stacks, base, files, ... }.
  * A file entry with `merge` adds sections to an existing file instead of replacing it.
  */
-export function planInit(root, { mode = 'enforce', base, env = process.env, answers = null, fromCode = false, slug, now = new Date() } = {}) {
+export function planInit(root, { mode = 'enforce', base, env = process.env, answers = null, fromCode = false, slug, now = new Date(), actionRef } = {}) {
+  const uses = actionRefFor(actionRef);
   if (answers && fromCode) throw new Error('use --new for a new project or --from-code for one with code, not both');
   const found = detect(root);
   const branch = base || defaultBranch(root);
@@ -159,7 +174,7 @@ export function planInit(root, { mode = 'enforce', base, env = process.env, answ
     { path: CONFIG_FILE, content: JSON.stringify(config, null, 2) + '\n', what: 'settings: mode, base branch, gates, sensitive paths' },
     rulesEntry,
     { path: '.sureship/.gitignore', content: '# local progress cache, never committed\nstate/\n', what: 'keeps the local progress cache out of git' },
-    { path: WORKFLOW_FILE, content: workflowYaml(), what: `the workflow that publishes the ${CHECK_CONTEXT} check` },
+    { path: WORKFLOW_FILE, content: workflowYaml(uses), what: `the workflow that publishes the ${CHECK_CONTEXT} check (uses ${uses})` },
   ];
   let concept = null;
   if (answers) {
@@ -186,8 +201,8 @@ export function planInit(root, { mode = 'enforce', base, env = process.env, answ
   return { stacks: found.stacks, capped: found.capped, skipped: found.skipped, base: branch, signingKey: signing ? signing.keyId : null, files, rulesFile, concept, drafted, answers };
 }
 
-export function runInit(root, { mode, base, dryRun = false, force = false, env = process.env, log = console.log, answers = null, fromCode = false, slug, now } = {}) {
-  const plan = planInit(root, { mode, base, env, answers, fromCode, slug, now });
+export function runInit(root, { mode, base, dryRun = false, force = false, env = process.env, log = console.log, answers = null, fromCode = false, slug, now, actionRef } = {}) {
+  const plan = planInit(root, { mode, base, env, answers, fromCode, slug, now, actionRef });
   log(`sureship init: ${plan.stacks.length ? plan.stacks.join(', ') : 'no known stack found'}; guarding ${plan.base}`);
   const written = [];
   const kept = [];

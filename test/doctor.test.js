@@ -40,7 +40,7 @@ function healthy() {
 const settings = (root) => readFileSync(join(root, '.sureship/config.json'), 'utf8');
 
 /** A fake GitHub that has the settings and workflow on main, and the given required checks. */
-function gh(root, { contexts = ['sureship/verdict'], exists = true, files = null, adminsExempt = [], rulesError = null, repo = {} } = {}) {
+function gh(root, { contexts = ['sureship/verdict'], exists = true, files = null, adminsExempt = [], rulesError = null, planLimited = undefined, repo = {} } = {}) {
   const onBase = files ?? { '.sureship/config.json': settings(root), '.github/workflows/sureship.yml': workflowYaml() };
   return {
     repo: 'o/r',
@@ -50,7 +50,7 @@ function gh(root, { contexts = ['sureship/verdict'], exists = true, files = null
     },
     async requiredChecks() {
       if (contexts instanceof Error) throw contexts;
-      return { exists, contexts, adminsExempt, rulesError };
+      return { exists, contexts, adminsExempt, rulesError, ...(planLimited ? { planLimited } : {}) };
     },
     async getFile(path) {
       return onBase[path] ?? null;
@@ -245,6 +245,25 @@ test('GitHub.requiredChecks reads branch protection and rulesets', async () => {
   const denied = await run({ [B]: branch(true, { contexts: ['ci'], enforcement_level: 'everyone' }), [R]: new Error() });
   assert.deepEqual(denied.contexts, ['ci'], 'what classic protection showed is kept');
   assert.match(denied.rulesError, /403/);
+  assert.equal(denied.planLimited, undefined, 'a plain 403 is not the free-plan case');
+});
+
+test('a private repository on the free plan is told plainly that the check cannot be required', async () => {
+  const free = async (url) => {
+    const path = new URL(url).pathname;
+    if (path === '/repos/o/r/branches/main') return { ok: true, status: 200, json: async () => ({ protected: false }), text: async () => '{}', headers: new Map() };
+    const body = { message: 'Upgrade to GitHub Pro or make this repository public to enable this feature.' };
+    return { ok: false, status: 403, json: async () => body, text: async () => JSON.stringify(body), headers: new Map() };
+  };
+  const req = await new GitHub({ token: 't', repo: 'o/r', fetch: free }).requiredChecks('main');
+  assert.equal(req.planLimited, true);
+  assert.deepEqual(req.contexts, []);
+  const { root, env } = healthy();
+  const r = await runDoctor({ root, gh: gh(root, { contexts: [], rulesError: 'GitHub GET failed (403): Upgrade to GitHub Pro', planLimited: true }), env });
+  const f = r.find((x) => x.status === 'fail' && /private repository on a GitHub plan without branch protection/.test(x.reason));
+  assert.ok(f, renderDoctor(r));
+  assert.equal(f.unverified, undefined, 'this is known, not unverified');
+  assert.match(f.fix, /make the repository public, or move its owner to a paid GitHub plan/);
 });
 
 test('weak settings, an unignored cache and broken lessons are warnings', async () => {

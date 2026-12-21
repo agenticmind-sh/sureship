@@ -13,6 +13,13 @@
   `poetry run` when that reaches the top's environment (no `pyproject.toml` of its own, or a
   uv workspace member), and gets no gate when it is a separate project without a lock. At most eight folders get gates;
   `init` names the folders past the eighth and those it skipped for their name.
+- `sureship doctor` says plainly when a private repository's GitHub plan has no branch
+  protection or rulesets, so `sureship/verdict` can't be required and only `sureship merge`
+  checks the verdict, instead of asking you to check Settings > Rules. Found in the first trial
+  on a real repo.
+- `sureship init --action-ref <ref>` pins the workflow to another tag or commit of Sureship,
+  such as a commit before a release is tagged. Found in the first trial on a real repo, where
+  the workflow had to be edited by hand because `v0.1` doesn't exist yet.
 - `examples/rules/field-service` is a third filled-in rule file, for a larger made-up
   product on the Program track (an API, a dashboard, a mobile app, background jobs and many
   companies in one database). `sureship rules template --example field-service` prints it.

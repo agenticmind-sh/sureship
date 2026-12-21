@@ -247,6 +247,8 @@ export async function checkGitHub(gh, config, raw, workflowFile = WORKFLOW_FILE,
     if (req.contexts.includes(CHECK_CONTEXT)) {
       out.push(result(area, OK, `${CHECK_CONTEXT} is a required check on ${branch}`));
       if (req.adminsExempt?.includes(CHECK_CONTEXT)) out.push(result(area, WARN, `branch protection on ${branch} doesn't apply the check to admins, so an admin can merge without a clean review`, `in Settings > Branches, turn on "Do not allow bypassing the above settings" for ${branch}`));
+    } else if (req.planLimited) {
+      out.push(result(area, FAIL, `${gh.repo} is a private repository on a GitHub plan without branch protection or rulesets, so ${CHECK_CONTEXT} can't be a required check on ${branch} and GitHub won't stop a merge without a clean review. Only \`sureship merge\` checks the verdict`, `make the repository public, or move its owner to a paid GitHub plan (Pro, Team or Enterprise), then require the "${CHECK_CONTEXT}" status check on ${branch}. Until then, merge only with \`sureship merge\``));
     } else if (req.rulesError) {
       out.push(unverified(result(area, WARN, `${CHECK_CONTEXT} isn't required by branch protection on ${branch}, and its rulesets could not be read, so it was not verified: ${req.rulesError}`, `check Settings > Rules on GitHub for the ${CHECK_CONTEXT} check on ${branch}`)));
     } else {
