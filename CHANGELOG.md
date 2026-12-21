@@ -2,8 +2,12 @@
 
 ## Unreleased
 
-- `init --from-code` leaves test and sample files out of the Brand section (fixture logos,
-  test data, stories, `e2e/` and the like), and lists colours from design-token files first.
+- `init --from-code` leaves test files out of the Brand section: test, fixture, snapshot and
+  Storybook folders (`tests/`, `e2e/`, `__fixtures__/`, `testdata/`, Xcode `…Tests/`,
+  `androidTest/` and the like) and `*.test.*`, `*.stories.*` or `*.fixture.*` files.
+  `stories/`, `examples/`, `samples/`, `demo/`, `mocks/` and `specs/` may be product code, so
+  they are kept but read last. Colours come from token files (`tokens.css`, `_variables.scss`,
+  a `theme/` folder) first, then global stylesheets such as `app/globals.css`, then the rest.
   Found in the first trial on a real repo, where test fixtures showed up as the logo.
 - `examples/rules/field-service` is a third filled-in rule file, for a larger made-up
   product on the Program track (an API, a dashboard, a mobile app, background jobs and many

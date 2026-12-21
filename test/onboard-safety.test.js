@@ -9,7 +9,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseRules, checkRules, confirmRulesText, renderRulesFile, addHouseSections, placeholderFor, SECTION_NAMES } from '../src/rules.js';
 import { answersSchema } from '../src/interview.js';
-import { draftBrand, draftNaming } from '../src/draft.js';
+import { draftBrand, draftNaming, notBrandSource, styleTier } from '../src/draft.js';
 import { runInit, REVIEW_RULES, RULES_TEMPLATE } from '../src/commands/init.js';
 import { runRulesCheck, runRulesConfirm } from '../src/commands/rules.js';
 import { runDoctor } from '../src/commands/doctor.js';
@@ -304,4 +304,87 @@ test('the brand draft skips test and sample files, and puts the design tokens fi
   assert.match(out, /Colours: `--bg` #f7f8fa \(web\/src\/styles\/tokens\.css\); `--text` #0b0e14 \(web\/src\/styles\/tokens\.css\); `--screen-text`/);
   assert.match(out, /Logo files: `internal\/public\/static\/brand\/favicon\.svg`, `web\/public\/logo\.svg`$/m);
   assert.doesNotMatch(out, /e2e|testdata|stories|--brand-test/);
+});
+
+test('the brand draft skips files named as tests, stories or fixtures', () => {
+  const files = {
+    'web/src/brand.test.css': ':root { --brand-from-test: #ff0000; }\n',
+    'web/src/logo.fixture.svg': '<svg/>',
+    'web/src/Hero.stories.tsx': "import { Lobster } from 'next/font/google';\n",
+    'web/fixtures/fonts/Comic-Regular.woff2': 'x',
+    'web/app/layout.tsx': "import { Inter } from 'next/font/google';\n",
+    'web/public/logo.svg': '<svg/>',
+    'web/app/globals.css': ':root { --primary: #0f766e; }\n',
+  };
+  const out = draftBrand(repo(files), Object.keys(files)).lines.join('\n');
+  assert.match(out, /Colours: `--primary` #0f766e \(web\/app\/globals\.css\)$/m);
+  assert.match(out, /Logo files: `web\/public\/logo\.svg`$/m);
+  assert.match(out, /Fonts: Inter$/m);
+  assert.doesNotMatch(out, /brand-from-test|fixture|Lobster|Comic/);
+});
+
+test('the common token files and global stylesheets are read before a screen', () => {
+  const screen = 'src/features/games/screen.css';
+  const cases = [
+    ['app/globals.css', 1],
+    ['src/index.css', 1],
+    ['src/app.css', 1],
+    ['styles/_root.scss', 1],
+    ['src/tokens/base.css', 0],
+    ['src/theme/dark.css', 0],
+    ['src/styles/_color.scss', 0],
+    ['src/styles/design-tokens.css', 0],
+  ];
+  for (const [file, tier] of cases) {
+    assert.equal(styleTier(file), tier, file);
+    const files = {
+      [screen]: ':root { --primary: #111111; --text: #222222; }\n',
+      [file]: ':root { --primary: #0f766e; }\n',
+    };
+    const out = draftBrand(repo(files), Object.keys(files)).lines.join('\n');
+    assert.match(out, new RegExp(`Colours: \`--primary\` #0f766e \\(${file.replace(/[./]/g, '\\$&')}\\); \`--text\` #222222`), file);
+  }
+  // a component whose name holds a token word is an ordinary file, and a deep index is too
+  for (const f of ['src/components/ThemeToggle.css', 'src/inputs/TokenInput.module.css', 'src/cards/BrandCard.css', 'a/b/c/d/index.css']) {
+    assert.equal(styleTier(f), 2, f);
+  }
+  const files = {
+    'src/components/ThemeToggle.css': ':root { --primary: #ff00ff; }\n',
+    'src/styles/tokens.css': ':root { --primary: #0f766e; }\n',
+  };
+  assert.match(draftBrand(repo(files), Object.keys(files)).lines.join('\n'), /`--primary` #0f766e \(src\/styles\/tokens\.css\)/);
+});
+
+test('folders that may be product code are read last, not skipped', () => {
+  const files = {
+    'src/stories/theme.css': ':root { --primary: #aa0000; --accent: #bb0000; }\n',
+    'design/mocks/logo.svg': '<svg/>',
+    'src/routes/demo/page.tsx': "import { Lobster } from 'next/font/google';\n",
+    'examples/basic/tailwind.config.js': "module.exports = { theme: { colors: {\n  brand: '#cc0000',\n} } };\n",
+    'src/app/layout.tsx': "import { Inter } from 'next/font/google';\n",
+    'src/screens/home.css': ':root { --primary: #0f766e; }\n',
+    'public/logo.svg': '<svg/>',
+  };
+  const out = draftBrand(repo(files), Object.keys(files)).lines.join('\n');
+  assert.match(out, /Colours: `--primary` #0f766e \(src\/screens\/home\.css\); `--accent` #bb0000 \(src\/stories\/theme\.css\); `brand` #cc0000/);
+  assert.match(out, /Logo files: `public\/logo\.svg`, `design\/mocks\/logo\.svg`$/m);
+  assert.match(out, /Fonts: Inter, Lobster$/m);
+  assert.equal(styleTier('src/stories/theme.css'), 3);
+});
+
+test('clearly-test folders are skipped and product folders are not', () => {
+  for (const f of [
+    'src/__fixtures__/logo.svg', 'src/test-utils/logo.svg', 'src/test_utils/logo.svg', 'src/test-helpers/logo.svg',
+    'src/testing/logo.svg', 'integration_test/logo.png', 'app/src/androidTest/res/logo.png', 'ios/MyAppTests/logo.png',
+    'ios/MyAppUITests/logo.png', 'ios/MyApp/Preview Content/logo.png', 'src/__image_snapshots__/logo.png',
+    'tests/home.spec.ts-snapshots/logo.png', 'storybook-static/logo.svg', 'test-results/logo.png',
+    'playwright-report/logo.png', 'spec/fixtures/logo.png', 'web/src/brand.test.css', 'web/src/logo.fixture.svg',
+  ]) assert.equal(notBrandSource(f), true, f);
+  for (const f of [
+    'src/stories/logo.svg', 'src/routes/demo/logo.svg', 'design/mocks/logo.svg', 'examples/logo.svg', 'samples/logo.svg',
+    'docs/specs/logo.svg', 'src/contests/logo.svg', 'src/latests/logo.svg', 'src/Tests.swift', 'public/logo.svg',
+  ]) assert.equal(notBrandSource(f), false, f);
+  const t = Date.now();
+  notBrandSource(`${'a-'.repeat(50_000)}Tests/${'x'.repeat(50_000)}.test`);
+  assert.ok(Date.now() - t < 500, `took ${Date.now() - t} ms`);
 });
