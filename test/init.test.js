@@ -375,6 +375,11 @@ test('a Python subfolder uses the root runner only where it reaches the root env
   assert.deepEqual(globbed.gates.map((g) => g.run), ['uv run pytest', 'cd api && uv run pytest'], 'svc/ is not a member: a separate uv project, so no gate');
   const star = detect(tmp({ 'pyproject.toml': '[tool.uv.workspace]\nmembers = ["a*"]\n', 'uv.lock': '', ...member }));
   assert.equal(star.gates[1].run, 'cd api && uv run pytest');
+  // a commented-out member and an excluded one are separate projects to uv: no gate
+  const commented = detect(tmp({ 'pyproject.toml': '[tool.uv.workspace]\nmembers = [\n  "other",\n  # "api",\n]\n', 'uv.lock': '', ...member }));
+  assert.deepEqual(commented.gates.map((g) => g.name), ['pytest']);
+  const excluded = detect(tmp({ 'pyproject.toml': '[tool.uv.workspace]\nmembers = ["*"]\nexclude = ["api"]  # its own project\n', 'uv.lock': '', ...member }));
+  assert.deepEqual(excluded.gates.map((g) => g.name), ['pytest']);
   // Poetry has no workspaces: a folder with its own pyproject.toml gets a new, empty environment
   // from `poetry run`, so no gate is written for it
   const poetry = detect(tmp({ 'pyproject.toml': '[tool.poetry]\nname = "x"', 'poetry.lock': '', ...member }));

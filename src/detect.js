@@ -169,27 +169,24 @@ function hasPythonTests(at) {
 }
 
 /**
- * At the root a Python project always gets pytest, as it always has. In a subfolder it needs
- * test evidence (hasPythonTests). A subfolder with no uv.lock or poetry.lock of its own, under a
- * root that has one, usually has no environment of its own, so a bare `pytest` is not on the
- * PATH. It runs with the root's runner only where that runner really reaches the root's
- * environment from inside the folder:
- * - the folder has no pyproject.toml of its own (a requirements.txt and tests): `uv run` and
- *   `poetry run` walk up to the root project;
- * - or the root is a uv workspace that lists the folder in [tool.uv.workspace] members.
- * A folder with its own pyproject.toml is a separate project to both tools otherwise: Poetry has
- * no workspaces and makes a new, empty environment for it, and a plain uv project does the same,
- * so `pytest` isn't found and the gate fails on every pull request. Such a folder gets no gate;
- * the person adds one that fits how they install it. A change to the root's lock file runs the
- * gates that use the root's runner.
+ * The member and exclude patterns of a root pyproject.toml's [tool.uv.workspace] table, as
+ * written. Comments are dropped first, so a commented-out member doesn't count.
  */
-/** The member patterns of a root pyproject.toml's [tool.uv.workspace] table, as written. */
-function uvMembers(text) {
+function uvWorkspace(text) {
   const table = /^\s*\[tool\.uv\.workspace\]\s*$([\s\S]*?)(?=^\s*\[|(?![\s\S]))/m.exec(text);
-  if (!table) return [];
-  const list = /^\s*members\s*=\s*\[([^\]]*)\]/m.exec(table[1]);
-  if (!list) return [];
-  return [...list[1].matchAll(/["']([^"'\n]+)["']/g)].map((m) => m[1].replace(/^\.\//, '').replace(/\/+$/, ''));
+  if (!table) return { members: [], exclude: [] };
+  const body = table[1].split('\n').map((l) => l.replace(/#.*$/, '')).join('\n');
+  const list = (key) => {
+    const m = new RegExp(`^\\s*${key}\\s*=\\s*\\[([^\\]]*)\\]`, 'm').exec(body);
+    return m ? [...m[1].matchAll(/["']([^"'\n]+)["']/g)].map((x) => x[1].replace(/^\.\//, '').replace(/\/+$/, '')) : [];
+  };
+  return { members: list('members'), exclude: list('exclude') };
+}
+
+/** Whether the root's uv workspace takes in a folder one level down: a member, not excluded. */
+function uvMember(text, dir) {
+  const { members, exclude } = uvWorkspace(text);
+  return members.some((m) => memberMatches(m, dir)) && !exclude.some((m) => memberMatches(m, dir));
 }
 
 /** Whether a uv member pattern ("api", "packages/*", "*") names a folder one level down. */
@@ -200,6 +197,22 @@ function memberMatches(pattern, dir) {
   return re.test(dir);
 }
 
+/**
+ * At the root a Python project always gets pytest, as it always has. In a subfolder it needs
+ * test evidence (hasPythonTests). A subfolder with no uv.lock or poetry.lock of its own, under a
+ * root that has one, usually has no environment of its own, so a bare `pytest` is not on the
+ * PATH. It runs with the root's runner only where that runner really reaches the root's
+ * environment from inside the folder:
+ * - the folder has no pyproject.toml of its own (a requirements.txt and tests): `uv run` and
+ *   `poetry run` walk up to the root project;
+ * - or the root is a uv workspace that lists the folder in [tool.uv.workspace] members.
+ * A folder with its own pyproject.toml is a separate project to both tools otherwise (and to uv
+ * when the workspace excludes it): Poetry has
+ * no workspaces and makes a new, empty environment for it, and a plain uv project does the same,
+ * so `pytest` isn't found and the gate fails on every pull request. Such a folder gets no gate;
+ * the person adds one that fits how they install it. A change to the root's lock file runs the
+ * gates that use the root's runner.
+ */
 function pythonGates(at, root = null, dir = '') {
   if (!isPythonProject(at)) return null;
   if (root && !hasPythonTests(at)) return null;
@@ -210,7 +223,7 @@ function pythonGates(at, root = null, dir = '') {
     const above = isPythonProject(top) ? pythonRunner(top) : { lock: null };
     if (above.lock) {
       const ownProject = at.has('pyproject.toml');
-      if (ownProject && !(above.lock === 'uv.lock' && uvMembers(top.read('pyproject.toml') || '').some((m) => memberMatches(m, dir)))) return null;
+      if (ownProject && !(above.lock === 'uv.lock' && uvMember(top.read('pyproject.toml') || '', dir))) return null;
       ({ prefix, lock: rootLock } = above);
     }
   }
