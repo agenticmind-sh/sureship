@@ -469,6 +469,8 @@ test("the root component's own stylesheet is not a global stylesheet", () => {
     const out = brandOf({ [component]: ':root { --primary: #ff00ff; }\n', [global]: ':root { --primary: #0f766e; }\n' });
     assert.match(out, primaryFrom(global), component);
   }
-  // SvelteKit's src/app.css is the global stylesheet
+  // SvelteKit's src/app.css and React Router v7's app/app.css are the global stylesheet
   assert.equal(styleTier('src/app.css'), 1);
+  assert.equal(styleTier('app/app.css'), 1);
+  assert.match(brandOf({ 'app/admin/panel.css': ':root { --primary: #ff00ff; }\n', 'app/app.css': ':root { --primary: #0f766e; }\n' }), primaryFrom('app/app.css'));
 });

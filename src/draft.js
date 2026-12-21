@@ -495,8 +495,8 @@ function globalStylesheet(f) {
   if (!ENTRY_NAME.test(name)) return false;
   // `app` is also the root component's own stylesheet: Vite React's App.css, Angular's
   // app.component.scss or app.scss inside src/app/, Nx's app.module.css. Those style one
-  // component, not the brand; SvelteKit's src/app.css stays global.
-  if (name === 'app' && (/^App\./.test(basename(f)) || /\.(component|module)\./.test(basename(f)) || /(^|\/)app\/[^/]+$/.test(f))) return false;
+  // component, not the brand; SvelteKit's src/app.css and React Router's app/app.css stay global.
+  if (name === 'app' && (/^App\./.test(basename(f)) || /\.(component|module)\./.test(basename(f)) || /(^|\/)src\/app\/app\.[^/]+$/.test(f))) return false;
   const dirs = folders(f.replace(PACKAGE_PREFIX, ''));
   return dirs.length === 0 || (dirs.length <= 3 && ENTRY_DIR.test(dirs[dirs.length - 1]));
 }
