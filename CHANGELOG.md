@@ -8,6 +8,17 @@
   proxy and the Node version that can use it. Gates keep the person's own environment, a
   signal sent to the CLI reaches the restarted one, and `NODE_USE_ENV_PROXY=0` opts out. Found
   in the first trial on a real repo.
+- `init --from-code` leaves test files out of the Brand section: test, fixture, snapshot and
+  Storybook folders (`tests/`, `e2e/`, `__fixtures__/`, `testdata/`, Xcode `…Tests/`,
+  `androidTest/` and the like) and files named `*.test.*`, `*.spec.*`, `*.stories.*`,
+  `*.story.*`, `*.fixture.*` or `*.mock.*`. `stories/`, `examples/`, `samples/`, `demo/`,
+  `mocks/` and `specs/` may be product code, so they are kept but read last. Colours come from
+  token files (`tokens.css`, `_variables.scss`, a `theme/` folder) and `tailwind.config.*`
+  first, then global stylesheets, then the rest. `globals.css` and `application.css` count as
+  global anywhere, also in a monorepo's `apps/web/` or `packages/ui/`; other entry names
+  (`index`, `app`, `main`, `base`, `root`, `styles`) only at a package's top level or in a
+  styles folder such as `src/` or `assets/stylesheets/`, so `components/Avatar/index.css` is not.
+  Found in the first trial on a real repo, where test fixtures showed up as the logo.
 - `init` also finds projects in the folders one level down, such as a pnpm TypeScript app in
   `web/` beside a Go service at the top, and writes gates that run inside that folder, are
   named after it (`web-lint`) and run only when a file under it changes (`web/**`). Before, it
