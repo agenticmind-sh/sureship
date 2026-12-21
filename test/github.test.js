@@ -158,3 +158,11 @@ test('findPulls reads every page of a branch\'s pull requests, merged ones marke
   assert.equal(prs.length, 101);
   assert.deepEqual([prs.at(-1).number, prs.at(-1).merged, prs[0].merged, prs[0].createdAt], [40, true, false, '2026-12-15T09:00:00Z']);
 });
+
+test('writers lists everyone who can push, maintain or administer the repository, across pages', async () => {
+  const user = (login, perms) => ({ login, permissions: { pull: true, triage: false, push: false, maintain: false, admin: false, ...perms } });
+  const page1 = [user('zach', { admin: true, push: true }), ...Array.from({ length: 99 }, (_, i) => user(`reader${i}`, {}))];
+  const f = fakeFetch([[/^\/repos\/o\/r\/collaborators\?affiliation=all&per_page=100&page=(\d)$/, (m) => ({ json: m[1] === '1' ? page1 : [user('sam', { push: true }), user('mo', { maintain: true }), user('tri', { triage: true })] })]]);
+  const gh = new GitHub({ repo: 'o/r', fetch: f });
+  assert.deepEqual(await gh.writers(), ['zach', 'sam', 'mo']);
+});

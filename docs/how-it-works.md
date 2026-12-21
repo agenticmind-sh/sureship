@@ -47,7 +47,7 @@ The better fix is to give the agent its own GitHub account (a machine user or a 
 so the owner is a second person and approves as usual. Where that isn't possible, the base
 branch's settings can turn on `"risk": { "authorSignoff": true }`. Then the pull request's
 author, if they are an admin of the repo, signs off by adding a review on the head commit (a
-comment is enough) with a line:
+comment is enough) whose first line is:
 
 ```
 Sureship-Owner-Signoff: ran the migration against a copy of production
@@ -55,8 +55,10 @@ Sureship-Owner-Signoff: ran the migration against a copy of production
 
 The reason is required. A push makes it out of date like an approval. The status reads
 "signed off by the author … alone", and `merge` and `verify-deploy` show it too, so anyone
-reading later sees that no second person checked. The line has to be one a reader sees, not
-one inside a code block or an HTML comment, and its reason has to say what was checked. When
+reading later sees that no second person checked. The line counts only as the review's first
+line, starting at the left edge, so it is plain text every reader sees and nothing before it
+can hide it in a code block, a comment or other HTML. Its reason has to say what was checked in
+visible words; characters that show nothing are dropped. When
 the author's line doesn't count (an older commit, the author isn't an admin, no real reason),
 the check says why. To take a sign-off back, edit the line out of the review: the workflow runs
 again when a review is edited.
@@ -64,7 +66,8 @@ again when a review is edited.
 Like the house rules' confirmation, the line is a record a person writes, not a proof: an
 agent that works with the owner's GitHub token could write it too, and GitHub doesn't show
 Sureship who last edited a review's text, so on a repo where others can write, one of them
-might have. Sureship's skills never write it, and the reviewer never does. Leave the setting
+might have, and GitHub Apps and workflows that can write aren't in the list `doctor` reads.
+Sureship's skills never write it, and the reviewer never does. Leave the setting
 off on any repo where more than one person can write; `sureship doctor` warns when it is on
 there.
 

@@ -166,7 +166,7 @@ test("with risk.authorSignoff, the repo's admin who opened the pull request can 
   const fails = (o, why) => {
     const x = evaluate(on, facts({ files, reviews: [owner(o)] }));
     assert.equal(x.state, 'failure', why);
-    assert.match(x.problems[0], /or a "Sureship-Owner-Signoff: <what they checked>" line in a review by the author, an admin of the repo/, why);
+    assert.match(x.problems[0], /or the author, an admin of the repo, starts a review of it with a line "Sureship-Owner-Signoff: <what they checked>"/, why);
     return x;
   };
   // the author's own lines that don't count say why
@@ -178,7 +178,26 @@ test("with risk.authorSignoff, the repo's admin who opened the pull request can 
   fails({ body: 'Sureship-Owner-Signoff: ok' }, 'a reason too short to say what was checked');
   fails({ body: 'Notes:\n```\nSureship-Owner-Signoff: ran the migration on a copy\n```' }, 'a line in a code block');
   fails({ body: '<!--\nSureship-Owner-Signoff: ran the migration on a copy\n-->' }, 'a line in an HTML comment the review does not show');
-  assert.equal(evaluate(on, facts({ files, reviews: [owner({ body: '```\nx\n```\nSureship-Owner-Signoff: ran the migration on a copy' })] })).state, 'success', 'a line after a closed code block counts');
+  // only the review's first line counts, at the start of the line, so nothing can hide it
+  for (const body of [
+    '```\nx\n```\nSureship-Owner-Signoff: ran the migration on a copy',
+    '<!x\nSureship-Owner-Signoff: ran the migration on a copy\n>',
+    '<style>\nSureship-Owner-Signoff: ran the migration on a copy\n</style>',
+    '    Sureship-Owner-Signoff: ran the migration on a copy',
+    '> Sureship-Owner-Signoff: ran the migration on a copy',
+    'Looks good.\nSureship-Owner-Signoff: ran the migration on a copy',
+  ]) fails({ body }, JSON.stringify(body));
+  assert.equal(evaluate(on, facts({ files, reviews: [owner({ body: '\n\nSureship-Owner-Signoff: ran the migration on a copy\n\nMore notes below.' })] })).state, 'success', 'the first line, after blank lines, with more text after it');
+  // a reason has to say something a reader can see
+  assert.match(fails({ body: 'Sureship-Owner-Signoff: \u00a0\u200b\u3164\u{E0041}\u{E0042}' }, 'an invisible reason').notes.join('\n'), /needs a real reason/);
+  fails({ body: 'Sureship-Owner-Signoff: <what I checked> ok fine' }, 'a placeholder left in');
+  const tagged = evaluate(on, facts({ files, reviews: [owner({ body: 'Sureship-Owner-Signoff: ran the migration\u{E0049}\u{E0047} on a copy' })] }));
+  assert.equal(tagged.state, 'success');
+  assert.doesNotMatch(tagged.description, /[\u{E0000}-\u{E007F}]/u, 'hidden tag characters are dropped');
+  // a hostile body is read in linear time
+  const started = Date.now();
+  for (const body of ['`'.repeat(65536), '~'.repeat(65536), '<!--'.repeat(16384), ' '.repeat(65535) + 'x']) evaluate(on, facts({ files, reviews: [owner({ body })] }));
+  assert.ok(Date.now() - started < 1000, `took ${Date.now() - started} ms`);
   assert.equal(evaluate(on, facts({ files, reviews: [owner({ body: 'Sureship-Owner-Signoff: ran it\u202e on a copy of prod' })] })).description.includes('\u202e'), false, 'control and direction characters are dropped');
   fails({ login: 'someone' }, 'another person writes the line: they approve instead');
   fails({ userType: 'Bot' }, 'a bot');

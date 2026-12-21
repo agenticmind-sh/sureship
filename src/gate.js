@@ -15,17 +15,28 @@ export const SKIP_REASON_RE = /^[ \t>*-]*sureship-skip-reason:[ \t]*(\S.*)$/im;
  * The author's own sign-off on a sensitive change, for a repo where one person both opens the
  * pull requests and owns the repo (risk.authorSignoff). GitHub doesn't let an author approve
  * their own pull request, so it is a line in a review: `Sureship-Owner-Signoff: <reason>`.
- * Only a line a reader sees counts: not one in a code block or an HTML comment.
+ * It counts only as the review's first line, at the start of the line, so it is plain text every
+ * reader sees: nothing before it can hide it in a code block, an HTML comment or other raw HTML.
  */
-export const OWNER_SIGNOFF_RE = /^[ \t>*-]*sureship-owner-signoff[ \t]*:[ \t]*(\S.*)$/im;
-const visibleText = (body) =>
-  String(body || '')
-    .replace(/<!--[\s\S]*?(-->|$)/g, '')
-    .replace(/^[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?(^[ \t]*\1[ \t]*$|(?![\s\S]))/gm, '');
-export const hasOwnerSignoff = (r) => OWNER_SIGNOFF_RE.test(visibleText(r.body));
-const PLACEHOLDER = /^<[^>]*>$/;
-const cleanReason = (text) =>
-  [...String(text).replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, ' ').trim()].slice(0, 200).join('').trim();
+export const OWNER_SIGNOFF_RE = /^sureship-owner-signoff[ \t]*:(.*)$/i;
+const firstLine = (body) => {
+  const text = String(body || '').replace(/^\uFEFF/, '');
+  const at = text.search(/\S/);
+  if (at < 0) return '';
+  const start = text.lastIndexOf('\n', at) + 1; // the line's own start, so an indented line stays indented
+  const end = text.indexOf('\n', at);
+  return text.slice(start, end < 0 ? undefined : end).replace(/\r$/, '');
+};
+const ownerLine = (r) => OWNER_SIGNOFF_RE.exec(firstLine(r.body));
+export const hasOwnerSignoff = (r) => Boolean(ownerLine(r));
+// characters that show nothing or change how text around them reads: control and format
+// characters, private-use, combining joiners, variation selectors, tags and blank fillers
+const HIDDEN = /[\p{C}\u034F\u115F\u1160\u3164\uFFA0\uFE00-\uFE0F\u{E0000}-\u{E01EF}]/gu;
+const cleanReason = (text) => {
+  const plain = String(text).replace(HIDDEN, '').replace(/\p{Z}+/gu, ' ').trim();
+  return [...plain].slice(0, 200).join('').trim();
+};
+const realReason = (reason) => !/<[^<>]*>/.test(reason) && (reason.match(/[\p{L}\p{N}]/gu) || []).length >= 8;
 
 /**
  * The author's sign-off that counts on this commit: { login, reason } or null, and why the
@@ -39,13 +50,13 @@ export function ownerSignoff(reviews, pr, config) {
   for (const r of [...reviews].reverse()) {
     if (r.login !== pr.author || r.userType === 'Bot') continue;
     if (r.state !== 'APPROVED' && r.state !== 'COMMENTED') continue;
-    const m = OWNER_SIGNOFF_RE.exec(visibleText(r.body));
+    const m = ownerLine(r);
     if (!m) continue;
     const reason = cleanReason(m[1]);
     let why = null;
     if (r.commitId !== pr.headSha) why = `it is on commit ${short(r.commitId || '')}, not ${short(pr.headSha)}`;
     else if (r.role !== 'admin') why = r.writerError ? `${r.login}'s access couldn't be checked` : `${r.login} isn't an admin of the repo`;
-    else if (reason.length < 10 || PLACEHOLDER.test(reason)) why = 'it needs a real reason: say what was checked';
+    else if (!realReason(reason)) why = 'it needs a real reason: say what was checked';
     if (!why) return { signoff: { login: r.login, reason }, ignored };
     if (ignored.length < 3) ignored.push(`the author's Sureship-Owner-Signoff line doesn't count: ${why}`);
   }
@@ -192,7 +203,7 @@ export function evaluate(config, facts, opts = {}) {
   const owner = byOwner.signoff;
   const signedOff = byTeammate || Boolean(owner);
   let hint = outsiders.length ? ` (an approval from ${outsiders.slice(0, 3).join(', ')} doesn't count: only someone who can write to the repo signs off${approvals.some((r) => r.writerError) ? ', and their access couldn\'t be checked' : ''})` : '';
-  if (config.risk.authorSignoff === true) hint += ` or a "Sureship-Owner-Signoff: <what they checked>" line in a review by the author, an admin of the repo`;
+  if (config.risk.authorSignoff === true) hint += `${hint ? ';' : ','} or the author, an admin of the repo, starts a review of it with a line "Sureship-Owner-Signoff: <what they checked>"`;
   const risky = filterFiles(files, config.risk.humanSignoff);
   const needs = [];
   if (risky.length) needs.push(`changes to sensitive paths (${risky.slice(0, 3).join(', ') + (risky.length > 3 ? ` and ${risky.length - 3} more` : '')}) need`);

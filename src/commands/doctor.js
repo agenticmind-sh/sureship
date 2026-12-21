@@ -216,6 +216,16 @@ export function checkSecurityAudit(root, config, env = process.env, home) {
   return [result('security audit', WARN, `Cloudflare's security-audit skill is ${where}, so reviews run without a security audit (review.securityAudit: advise)`, INSTALL_HINT)];
 }
 
+/**
+ * With the author's sign-off on, the check has to run again when a review is edited: taking the
+ * line out is the only way to take a sign-off back.
+ */
+export function checkReviewEdits(text, file) {
+  const m = /^[ \t]*pull_request_review[ \t]*:[ \t]*\r?\n[ \t]+types[ \t]*:[ \t]*\[([^\]\n]*)\]/m.exec(text);
+  if (!m || /(^|[\s,'"])edited([\s,'"]|$)/.test(m[1])) return [];
+  return [result('author sign-off', WARN, `${file} doesn't run the check when a review is edited, so taking a Sureship-Owner-Signoff line out of a review leaves the status green until the next push`, `add "edited" to the pull_request_review types in ${file}`)];
+}
+
 const REQUIRED = `whether ${CHECK_CONTEXT} is required on GitHub`;
 const unverified = (r, what = REQUIRED) => ({ ...r, unverified: what });
 
@@ -240,7 +250,7 @@ export async function checkGitHub(gh, config, raw, workflowFile = WORKFLOW_FILE,
         const names = writers.slice(0, 5).join(', ') + (writers.length > 5 ? ` and ${writers.length - 5} more` : '');
         out.push(result('author sign-off', WARN, `risk.authorSignoff is on, but ${writers.length} people can write to ${gh.repo} (${names}), so a pull request's author can sign off a sensitive change without any of them checking it`, `turn risk.authorSignoff off in ${CONFIG_FILE} and have a teammate approve sensitive changes`));
       } else {
-        out.push(result('author sign-off', OK, `risk.authorSignoff is on, and only ${writers[0] || 'one person'} can write to ${gh.repo}`));
+        out.push(result('author sign-off', OK, `risk.authorSignoff is on, and only ${writers[0] || 'one person'} can write to ${gh.repo} (GitHub Apps and workflows that can write aren't in that list)`));
       }
     } catch (e) {
       out.push(result('author sign-off', WARN, `risk.authorSignoff is on, and who can write to ${gh.repo} couldn't be read: ${e.message}`, 'check Settings > Collaborators: leave risk.authorSignoff off when more than one person can write'));
@@ -310,6 +320,7 @@ export async function runDoctor({ root, gh = null, ghError = null, env = process
   results.push(...checkLessons(root));
   if (s.config) results.push(...checkHouseRules(root, s.config));
   if (s.config) results.push(...checkSecurityAudit(root, s.config, env, home));
+  if (s.config?.risk.authorSignoff === true && wf.text) results.push(...checkReviewEdits(wf.text, wf.file));
   if (!s.config) results.push(unverified(result('github', SKIP, 'GitHub was not checked, because the settings could not be read')));
   else if (!gh) results.push(unverified(result('github', SKIP, `GitHub was not checked: ${ghError || 'no access'}`, `run doctor again with GitHub access to check that ${CHECK_CONTEXT} is required`)));
   else results.push(...(await checkGitHub(gh, s.config, s.raw, wf.file, wf.text)));
