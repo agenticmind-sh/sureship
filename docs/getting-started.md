@@ -20,7 +20,10 @@ Sureship needs Node 20 or newer, and a GitHub token from `gh auth login`, `GITHU
 `GH_TOKEN`. It talks to GitHub through the REST API only.
 Behind a web proxy, set `HTTPS_PROXY` (and `NO_PROXY` for hosts to reach directly) as usual:
 on Node 22.21 or newer, or Node 24 or newer, Sureship sends its GitHub calls through it. An
-older Node can't, and a failed call says so.
+older Node can't, and a failed call says so. Your gates still run with the environment you
+gave, and `NODE_USE_ENV_PROXY=0` keeps Sureship off the proxy. The GitHub Action runs on
+GitHub's runners without a proxy; on a self-hosted runner behind one, set
+`NODE_USE_ENV_PROXY: 1` in the workflow's `env`.
 
 ## 2. Set up the repo
 

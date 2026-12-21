@@ -4,6 +4,7 @@
 // A required gate that did not run is never a pass.
 
 import { spawnSync } from 'node:child_process';
+import { commandEnv } from './proxy.js';
 import { createHash } from 'node:crypto';
 import { filterFiles } from './glob.js';
 
@@ -50,7 +51,7 @@ function runOnce(gate, cwd, env) {
   const started = Date.now();
   const res = spawnSync(gate.run, {
     cwd,
-    env,
+    env: commandEnv(env),
     shell: true,
     encoding: 'utf8',
     timeout: gate.timeoutMinutes * 60 * 1000,

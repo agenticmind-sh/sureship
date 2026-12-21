@@ -5,7 +5,9 @@
 - The CLI works behind a web proxy. Node's fetch ignores `HTTPS_PROXY` unless it starts with
   `NODE_USE_ENV_PROXY=1`, so every GitHub call failed or hung; the CLI now starts itself with it
   when a proxy is set (Node 22.21+ or 24+), and on an older Node a failed GitHub call names the
-  proxy and the Node version that can use it. Found in the first trial on a real repo.
+  proxy and the Node version that can use it. Gates keep the person's own environment, a
+  signal sent to the CLI reaches the restarted one, and `NODE_USE_ENV_PROXY=0` opts out. Found
+  in the first trial on a real repo.
 - `sureship doctor` says plainly when a private repository's GitHub plan has no branch
   protection or rulesets, so `sureship/verdict` can't be required and only `sureship merge`
   checks the verdict, instead of asking you to check Settings > Rules. Found in the first trial
