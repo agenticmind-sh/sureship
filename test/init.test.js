@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, existsSync, mkdirSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -152,7 +152,7 @@ test('dependencies, test-only packages, dot folders and the root build\'s own mo
   assert.deepEqual(d.gates.map((g) => g.name), ['go-build', 'go-vet', 'go-test']);
   // a crate in the root's Cargo workspace and a module of the root's Maven build are built by the root
   assert.deepEqual(detect(tmp({ 'Cargo.toml': '[workspace]\nmembers = ["core"]', 'core/Cargo.toml': '' })).stacks, ['rust']);
-  assert.deepEqual(detect(tmp({ 'pom.xml': '', 'api/pom.xml': '' })).stacks, ['java (maven)']);
+  assert.deepEqual(detect(tmp({ 'pom.xml': '<modules><module>api</module></modules>', 'api/pom.xml': '' })).stacks, ['java (maven)']);
 });
 
 test('root-only projects get exactly the gates they got before', () => {
@@ -192,4 +192,118 @@ test(`at most ${MAX_SUBFOLDER_PROJECTS} subfolders get gates, and init names the
   const lines = [];
   runInit(root, { dryRun: true, log: (l) => lines.push(l) });
   assert.match(lines.join('\n'), /only the first 8 subfolders with a project got gates; add any you need for pkg8\/, pkg9\/ by hand/);
+});
+
+test('the platform folders of a Flutter or React Native app get no gates that need an Android SDK or Xcode', () => {
+  const flutter = detect(tmp({
+    'pubspec.yaml': 'name: app',
+    'android/gradlew': '',
+    'android/build.gradle': '',
+    'ios/Gemfile': '',
+    'ios/Podfile': '',
+    'macos/Podfile': '',
+    'windows/CMakeLists.txt': '',
+    'linux/CMakeLists.txt': '',
+  }));
+  assert.deepEqual(flutter, { stacks: [], gates: [], capped: [], skipped: [] });
+  const rn = detect(tmp({ 'package.json': { scripts: { lint: 'eslint .', test: 'jest' } }, 'yarn.lock': '', 'android/gradlew': '', 'android/settings.gradle': '', 'ios/Gemfile': '', 'ios/Podfile': '' }));
+  assert.deepEqual(rn.stacks, ['node (yarn)']);
+  assert.deepEqual(rn.gates, [{ name: 'lint', run: 'yarn run lint' }, { name: 'test', run: 'yarn test' }]);
+});
+
+test('a subfolder Gemfile gets `rake test` only with a Rakefile; the root keeps its old gate', () => {
+  assert.deepEqual(detect(tmp({ 'tools/Gemfile': '' })).gates, []);
+  assert.deepEqual(detect(tmp({ 'tools/Gemfile': '', 'tools/Rakefile': '' })).gates, [{ name: 'tools-rake-test', run: 'cd tools && bundle exec rake test', paths: ['tools/**'] }]);
+  assert.deepEqual(detect(tmp({ 'api/Gemfile': '', 'api/spec/a_spec.rb': '' })).gates, [{ name: 'api-rspec', run: 'cd api && bundle exec rspec', paths: ['api/**'] }]);
+  assert.deepEqual(detect(tmp({ Gemfile: '' })), { stacks: ['ruby'], gates: [{ name: 'rake-test', run: 'bundle exec rake test' }], capped: [], skipped: [] });
+});
+
+test('in a git repo, only folders and project files git lists count', () => {
+  const files = {
+    '.gitignore': 'scratch/\nsvc/gradlew\n',
+    'go.mod': 'module x',
+    'web/package.json': { scripts: { test: 'vitest run' } },
+    'new/package.json': { scripts: { lint: 'eslint .' } }, // not added yet, not ignored: counts
+    'scratch/package.json': { scripts: { test: 'x' } }, // an ignored clone
+    'svc/gradlew': '', // a generated, ignored wrapper
+    'svc/README.md': 'x',
+  };
+  for (let i = 0; i < MAX_SUBFOLDER_PROJECTS; i++) files[`scratch${i}/package.json`] = { scripts: { test: 'x' } };
+  files['.gitignore'] += Array.from({ length: MAX_SUBFOLDER_PROJECTS }, (_, i) => `scratch${i}/`).join('\n') + '\n';
+  // outside git, the working tree is all there is: the scratch clones use up the cap
+  const plain = detect(tmp(files));
+  assert.ok(plain.stacks.includes('node (npm) in scratch/'));
+  assert.deepEqual(plain.capped, ['scratch6', 'scratch7', 'svc', 'web']);
+  // in git, the ignored folders and files neither get gates nor use up the cap
+  const root = tmp(files);
+  execFileSync('git', ['init', '-q'], { cwd: root });
+  execFileSync('git', ['add', '.gitignore', 'go.mod', 'web', 'svc'], { cwd: root });
+  const d = detect(root);
+  assert.deepEqual(d.stacks, ['go', 'node (npm) in new/', 'node (npm) in web/']);
+  assert.deepEqual(d.gates.map((g) => g.name), ['go-build', 'go-vet', 'go-test', 'new-lint', 'web-test']);
+  assert.deepEqual(d.capped, []);
+});
+
+test('folders whose name can\'t go into a command are skipped and named, and links are never followed', () => {
+  const pkg = { scripts: { test: 'x' } };
+  const other = tmp({ 'package.json': pkg, 'go.mod': 'module y' });
+  const root = tmp({
+    'go.mod': 'module x',
+    'my app/package.json': pkg,
+    'cost$/go.mod': 'module z',
+    '_tools/package.json': pkg,
+    '.hidden/package.json': pkg,
+    '.github/workflows/ci.yml': 'x', // no project: not named
+    'odd name/readme.md': 'x', // no project: not named
+  });
+  symlinkSync(other, join(root, 'linked'));
+  const d = detect(root);
+  assert.deepEqual(d.stacks, ['go']);
+  assert.deepEqual(d.skipped, [{ dir: '.hidden', why: 'name' }, { dir: '_tools', why: 'name' }, { dir: 'cost$', why: 'name' }, { dir: 'my app', why: 'name' }]);
+  const lines = [];
+  runInit(root, { dryRun: true, log: (l) => lines.push(l) });
+  const notes = lines.filter((l) => l.includes('note: no gates for'));
+  assert.equal(notes.length, 1);
+  assert.match(notes[0], /no gates for "\.hidden\/", "_tools\/", "cost\$\/", "my app\/": a folder name with a space or a symbol/);
+  assert.doesNotMatch(lines.join('\n'), /linked/);
+  // in a git repo the link is a single entry, never a folder to look in
+  execFileSync('git', ['init', '-q'], { cwd: root });
+  execFileSync('git', ['add', '.'], { cwd: root });
+  assert.deepEqual(detect(root).stacks, ['go']);
+});
+
+test('a Java project in a subfolder is left to the root build only when the root names it', () => {
+  const gradle = (settings) => detect(tmp({ gradlew: '', 'settings.gradle': settings, 'api/gradlew': '', 'tools/gradlew': '' })).stacks;
+  assert.deepEqual(gradle("rootProject.name = 'x'\ninclude ':api'"), ['java (gradle)', 'java (gradle) in tools/']);
+  assert.deepEqual(gradle('include(\n  ":api:core",\n  ":tools"\n)'), ['java (gradle)']);
+  assert.deepEqual(gradle("// include ':api'\nincludeBuild('tools')"), ['java (gradle)', 'java (gradle) in api/', 'java (gradle) in tools/']);
+  const kts = detect(tmp({ gradlew: '', 'settings.gradle.kts': 'include("api")', 'api/gradlew': '' }));
+  assert.deepEqual(kts.stacks, ['java (gradle)']);
+  const maven = detect(tmp({ 'pom.xml': '<modules>\n  <module>./api</module>\n  <!-- <module>tools</module> -->\n</modules>', 'api/pom.xml': '', 'tools/pom.xml': '' }));
+  assert.deepEqual(maven.stacks, ['java (maven)', 'java (maven) in tools/']);
+  assert.deepEqual(maven.gates[1], { name: 'tools-maven-verify', run: 'cd tools && mvn -B verify', paths: ['tools/**'] });
+});
+
+test('a package with a packageManager field of its own uses it, and one with only that field gets nothing', () => {
+  const d = detect(tmp({ 'pnpm-lock.yaml': '', 'package.json': {}, 'web/package.json': { packageManager: 'yarn@4.1.0', scripts: { lint: 'eslint .' } } }));
+  assert.deepEqual(d.gates, [{ name: 'web-lint', run: 'cd web && yarn run lint', paths: ['web/**'] }]);
+  const bare = detect(tmp({ 'go.mod': 'module x', 'web/package.json': { packageManager: 'pnpm@9.1.0' } }));
+  assert.deepEqual(bare.stacks, ['go']);
+  assert.deepEqual(bare.gates.map((g) => g.name), ['go-build', 'go-vet', 'go-test']);
+});
+
+test('yarn and bun workspace members without a lock file use the root runner and its lock file', () => {
+  const member = { scripts: { lint: 'eslint .', test: 'vitest' } };
+  const yarn = detect(tmp({ 'package.json': { workspaces: ['web'] }, 'yarn.lock': '', 'web/package.json': member }));
+  assert.deepEqual(yarn.gates, [
+    { name: 'web-lint', run: 'cd web && yarn run lint', paths: ['web/**', 'yarn.lock'] },
+    { name: 'web-test', run: 'cd web && yarn run test', paths: ['web/**', 'yarn.lock'] },
+  ]);
+  for (const lock of ['bun.lock', 'bun.lockb']) {
+    const bun = detect(tmp({ 'package.json': { workspaces: ['web'] }, [lock]: '', 'web/package.json': member }));
+    assert.deepEqual(bun.gates, [
+      { name: 'web-lint', run: 'cd web && bun run lint', paths: ['web/**', lock] },
+      { name: 'web-test', run: 'cd web && bun run test', paths: ['web/**', lock] },
+    ]);
+  }
 });

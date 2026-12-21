@@ -3,11 +3,13 @@
 // first; then the immediate subfolders (one level down, never deeper), so a Go service with a
 // TypeScript app in web/ gets gates for both. A subfolder's gates run inside that folder, are
 // named after it ("web-lint") and only run when a file under it changes ("web/**"). Folders in
-// SKIP_DIRS are never looked in. The result is only a starting point: the project's settings
-// file holds the final commands.
+// SKIP_PROJECT_DIRS are never looked in, and in a git repo a subfolder counts only through the
+// files git lists, so an ignored scratch clone gets no gates. The result is only a starting
+// point: the project's settings file holds the final commands.
 
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
+import { tryGit } from './git.js';
 
 const has = (root, f) => existsSync(join(root, f));
 
@@ -27,14 +29,32 @@ function readJson(root, f) {
   }
 }
 
-export function detectNodeRunner(root) {
-  if (has(root, 'pnpm-lock.yaml')) return 'pnpm';
-  if (has(root, 'yarn.lock')) return 'yarn';
-  if (has(root, 'bun.lockb') || has(root, 'bun.lock')) return 'bun';
-  const pkg = readJson(root, 'package.json');
+/** The files of one folder as the detectors see them: has(name), read(name), readJson(name). */
+const diskView = (dir) => ({ has: (f) => has(dir, f), read: (f) => read(dir, f), readJson: (f) => readJson(dir, f) });
+
+/**
+ * A subfolder of a git repo: a name counts only when git lists it (tracked, or new and not
+ * ignored), so a gitignored lock file, generated gradlew or build output is not a project marker.
+ * `entries` holds the repo-relative "<folder>/<name>" entries git lists, files and folders alike.
+ */
+function listedView(dir, rel, entries) {
+  const disk = diskView(dir);
+  const seen = (f) => entries.has(`${rel}/${f}`);
+  return { has: seen, read: (f) => (seen(f) ? disk.read(f) : null), readJson: (f) => (seen(f) ? disk.readJson(f) : null) };
+}
+
+function runnerOf(at) {
+  if (at.has('pnpm-lock.yaml')) return 'pnpm';
+  if (at.has('yarn.lock')) return 'yarn';
+  if (at.has('bun.lockb') || at.has('bun.lock')) return 'bun';
+  const pkg = at.readJson('package.json');
   const pm = pkg?.packageManager?.split('@')[0];
   if (['pnpm', 'yarn', 'bun', 'npm'].includes(pm)) return pm;
   return 'npm';
+}
+
+export function detectNodeRunner(root) {
+  return runnerOf(diskView(root));
 }
 
 const NODE_SCRIPTS = [
@@ -52,12 +72,11 @@ const NODE_LOCKS = ['pnpm-lock.yaml', 'yarn.lock', 'bun.lockb', 'bun.lock', 'pac
  * packageManager field) of its own uses that. One without is most likely a member of the root's
  * workspace, so it uses the root's runner, and a change to the root's lock file runs its gates.
  */
-function subfolderNodeRunner(root, dir) {
-  const at = join(root, dir);
-  if (NODE_LOCKS.some((f) => has(at, f)) || readJson(at, 'package.json')?.packageManager) return { pm: detectNodeRunner(at), lock: null };
+function subfolderNodeRunner(root, at) {
+  if (NODE_LOCKS.some((f) => at.has(f)) || at.readJson('package.json')?.packageManager) return { pm: runnerOf(at), lock: null };
   const rootLock = NODE_LOCKS.find((f) => has(root, f));
   if (rootLock) return { pm: detectNodeRunner(root), lock: rootLock };
-  return { pm: detectNodeRunner(at), lock: null };
+  return { pm: runnerOf(at), lock: null };
 }
 
 /**
@@ -74,11 +93,10 @@ function nodeRunIn(pm, dir, script) {
 
 // Like the root's Node gates, a subfolder's install nothing first: gates run on the checkout a
 // person or the review machine already set up, dependencies included.
-function nodeGates(root, dir = '') {
-  const at = dir ? join(root, dir) : root;
-  const pkg = readJson(at, 'package.json');
+function nodeGates(root, dir = '', at = diskView(root)) {
+  const pkg = at.readJson('package.json');
   if (!pkg) return null;
-  const { pm, lock } = dir ? subfolderNodeRunner(root, dir) : { pm: detectNodeRunner(root), lock: null };
+  const { pm, lock } = dir ? subfolderNodeRunner(root, at) : { pm: detectNodeRunner(root), lock: null };
   const scripts = pkg.scripts || {};
   const run = dir
     ? (s) => nodeRunIn(pm, dir, s)
@@ -93,8 +111,8 @@ function nodeGates(root, dir = '') {
   return { stack: `node (${pm})`, gates };
 }
 
-function goGates(root) {
-  if (!has(root, 'go.mod')) return null;
+function goGates(at) {
+  if (!at.has('go.mod')) return null;
   return {
     stack: 'go',
     gates: [
@@ -105,8 +123,8 @@ function goGates(root) {
   };
 }
 
-function rustGates(root) {
-  if (!has(root, 'Cargo.toml')) return null;
+function rustGates(at) {
+  if (!at.has('Cargo.toml')) return null;
   return {
     stack: 'rust',
     gates: [
@@ -116,23 +134,29 @@ function rustGates(root) {
   };
 }
 
-function pythonGates(root) {
-  if (!has(root, 'pyproject.toml') && !has(root, 'requirements.txt') && !has(root, 'setup.py')) return null;
+function pythonGates(at) {
+  if (!at.has('pyproject.toml') && !at.has('requirements.txt') && !at.has('setup.py')) return null;
   let prefix = '';
-  if (has(root, 'uv.lock')) prefix = 'uv run ';
-  else if (has(root, 'poetry.lock')) prefix = 'poetry run ';
+  if (at.has('uv.lock')) prefix = 'uv run ';
+  else if (at.has('poetry.lock')) prefix = 'poetry run ';
   return { stack: `python${prefix ? ` (${prefix.split(' ')[0]})` : ''}`, gates: [{ name: 'pytest', run: `${prefix}pytest`, paths: ['**/*.py', 'pyproject.toml', 'requirements*.txt'] }] };
 }
 
-function javaGates(root) {
-  if (has(root, 'gradlew')) return { stack: 'java (gradle)', gates: [{ name: 'gradle-check', run: './gradlew check' }] };
-  if (has(root, 'pom.xml')) return { stack: 'java (maven)', gates: [{ name: 'maven-verify', run: has(root, 'mvnw') ? './mvnw -B verify' : 'mvn -B verify' }] };
+function javaGates(at) {
+  if (at.has('gradlew')) return { stack: 'java (gradle)', gates: [{ name: 'gradle-check', run: './gradlew check' }] };
+  if (at.has('pom.xml')) return { stack: 'java (maven)', gates: [{ name: 'maven-verify', run: at.has('mvnw') ? './mvnw -B verify' : 'mvn -B verify' }] };
   return null;
 }
 
-function rubyGates(root) {
-  if (!has(root, 'Gemfile')) return null;
-  if (has(root, '.rspec') || has(root, 'spec')) return { stack: 'ruby', gates: [{ name: 'rspec', run: 'bundle exec rspec' }] };
+// The names rake looks for its task file under.
+const RAKEFILES = ['Rakefile', 'rakefile', 'Rakefile.rb', 'rakefile.rb'];
+
+function rubyGates(at, inSubfolder = false) {
+  if (!at.has('Gemfile')) return null;
+  if (at.has('.rspec') || at.has('spec')) return { stack: 'ruby', gates: [{ name: 'rspec', run: 'bundle exec rspec' }] };
+  // At the root a Gemfile alone still gets `rake test`, as it always has. In a subfolder a
+  // Gemfile is often only a tool's (CocoaPods, fastlane), so `rake test` there needs a Rakefile.
+  if (inSubfolder && !RAKEFILES.some((f) => at.has(f))) return null;
   return { stack: 'ruby', gates: [{ name: 'rake-test', run: 'bundle exec rake test' }] };
 }
 
@@ -141,8 +165,8 @@ function rubyGates(root) {
  * commands run from inside the folder, and its paths are taken relative to it (a gate with no
  * paths gets the whole folder).
  */
-const inFolder = (detectIn) => (root, dir = '') => {
-  const found = detectIn(dir ? join(root, dir) : root);
+const inFolder = (detectIn) => (root, dir = '', at = diskView(root)) => {
+  const found = detectIn(at, Boolean(dir));
   if (!found || !dir) return found;
   return {
     stack: found.stack,
@@ -153,15 +177,22 @@ const inFolder = (detectIn) => (root, dir = '') => {
 const DETECTORS = [nodeGates, inFolder(goGates), inFolder(rustGates), inFolder(pythonGates), inFolder(javaGates), inFolder(rubyGates)];
 
 /**
- * Subfolders init never looks in for a project of their own: dependencies and build output,
- * vendored, sample and fixture code, docs, and test-only packages (an e2e/ Playwright package
- * tests the app; it is not an app). Folders whose name starts with a dot or `_`, or holds
- * anything but letters, digits, `.`, `_` and `-`, are skipped too, so a folder name always goes
- * into a gate's command and paths as it is.
+ * Subfolders init never looks in for a project of their own. This list is detect.js's alone:
+ * src/draft.js keeps its own, different list of folders to leave out when it reads the code.
+ * - dependencies and build output, vendored, sample and fixture code, and docs;
+ * - test-only packages: an e2e/ Playwright package tests the app; it is not an app;
+ * - the platform folders of a mobile or desktop app (Flutter, React Native and the like). Their
+ *   Gradle wrapper, Podfile or Gemfile build or sign the app around the code at the root and
+ *   need an Android SDK, Xcode or CocoaPods: a gate there would fail on every review machine
+ *   without them, and so block every merge.
+ * Folders whose name starts with a dot or `_`, or holds anything but letters, digits, `.`, `_`
+ * and `-`, are skipped too, so a folder name always goes into a gate's command and paths as it
+ * is; detect() reports those that hold a project, so init can name them.
  */
-export const SKIP_DIRS = new Set([
+export const SKIP_PROJECT_DIRS = new Set([
   'node_modules', 'vendor', 'dist', 'build', 'target', 'third_party', 'testdata', 'fixtures', 'examples', 'docs',
   'e2e', 'test', 'tests', '__tests__', 'cypress', 'playwright',
+  'android', 'ios', 'macos', 'windows', 'linux',
 ]);
 
 // At most this many subfolders get gates, in name order, so a monorepo with dozens of packages
@@ -170,34 +201,78 @@ export const MAX_SUBFOLDER_PROJECTS = 8;
 
 const SAFE_DIR = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
-/** The immediate subfolders init looks in, in name order. Links are never followed. */
-export function projectFolders(root) {
+function samePath(a, b) {
+  try {
+    return realpathSync(a) === realpathSync(b);
+  } catch {
+    return a === b;
+  }
+}
+
+/**
+ * What git lists one level into each subfolder, or null when root is not the top of a git repo:
+ * `entries`, the "<folder>/<name>" files and folders, and `dirs`, the folders. Tracked files and
+ * new files git doesn't ignore count. The pathspecs keep the list short in a large repo: the
+ * files right in each folder, plus those under spec/ for the rspec check.
+ */
+function gitListed(root) {
+  const top = tryGit(['rev-parse', '--show-toplevel'], root);
+  if (!top || !samePath(top, root)) return null;
+  const out = tryGit(['ls-files', '-co', '--exclude-standard', '-z', '--', ':(glob)*/*', ':(glob)*/spec/**'], root);
+  if (out == null) return null;
+  const entries = new Set();
+  const dirs = new Set();
+  for (const f of out.split('\0')) {
+    const parts = f.split('/');
+    if (parts.length < 2) continue;
+    dirs.add(parts[0]);
+    entries.add(`${parts[0]}/${parts[1]}`);
+  }
+  return { entries, dirs };
+}
+
+/**
+ * The immediate subfolders init looks in, in name order: `folders`, whose name can go into a
+ * command as it is, and `unsafe`, whose name can't. Links are never followed, and in a git repo
+ * a folder counts only when git lists a file in it.
+ */
+function subfolders(root, listed) {
   let entries;
   try {
     entries = readdirSync(root, { withFileTypes: true });
   } catch {
-    return [];
+    return { folders: [], unsafe: [] };
   }
-  return entries
-    .filter((e) => e.isDirectory() && SAFE_DIR.test(e.name) && !SKIP_DIRS.has(e.name.toLowerCase()))
+  const dirs = entries
+    .filter((e) => e.isDirectory() && e.name !== '.git' && !SKIP_PROJECT_DIRS.has(e.name.toLowerCase()) && (!listed || listed.dirs.has(e.name)))
     .map((e) => e.name)
     .sort();
+  return { folders: dirs.filter((d) => SAFE_DIR.test(d)), unsafe: dirs.filter((d) => !SAFE_DIR.test(d)) };
+}
+
+/** The subfolders the root's own Java build names: its Gradle settings' includes and its Maven modules. */
+function rootJavaModules(root) {
+  const mods = new Set();
+  for (const f of ['settings.gradle', 'settings.gradle.kts']) {
+    const text = (read(root, f) || '').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+    // include ':app', ':lib:core' / include("app") / include(\n":app",\n":lib"\n), never
+    // includeBuild, whose checks the root's `./gradlew check` doesn't run.
+    const calls = [...text.matchAll(/\binclude\s*\(([^)]*)\)/g), ...text.matchAll(/^[ \t]*include[ \t]+([^(\n][^\n]*)$/gm)];
+    for (const [, args] of calls) for (const [, name] of args.matchAll(/["']([^"']+)["']/g)) mods.add(name.replace(/^:/, '').split(':')[0]);
+  }
+  const pom = (read(root, 'pom.xml') || '').replace(/<!--[\s\S]*?-->/g, '');
+  for (const [, name] of pom.matchAll(/<module>\s*([^<]+?)\s*<\/module>/g)) mods.add(name.replace(/^\.\//, '').replace(/\/?pom\.xml$/, '').split('/')[0]);
+  return mods;
 }
 
 /**
- * A subfolder project that the root's own build already covers gets no gates of its own: a crate
- * in the root's Cargo workspace, or a module of the root's Gradle or Maven build.
- */
-function coveredByRoot(root, stack) {
-  if (stack === 'rust') return /^\s*\[workspace\]/m.test(read(root, 'Cargo.toml') || '');
-  if (stack.startsWith('java')) return ['gradlew', 'pom.xml', 'settings.gradle', 'settings.gradle.kts'].some((f) => has(root, f));
-  return false;
-}
-
-/**
- * Returns { stacks: [names], gates: [gate], capped: [folders] } with unique gate names. The
- * root's projects come first, exactly as before subfolders were looked at; then each subfolder's,
- * named "<stack> in <folder>/", with gate names that start with the folder's name.
+ * Returns { stacks: [names], gates: [gate], capped: [folders], skipped: [{ dir, why }] } with
+ * unique gate names. The root's projects come first, exactly as before subfolders were looked
+ * at; then each subfolder's, named "<stack> in <folder>/", with gate names that start with the
+ * folder's name. A subfolder counts only when it would get at least one gate. A project the
+ * root's own build covers gets none: a crate in the root's Cargo workspace, or a module the
+ * root's Gradle settings include or its Maven pom lists. `skipped` lists the subfolders that
+ * hold a project but got no gates because of their name (why: "name").
  */
 export function detect(root) {
   const stacks = [];
@@ -213,16 +288,29 @@ export function detect(root) {
       gates.push(g);
     }
   }
+  const listed = gitListed(root);
+  let javaModules = null;
+  const coveredByRoot = (dir, stack) => {
+    if (stack === 'rust') return /^\s*\[workspace\]/m.test(read(root, 'Cargo.toml') || '');
+    if (stack.startsWith('java')) return (javaModules ??= rootJavaModules(root)).has(dir);
+    return false;
+  };
+  const projectsIn = (dir) => {
+    const at = listed ? listedView(join(root, dir), dir, listed.entries) : diskView(join(root, dir));
+    return DETECTORS.map((d) => d(root, dir, at)).filter((f) => f && f.gates.length && !coveredByRoot(dir, f.stack));
+  };
+  const { folders, unsafe } = subfolders(root, listed);
+  const skipped = unsafe.filter((dir) => projectsIn(dir).length).map((dir) => ({ dir, why: 'name' }));
   const capped = [];
-  let folders = 0;
-  for (const dir of projectFolders(root)) {
-    const found = DETECTORS.map((d) => d(root, dir)).filter((f) => f && !coveredByRoot(root, f.stack));
+  let count = 0;
+  for (const dir of folders) {
+    const found = projectsIn(dir);
     if (!found.length) continue;
-    if (folders >= MAX_SUBFOLDER_PROJECTS) {
+    if (count >= MAX_SUBFOLDER_PROJECTS) {
       capped.push(dir);
       continue;
     }
-    folders++;
+    count++;
     for (const f of found) {
       stacks.push(`${f.stack} in ${dir}/`);
       for (const g of f.gates) {
@@ -234,5 +322,5 @@ export function detect(root) {
       }
     }
   }
-  return { stacks, gates, capped };
+  return { stacks, gates, capped, skipped };
 }

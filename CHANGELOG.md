@@ -7,7 +7,10 @@
   named after it (`web-lint`) and run only when a file under it changes (`web/**`). Before, it
   looked only at the top, so the first trial on a real repository got Go gates and none for the
   app that held most of its code. Dependency, build, docs, example and test-only folders such
-  as `node_modules` and `e2e` are skipped, and at most eight folders get gates.
+  as `node_modules` and `e2e`, the `android`, `ios`, `macos`, `windows` and `linux` folders of
+  a mobile or desktop app, and, in a git repository, folders and files git ignores are
+  skipped. At most eight folders get gates; `init` names the folders past the eighth and
+  those it skipped because their name can't go into a command.
 - `examples/rules/field-service` is a third filled-in rule file, for a larger made-up
   product on the Program track (an API, a dashboard, a mobile app, background jobs and many
   companies in one database). `sureship rules template --example field-service` prints it.

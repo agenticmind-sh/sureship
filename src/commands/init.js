@@ -183,7 +183,7 @@ export function planInit(root, { mode = 'enforce', base, env = process.env, answ
       { path: `${WORK_DIR}/${name}/${WORK_FILE}`, content: JSON.stringify(work, null, 2) + '\n', what: `the work item "${name}" on the full path` },
     );
   }
-  return { stacks: found.stacks, capped: found.capped, base: branch, signingKey: signing ? signing.keyId : null, files, rulesFile, concept, drafted, answers };
+  return { stacks: found.stacks, capped: found.capped, skipped: found.skipped, base: branch, signingKey: signing ? signing.keyId : null, files, rulesFile, concept, drafted, answers };
 }
 
 export function runInit(root, { mode, base, dryRun = false, force = false, env = process.env, log = console.log, answers = null, fromCode = false, slug, now } = {}) {
@@ -212,6 +212,7 @@ export function runInit(root, { mode, base, dryRun = false, force = false, env =
   const gates = JSON.parse(plan.files[0].content).gates;
   if (!gates.length) log('  note: no build or test commands found. Add gates to .sureship/config.json.');
   else log(`  gates: ${gates.map((g) => `${g.name} (${g.run})`).join(', ')}`);
+  if (plan.skipped.length) log(`  note: no gates for ${plan.skipped.map((s) => JSON.stringify(`${s.dir}/`)).join(', ')}: a folder name with a space or a symbol, or that starts with a dot or _, can't go into a gate's command as it is; add gates for ${plan.skipped.length === 1 ? 'it' : 'them'} by hand if you need them.`);
   if (plan.capped.length) log(`  note: only the first ${MAX_SUBFOLDER_PROJECTS} subfolders with a project got gates; add any you need for ${plan.capped.map((d) => `${d}/`).join(', ')} by hand.`);
   if (plan.signingKey) log(`  reviewer key: ${plan.signingKey} (verdicts signed with it will count)`);
   const rules = checkRules(plan.files.find((f) => f.path === plan.rulesFile).content, { file: plan.rulesFile });

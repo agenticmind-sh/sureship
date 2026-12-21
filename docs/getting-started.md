@@ -31,13 +31,33 @@ reviewed commit before a merge. Then commit the files and merge them into your m
 `init` looks for projects at the top of the repository and in the folders one level down. A
 project in a folder, such as a TypeScript app in `web/` beside a Go service at the top, gets
 gates of its own: they run inside that folder, their names start with its name (`web-lint`),
-and they run only when a file under it changes (`"paths": ["web/**"]`). It doesn't look in
-dependency, build, docs, example or test-only folders (`node_modules`, `vendor`, `dist`,
-`build`, `target`, `third_party`, `testdata`, `fixtures`, `examples`, `docs`, `e2e`, `test`,
-`tests`, `__tests__`, `cypress`, `playwright`), in folders whose name starts with a dot, or
-deeper than one level, and it stops after eight folders and names the rest. Like the gates at
-the top, a folder's gates install nothing: they run on a checkout whose dependencies are set
-up.
+and they run only when a file under it changes (`"paths": ["web/**"]`). Like the gates at the
+top, a folder's gates install nothing: they run on a checkout whose dependencies are set up.
+A `Gemfile` in a folder gets `bundle exec rake test` only when the folder has a `Rakefile`,
+since a folder's `Gemfile` is often only for a tool such as CocoaPods or fastlane.
+
+It never looks deeper than one level, and it skips these folders:
+
+- dependency, build, docs, example and test-only folders: `node_modules`, `vendor`, `dist`,
+  `build`, `target`, `third_party`, `testdata`, `fixtures`, `examples`, `docs`, `e2e`,
+  `test`, `tests`, `__tests__`, `cypress` and `playwright`;
+- the platform folders of a mobile or desktop app: `android`, `ios`, `macos`, `windows` and
+  `linux`. In a Flutter or React Native repo they build the app around the code at the top
+  and need an Android SDK or Xcode, so a gate there would fail on most review machines;
+- folders whose name starts with a dot or `_`, or has a space or a symbol other than `.`,
+  `_` and `-` in it, because the name goes into the gate's command as it is;
+- in a git repository, folders and files that git ignores, such as a scratch clone or a
+  generated Gradle wrapper. Only files git tracks, or new files it doesn't ignore, count;
+- a project the top's own build already covers: a crate in the top's Cargo workspace, or a
+  module the top's `settings.gradle` includes or its `pom.xml` lists under `<modules>`.
+
+It stops after eight folders. `init` prints which folders past the eighth, and which folders
+with a project in them that it skipped for their name, got no gates, so you can add gates for
+them by hand.
+
+If the top of your repository is a workspace whose scripts already run in every package, such
+as `"test": "pnpm -r test"`, the packages in its folders get gates of their own as well, and
+their tests run twice. Remove the gates you don't want from `.sureship/config.json`.
 
 ### The house rules
 
