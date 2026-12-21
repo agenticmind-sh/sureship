@@ -13,29 +13,31 @@ them unconfirmed again, and new work (the idea stage) waits until they are confi
 - Python 3.12 and Django 5 for the API in `server/`; Celery 5 with Redis for background jobs.
 - PostgreSQL 16; one database for every company, with a `company` foreign key on every
   company-owned table.
-- A React 19 dashboard for office staff in `dashboard/`, and an Expo (React Native) app for
-  technicians in `mobile/`, released to the app stores.
+- TypeScript 5 for both clients: a React 19 dashboard for office staff in `dashboard/`, and an
+  Expo (React Native) app for technicians in `mobile/`, released to the app stores.
 - Texts to customers go through an SMS provider; card payments through a processor's hosted
   payment page, so the product never sees a card number.
-- Runs on: containers on a managed cloud, deployed by the `release` GitHub workflow when a
-  version tag is pushed. The mobile app ships through the stores, so old versions stay in use
-  for weeks.
+- Runs on: containers on a managed cloud, deployed by the `deploy` GitHub workflow after a
+  merge to `main`, once `sureship verify-deploy` passes. The mobile app ships through the
+  stores, so old versions stay in use for weeks.
 - CI: GitHub Actions runs `pytest`, `ruff check`, `python manage.py makemigrations --check`,
-  `npm test` in `dashboard/` and `npm test` in `mobile/` on every pull request.
+  `npm test` in `dashboard/` and `mobile/`, and `npm run schema:diff`, which fails when the
+  API schema in `shared/schema/` loses a field, on every pull request.
 - Track: Program (several teams; big changes are planned as programs with phases).
 
 ## Naming
 
-- Django apps are plural nouns (`visits`, `invoices`); models are singular (`Visit`,
+- Django apps are plural nouns (`visits`, `invoices`, `messages`); models are singular (`Visit`,
   `InvoiceLine`).
 - API routes are under `/api/v1/` and use kebab-case plurals (`/api/v1/visit-notes/`).
 - React components are PascalCase files (`VisitCard.tsx`); hooks start with `use`.
 - Celery tasks are verbs ending in `_task` (`send_reminder_task`).
-- Branches are `feat/<slug>`, `fix/<slug>` and `program/<name>/<phase>`.
+- Branches are the ones Sureship makes: `sureship/<name>` for a fix or a build, and
+  `sureship/<name>/<phase>` for a phase of a program.
 
 ## Folders
 
-- `server/<app>/`: one Django app per area (`companies`, `visits`, `invoices`, `messaging`).
+- `server/<app>/`: one Django app per area (`companies`, `visits`, `invoices`, `messages`).
   `server/core/` holds shared code and never imports from an app.
 - `server/api/v1/`: serializers and views for the public API. A new version goes in `v2/`
   beside it.
@@ -95,7 +97,7 @@ codebase and that a newcomer would get wrong.
   the customer was promised is in the site's zone. See: `server/visits/timing.py`.
 - **Reminder texts are scheduled from the site's time zone, never the server's.** Why: a
   reminder computed in the server's zone reaches customers at night. See:
-  `server/messaging/schedule.py`.
+  `server/messages/schedule.py`.
 
 ### Money
 
@@ -107,9 +109,10 @@ codebase and that a newcomer would get wrong.
 
 ### Background jobs
 
-- **Every Celery task can run twice without doing the work twice.** Why: Celery retries a
-  task after a worker restarts, and a retried text reaches the customer twice. See: the
-  `once_per` key in `server/messaging/tasks.py`.
+- **Every Celery task can run twice without doing the work twice.** Why: a task can run
+  again, after a retry, or when Redis hands a reminder scheduled for later to a second worker
+  once it has waited past the visibility timeout, and a text then reaches the customer twice. See: the `once_per` key in
+  `server/messages/tasks.py`.
 - **A task takes ids, not model objects.** Why: the object is out of date by the time the
   task runs. See: `server/core/tasks.py`.
 
@@ -118,9 +121,9 @@ codebase and that a newcomer would get wrong.
 - **An API change works for the two mobile versions before the latest.** Why: technicians
   update the app late, and a visit they can't close in the field costs the company a day.
   See: the version checks in `server/api/v1/compat.py`.
-- **New API fields are optional for the client, and no field is removed from `v1`.** Why: an
-  old app version fails to read a response that lacks a field it expects. See:
-  `shared/schema/` and its schema-diff check in CI.
+- **A new field in a request is optional, and no field is removed from a `v1` response.**
+  Why: an old app version doesn't send the new field, and fails to read a response that lacks
+  a field it expects. See: `shared/schema/` and `npm run schema:diff`.
 - **Customer photos are uploaded to private storage and shown through links that expire.**
   Why: the photos show the inside of people's homes. See: `server/visits/photos.py`.
 
