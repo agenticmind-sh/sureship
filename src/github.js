@@ -92,6 +92,12 @@ export class GitHub {
     return out;
   }
 
+  /** The logins of everyone who can write to the repository (write, maintain or admin). */
+  async writers() {
+    const list = await this.paginate(this.r('/collaborators?affiliation=all&permission=push'), null, 10);
+    return list.map((u) => u.login).filter(Boolean);
+  }
+
   async getPR(number) {
     const p = await this.request('GET', this.r(`/pulls/${number}`));
     return normalizePR(p);

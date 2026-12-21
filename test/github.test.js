@@ -133,6 +133,23 @@ test('permission reads the base permission, so a custom role built on write coun
   assert.deepEqual(marked.map((r) => r.writer), [true, false, undefined]);
 });
 
+test("withWriters looks up the role of a comment review holding the owner's sign-off line", async () => {
+  const f = fakeFetch([
+    [/\/collaborators\/dev\/permission$/, { json: { permission: 'admin' } }],
+    [/\/collaborators\/sam\/permission$/, { status: 500, json: { message: 'boom' } }],
+  ]);
+  const gh = new GitHub({ repo: 'o/r', fetch: f });
+  const { withWriters } = await import('../src/github.js');
+  const line = 'Sureship-Owner-Signoff: ran the migration on a copy of production';
+  const marked = await withWriters(gh, [
+    { login: 'dev', state: 'COMMENTED', body: line },
+    { login: 'sam', state: 'COMMENTED', body: line },
+    { login: 'cy', state: 'COMMENTED', body: '```\n' + line + '\n```' },
+  ]);
+  assert.deepEqual(marked.map((r) => [r.role, r.writer]), [['admin', true], ['none', false], [undefined, undefined]]);
+  assert.match(marked[1].writerError, /500/);
+});
+
 test('findPulls reads every page of a branch\'s pull requests, merged ones marked', async () => {
   const one = (n, merged) => ({ number: n, state: 'closed', merged_at: merged ? '2026-12-15T10:00:00Z' : null, created_at: '2026-12-15T09:00:00Z', base: { ref: 'main' }, head: { sha: 's', ref: 'sureship/a/01-x', repo: { full_name: 'o/r' } }, user: { login: 'dev' }, labels: [] });
   const f = fakeFetch([[/^\/repos\/o\/r\/pulls\?state=all&head=o%3Asureship%2Fa%2F01-x&per_page=100&page=(\d)$/, (m) => ({ json: m[1] === '1' ? Array.from({ length: 100 }, (_, i) => one(200 - i, false)) : [one(40, true)] })]]);

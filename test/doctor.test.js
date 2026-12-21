@@ -374,3 +374,26 @@ test('doctor says whether Cloudflare\'s security-audit skill is installed, as re
   writeFileSync(join(root, '.sureship/config.json'), JSON.stringify(raw));
   assert.equal((await audit()).status, 'skip');
 });
+
+test('with risk.authorSignoff on, doctor warns when more than one person can write to the repo', async () => {
+  const { root, env } = healthy();
+  const file = join(root, '.sureship/config.json');
+  const cfg = JSON.parse(readFileSync(file, 'utf8'));
+  cfg.risk = { ...(cfg.risk || {}), authorSignoff: true };
+  writeFileSync(file, JSON.stringify(cfg, null, 2));
+  const withWriters = (writers) => Object.assign(gh(root), { writers: async () => { if (writers instanceof Error) throw writers; return writers; } });
+  let r = await runDoctor({ root, gh: withWriters(['zach', 'sam']), env });
+  const warn = r.find((x) => x.area === 'author sign-off');
+  assert.equal(warn.status, 'warn', renderDoctor(r));
+  assert.match(warn.reason, /risk\.authorSignoff is on, but 2 people can write to o\/r \(zach, sam\)/);
+  assert.match(warn.fix, /turn risk\.authorSignoff off/);
+  r = await runDoctor({ root, gh: withWriters(['zach']), env });
+  assert.equal(r.find((x) => x.area === 'author sign-off').status, 'ok', renderDoctor(r));
+  r = await runDoctor({ root, gh: withWriters(new Error('403')), env });
+  assert.match(r.find((x) => x.area === 'author sign-off').reason, /couldn't be read: 403/);
+  // off by default: nothing to say
+  cfg.risk.authorSignoff = false;
+  writeFileSync(file, JSON.stringify(cfg, null, 2));
+  r = await runDoctor({ root, gh: withWriters(['zach', 'sam']), env });
+  assert.equal(r.find((x) => x.area === 'author sign-off'), undefined);
+});

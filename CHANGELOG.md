@@ -7,7 +7,10 @@
   works under the owner's account: GitHub doesn't let an author approve their own pull request,
   so nobody could sign off. The author, an admin of the repo, adds a review on the head commit
   with `Sureship-Owner-Signoff: <what they checked>`, and the status, `merge` and
-  `verify-deploy` say it was signed off by the author alone. Found in the first trial on a real
+  `verify-deploy` say it was signed off by the author alone. `doctor` warns when it is on and
+  more than one person can write to the repo. The workflow `init` writes now also runs when a
+  review is edited, so taking a sign-off back updates the check (add `edited` to the
+  `pull_request_review` types in an existing workflow). Found in the first trial on a real
   repo.
 - `init --from-code` leaves test files out of the Brand section: test, fixture, snapshot and
   Storybook folders (`tests/`, `e2e/`, `__fixtures__/`, `testdata/`, Xcode `…Tests/`,

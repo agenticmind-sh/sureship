@@ -231,6 +231,21 @@ export async function checkGitHub(gh, config, raw, workflowFile = WORKFLOW_FILE,
   if (!repo) {
     return [unverified(result('github', WARN, `${gh.repo} isn't visible with this token (it may be private, or origin may point somewhere else), so the required check was not verified`, 'run doctor again with a token that can read the repository, or set GITHUB_REPOSITORY=owner/name'))];
   }
+  // the author's own sign-off is for a repo one person owns: with more writers, any of them
+  // could have written the line, so say so (GitHub doesn't show who last edited a review's text)
+  if (config.risk.authorSignoff === true && typeof gh.writers === 'function') {
+    try {
+      const writers = await gh.writers();
+      if (writers.length > 1) {
+        const names = writers.slice(0, 5).join(', ') + (writers.length > 5 ? ` and ${writers.length - 5} more` : '');
+        out.push(result('author sign-off', WARN, `risk.authorSignoff is on, but ${writers.length} people can write to ${gh.repo} (${names}), so a pull request's author can sign off a sensitive change without any of them checking it`, `turn risk.authorSignoff off in ${CONFIG_FILE} and have a teammate approve sensitive changes`));
+      } else {
+        out.push(result('author sign-off', OK, `risk.authorSignoff is on, and only ${writers[0] || 'one person'} can write to ${gh.repo}`));
+      }
+    } catch (e) {
+      out.push(result('author sign-off', WARN, `risk.authorSignoff is on, and who can write to ${gh.repo} couldn't be read: ${e.message}`, 'check Settings > Collaborators: leave risk.authorSignoff off when more than one person can write'));
+    }
+  }
   for (const branch of config.baseBranches) {
     const area = `branch ${branch}`;
     let req;

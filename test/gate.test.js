@@ -166,11 +166,20 @@ test("with risk.authorSignoff, the repo's admin who opened the pull request can 
   const fails = (o, why) => {
     const x = evaluate(on, facts({ files, reviews: [owner(o)] }));
     assert.equal(x.state, 'failure', why);
-    assert.match(x.problems[0], /or the author, as an admin of the repo, adds a review on it with a line "Sureship-Owner-Signoff: <what they checked>"/, why);
+    assert.match(x.problems[0], /or a "Sureship-Owner-Signoff: <what they checked>" line in a review by the author, an admin of the repo/, why);
+    return x;
   };
-  fails({ commitId: SHA2 }, 'a sign-off on an older commit');
-  fails({ role: 'write' }, 'the author can write but is not an admin');
+  // the author's own lines that don't count say why
+  assert.match(fails({ commitId: SHA2 }, 'a sign-off on an older commit').notes.join('\n'), /the author's Sureship-Owner-Signoff line doesn't count: it is on commit /);
+  assert.match(fails({ role: 'write' }, 'the author can write but is not an admin').notes.join('\n'), /dev isn't an admin of the repo/);
+  assert.match(fails({ role: 'none', writerError: 'timed out' }, 'access not checked').notes.join('\n'), /dev's access couldn't be checked/);
   fails({ role: undefined }, 'access not checked');
+  assert.match(fails({ body: 'Sureship-Owner-Signoff: <what they checked>' }, 'the placeholder').notes.join('\n'), /needs a real reason/);
+  fails({ body: 'Sureship-Owner-Signoff: ok' }, 'a reason too short to say what was checked');
+  fails({ body: 'Notes:\n```\nSureship-Owner-Signoff: ran the migration on a copy\n```' }, 'a line in a code block');
+  fails({ body: '<!--\nSureship-Owner-Signoff: ran the migration on a copy\n-->' }, 'a line in an HTML comment the review does not show');
+  assert.equal(evaluate(on, facts({ files, reviews: [owner({ body: '```\nx\n```\nSureship-Owner-Signoff: ran the migration on a copy' })] })).state, 'success', 'a line after a closed code block counts');
+  assert.equal(evaluate(on, facts({ files, reviews: [owner({ body: 'Sureship-Owner-Signoff: ran it\u202e on a copy of prod' })] })).description.includes('\u202e'), false, 'control and direction characters are dropped');
   fails({ login: 'someone' }, 'another person writes the line: they approve instead');
   fails({ userType: 'Bot' }, 'a bot');
   fails({ body: 'Sureship-Owner-Signoff:' }, 'no reason');

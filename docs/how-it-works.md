@@ -55,10 +55,23 @@ Sureship-Owner-Signoff: ran the migration against a copy of production
 
 The reason is required. A push makes it out of date like an approval. The status reads
 "signed off by the author … alone", and `merge` and `verify-deploy` show it too, so anyone
-reading later sees that no second person checked. Like the house rules' confirmation, the line
-is a record a person writes, not a proof: an agent that works with the owner's GitHub token
-could write it too. Sureship's skills never write it, and the reviewer never does. Leave the
-setting off on any repo with more than one person who can write to it.
+reading later sees that no second person checked. The line has to be one a reader sees, not
+one inside a code block or an HTML comment, and its reason has to say what was checked. When
+the author's line doesn't count (an older commit, the author isn't an admin, no real reason),
+the check says why. To take a sign-off back, edit the line out of the review: the workflow runs
+again when a review is edited.
+
+Like the house rules' confirmation, the line is a record a person writes, not a proof: an
+agent that works with the owner's GitHub token could write it too, and GitHub doesn't show
+Sureship who last edited a review's text, so on a repo where others can write, one of them
+might have. Sureship's skills never write it, and the reviewer never does. Leave the setting
+off on any repo where more than one person can write; `sureship doctor` warns when it is on
+there.
+
+It covers sensitive paths and plan changes only. An exit gate's `Sureship-Signoff T<n>:`, a
+security finding's `Sureship-Accept`, and a program's `Sureship-Continue:` still need someone
+other than the author, so a program phase or an open high or critical security finding still
+waits for a second person.
 
 ## Security
 
