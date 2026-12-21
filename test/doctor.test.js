@@ -391,6 +391,8 @@ test('with risk.authorSignoff on, doctor warns when more than one person can wri
   const solo = r.find((x) => x.area === 'author sign-off');
   assert.equal(solo.status, 'ok', renderDoctor(r));
   assert.match(solo.reason, /GitHub Apps and workflows that can write aren't in that list/);
+  r = await runDoctor({ root, gh: withWriters([]), env });
+  assert.match(r.find((x) => x.area === 'author sign-off').reason, /listed nobody who can write/);
   r = await runDoctor({ root, gh: withWriters(new Error('403')), env });
   assert.match(r.find((x) => x.area === 'author sign-off').reason, /couldn't be read: 403/);
   // a workflow that doesn't run on edited reviews: a sign-off taken back would leave the status green

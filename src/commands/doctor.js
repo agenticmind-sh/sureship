@@ -246,7 +246,9 @@ export async function checkGitHub(gh, config, raw, workflowFile = WORKFLOW_FILE,
   if (config.risk.authorSignoff === true && typeof gh.writers === 'function') {
     try {
       const writers = await gh.writers();
-      if (writers.length > 1) {
+      if (!writers.length) {
+        out.push(result('author sign-off', WARN, `risk.authorSignoff is on, and GitHub listed nobody who can write to ${gh.repo}, so who could sign off wasn't checked`, 'check Settings > Collaborators: leave risk.authorSignoff off when more than one person can write'));
+      } else if (writers.length > 1) {
         const names = writers.slice(0, 5).join(', ') + (writers.length > 5 ? ` and ${writers.length - 5} more` : '');
         out.push(result('author sign-off', WARN, `risk.authorSignoff is on, but ${writers.length} people can write to ${gh.repo} (${names}), so a pull request's author can sign off a sensitive change without any of them checking it`, `turn risk.authorSignoff off in ${CONFIG_FILE} and have a teammate approve sensitive changes`));
       } else {

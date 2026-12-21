@@ -191,6 +191,7 @@ test("with risk.authorSignoff, the repo's admin who opened the pull request can 
   // a reason has to say something a reader can see
   assert.match(fails({ body: 'Sureship-Owner-Signoff: \u00a0\u200b\u3164\u{E0041}\u{E0042}' }, 'an invisible reason').notes.join('\n'), /needs a real reason/);
   fails({ body: 'Sureship-Owner-Signoff: <what I checked> ok fine' }, 'a placeholder left in');
+  fails({ body: 'Sureship-Owner-Signoff: checked everything here <!--' }, 'an unclosed tag that would hide the rest of the status page');
   const tagged = evaluate(on, facts({ files, reviews: [owner({ body: 'Sureship-Owner-Signoff: ran the migration\u{E0049}\u{E0047} on a copy' })] }));
   assert.equal(tagged.state, 'success');
   assert.doesNotMatch(tagged.description, /[\u{E0000}-\u{E007F}]/u, 'hidden tag characters are dropped');

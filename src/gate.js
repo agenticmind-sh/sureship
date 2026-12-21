@@ -36,7 +36,7 @@ const cleanReason = (text) => {
   const plain = String(text).replace(HIDDEN, '').replace(/\p{Z}+/gu, ' ').trim();
   return [...plain].slice(0, 200).join('').trim();
 };
-const realReason = (reason) => !/<[^<>]*>/.test(reason) && (reason.match(/[\p{L}\p{N}]/gu) || []).length >= 8;
+const realReason = (reason) => !reason.includes('<') && (reason.match(/[\p{L}\p{N}]/gu) || []).length >= 8;
 
 /**
  * The author's sign-off that counts on this commit: { login, reason } or null, and why the
