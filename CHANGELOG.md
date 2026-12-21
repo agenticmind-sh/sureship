@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `sureship init --action-ref <ref>` pins the workflow to another tag or commit of Sureship,
+  such as a commit before a release is tagged. Found in the first trial on a real repo, where
+  the workflow had to be edited by hand because `v0.1` doesn't exist yet.
 - **Docs and proof.** The docs site gains a Commands page (what `sureship --help` prints), the
   three-minute demo script, and an Evals page. `examples/demo-dates` is the demo's project, an
   order list whose dates show in UTC, and `examples/rules/` has two filled-in rule files

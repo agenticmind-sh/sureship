@@ -35,8 +35,9 @@ const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.u
 const HELP = `sureship ${VERSION}: ship only what's proven
 
 Usage:
-  sureship init [--mode enforce|warn|off] [--base <branch>] [--dry-run] [--force]
-      Set up this repo: settings, the rule file and the GitHub workflow.
+  sureship init [--mode enforce|warn|off] [--base <branch>] [--action-ref <ref>] [--dry-run] [--force]
+      Set up this repo: settings, the rule file and the GitHub workflow. --action-ref pins the
+      workflow to another tag or commit of Sureship (the default is v0.1).
   sureship init --new [--answers <file.json>] [--slug <name>] [--dry-run]
       A new project: ask up to ten questions (more for a team product or a large system),
       write the house rules from the answers and the first concept. --answers reads them
@@ -266,7 +267,7 @@ async function main(argv) {
       } else if (args.answers !== undefined || args.questions) {
         throw new Error('--answers and --questions go with --new');
       }
-      runInit(root, { mode: args.mode, base: args.base, dryRun: Boolean(args.dryRun), force: Boolean(args.force), answers, fromCode: Boolean(args.fromCode), slug: str(args.slug, 'slug') });
+      runInit(root, { mode: args.mode, base: args.base, dryRun: Boolean(args.dryRun), force: Boolean(args.force), answers, fromCode: Boolean(args.fromCode), slug: str(args.slug, 'slug'), actionRef: str(args.actionRef, 'action-ref') });
       return 0;
     }
     case 'rules': {
