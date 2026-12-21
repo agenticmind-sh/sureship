@@ -6,6 +6,8 @@ import { execFileSync } from 'node:child_process';
 import { hasAcceptance } from './security.js';
 import { hasSignoff, hasContinue } from './program.js';
 
+import { proxyHint } from './proxy.js';
+
 export class GitHubError extends Error {
   constructor(method, path, status, message) {
     super(`GitHub ${method} ${path} failed (${status}): ${message}`);
@@ -56,7 +58,14 @@ export class GitHub {
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     let res;
     for (let attempt = 0; attempt < 2; attempt++) {
-      res = await this.fetch(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+      try {
+        res = await this.fetch(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+      } catch (e) {
+        // a network failure, not an answer from GitHub: behind a proxy fetch doesn't use, say so
+        const hint = proxyHint();
+        if (!hint) throw e;
+        throw new Error(`GitHub ${method} ${path} failed: ${e.cause?.message || e.message}. ${hint}`, { cause: e });
+      }
       if (res.status < 500) break; // retry once on a server error, never on a 4xx
     }
     if (allow404 && res.status === 404) return null;
