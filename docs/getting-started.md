@@ -40,8 +40,11 @@ Python folder gets `pytest` only when it shows signs of tests (a `tests/` or `te
 `tox.ini`, `[tool:pytest]` in `setup.cfg` or `[tool.pytest...]` in `pyproject.toml`), since
 pytest fails when it finds no tests and a `requirements.txt` in `scripts/` often has none. A
 Python folder without a `uv.lock` or `poetry.lock` of its own, in a repository whose top has
-one, runs pytest with `uv run` or `poetry run` like the top does, and a change to that lock
-file runs its gate too.
+one, runs pytest with `uv run` or `poetry run` like the top does when that reaches the top's
+environment: the folder has no `pyproject.toml` of its own, or it is a member of the top's uv
+workspace. A change to that lock file runs its gate too. A folder with its own
+`pyproject.toml` and no lock is a separate project to Poetry and to a plain uv project, so it
+gets no gate: add one that fits how you install it.
 
 It never looks deeper than one level, and it skips these folders:
 

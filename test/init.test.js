@@ -362,7 +362,7 @@ test('in a git repo, a Python subfolder\'s test evidence counts only when git li
   assert.deepEqual(detect(root).gates.map((g) => g.name), ['go-build', 'go-vet', 'go-test', 'api-pytest', 'rb-rspec', 'svc-pytest']);
 });
 
-test('a Python workspace member without its own lock file uses the root runner and its lock file', () => {
+test('a Python subfolder uses the root runner only where it reaches the root environment', () => {
   const member = { 'api/pyproject.toml': '[project]\nname = "api"', 'api/tests/test_api.py': '' };
   const uv = detect(tmp({ 'pyproject.toml': '[tool.uv.workspace]\nmembers = ["api"]', 'uv.lock': '', ...member }));
   assert.deepEqual(uv.stacks, ['python (uv)', 'python (uv) in api/']);
@@ -370,8 +370,23 @@ test('a Python workspace member without its own lock file uses the root runner a
     { name: 'pytest', run: 'uv run pytest', paths: ['**/*.py', 'pyproject.toml', 'requirements*.txt'] },
     { name: 'api-pytest', run: 'cd api && uv run pytest', paths: ['api/**/*.py', 'api/pyproject.toml', 'api/requirements*.txt', 'uv.lock'] },
   ]);
+  // members listed by a glob count too, in multi-line lists
+  const globbed = detect(tmp({ 'pyproject.toml': '[project]\nname = "x"\n\n[tool.uv.workspace]\nmembers = [\n  "./api",\n  "packages/*",\n]\n', 'uv.lock': '', ...member, 'svc/pyproject.toml': '[project]\nname = "svc"', 'svc/tests/test_s.py': '' }));
+  assert.deepEqual(globbed.gates.map((g) => g.run), ['uv run pytest', 'cd api && uv run pytest'], 'svc/ is not a member: a separate uv project, so no gate');
+  const star = detect(tmp({ 'pyproject.toml': '[tool.uv.workspace]\nmembers = ["a*"]\n', 'uv.lock': '', ...member }));
+  assert.equal(star.gates[1].run, 'cd api && uv run pytest');
+  // Poetry has no workspaces: a folder with its own pyproject.toml gets a new, empty environment
+  // from `poetry run`, so no gate is written for it
   const poetry = detect(tmp({ 'pyproject.toml': '[tool.poetry]\nname = "x"', 'poetry.lock': '', ...member }));
-  assert.deepEqual(poetry.gates[1], { name: 'api-pytest', run: 'cd api && poetry run pytest', paths: ['api/**/*.py', 'api/pyproject.toml', 'api/requirements*.txt', 'poetry.lock'] });
+  assert.deepEqual(poetry.gates.map((g) => g.name), ['pytest']);
+  assert.deepEqual(poetry.stacks, ['python (poetry)']);
+  // a plain uv project at the root (no workspace) doesn't reach a folder with its own project either
+  const plainUv = detect(tmp({ 'pyproject.toml': '[project]\nname = "x"', 'uv.lock': '', ...member }));
+  assert.deepEqual(plainUv.gates.map((g) => g.name), ['pytest']);
+  // a folder with no pyproject.toml of its own runs in the root's environment
+  const tools = { 'tools/requirements.txt': 'requests', 'tools/test_tool.py': '' };
+  const poetryTools = detect(tmp({ 'pyproject.toml': '[tool.poetry]\nname = "x"', 'poetry.lock': '', ...tools }));
+  assert.deepEqual(poetryTools.gates[1], { name: 'tools-pytest', run: 'cd tools && poetry run pytest', paths: ['tools/**/*.py', 'tools/pyproject.toml', 'tools/requirements*.txt', 'poetry.lock'] });
   // a member with a lock of its own uses that, and the root's lock doesn't run its gate
   const own = detect(tmp({ 'pyproject.toml': '', 'uv.lock': '', ...member, 'api/poetry.lock': '' }));
   assert.deepEqual(own.gates[1], { name: 'api-pytest', run: 'cd api && poetry run pytest', paths: ['api/**/*.py', 'api/pyproject.toml', 'api/requirements*.txt'] });
