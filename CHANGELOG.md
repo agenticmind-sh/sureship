@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `sureship doctor` says plainly when a private repository's GitHub plan has no branch
+  protection or rulesets, so `sureship/verdict` can't be required and only `sureship merge`
+  checks the verdict, instead of asking you to check Settings > Rules. Found in the first trial
+  on a real repo.
 - `sureship init --action-ref <ref>` pins the workflow to another tag or commit of Sureship,
   such as a commit before a release is tagged. Found in the first trial on a real repo, where
   the workflow had to be edited by hand because `v0.1` doesn't exist yet.
