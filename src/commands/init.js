@@ -1,7 +1,8 @@
-// `sureship init`: set up a repo. It detects the stack and commands, writes the settings,
-// the project's rule file and the GitHub workflow for the required check, and prints exactly
-// what it added. It never overwrites a file without --force, and never replaces the rule file:
-// it only adds the house-rule sections the file is missing.
+// `sureship init`: set up a repo. It detects the stack and commands (at the root and in the
+// folders one level down, see src/detect.js), writes the settings, the project's rule file and
+// the GitHub workflow for the required check, and prints exactly what it added. It never
+// overwrites a file without --force, and never replaces the rule file: it only adds the
+// house-rule sections the file is missing.
 //
 // Plain `init` asks nothing and leaves the house rules to fill in. `init --new` takes the
 // answers of the onboarding interview (src/interview.js) and also writes the first concept.
@@ -9,7 +10,7 @@
 
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { detect } from '../detect.js';
+import { detect, MAX_SUBFOLDER_PROJECTS } from '../detect.js';
 import { defaultBranch, tryGit } from '../git.js';
 import { CONFIG_FILE, CHECK_CONTEXT, normalizeConfig, loadConfig } from '../config.js';
 import { loadSigningKey } from '../signing.js';
@@ -197,7 +198,7 @@ export function planInit(root, { mode = 'enforce', base, env = process.env, answ
       { path: `${WORK_DIR}/${name}/${WORK_FILE}`, content: JSON.stringify(work, null, 2) + '\n', what: `the work item "${name}" on the full path` },
     );
   }
-  return { stacks: found.stacks, base: branch, signingKey: signing ? signing.keyId : null, files, rulesFile, concept, drafted, answers };
+  return { stacks: found.stacks, capped: found.capped, skipped: found.skipped, base: branch, signingKey: signing ? signing.keyId : null, files, rulesFile, concept, drafted, answers };
 }
 
 export function runInit(root, { mode, base, dryRun = false, force = false, env = process.env, log = console.log, answers = null, fromCode = false, slug, now, actionRef } = {}) {
@@ -226,6 +227,13 @@ export function runInit(root, { mode, base, dryRun = false, force = false, env =
   const gates = JSON.parse(plan.files[0].content).gates;
   if (!gates.length) log('  note: no build or test commands found. Add gates to .sureship/config.json.');
   else log(`  gates: ${gates.map((g) => `${g.name} (${g.run})`).join(', ')}`);
+  if (plan.skipped.length) {
+    const policy = plan.skipped.some((s) => /^[._]/.test(s.dir));
+    const unsafe = plan.skipped.some((s) => !/^[._]/.test(s.dir));
+    const why = [policy && 'a folder whose name starts with a dot or _ is left out on purpose', unsafe && "a name with a space or a symbol in it isn't safe in a gate's command"].filter(Boolean).join(', and ');
+    log(`  note: no gates for ${plan.skipped.map((s) => JSON.stringify(`${s.dir}/`)).join(', ')}: skipped for ${plan.skipped.length === 1 ? 'its' : 'their'} name (${why}); add gates for ${plan.skipped.length === 1 ? 'it' : 'them'} by hand if you need them.`);
+  }
+  if (plan.capped.length) log(`  note: only the first ${MAX_SUBFOLDER_PROJECTS} subfolders with a project got gates; add any you need for ${plan.capped.map((d) => `${d}/`).join(', ')} by hand.`);
   if (plan.signingKey) log(`  reviewer key: ${plan.signingKey} (verdicts signed with it will count)`);
   const rules = checkRules(plan.files.find((f) => f.path === plan.rulesFile).content, { file: plan.rulesFile });
   const toFill = rules.fillProblems;
