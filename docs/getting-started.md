@@ -18,6 +18,9 @@ In Claude Code:
 Without Claude Code, the command-line tool does the same steps: `npx sureship --help`.
 Sureship needs Node 20 or newer, and a GitHub token from `gh auth login`, `GITHUB_TOKEN` or
 `GH_TOKEN`. It talks to GitHub through the REST API only.
+Behind a web proxy, set `HTTPS_PROXY` (and `NO_PROXY` for hosts to reach directly) as usual:
+on Node 22.21 or newer, or Node 24 or newer, Sureship sends its GitHub calls through it. An
+older Node can't, and a failed call says so.
 
 ## 2. Set up the repo
 

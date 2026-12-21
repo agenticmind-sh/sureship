@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { needsProxyRestart } from './proxy.js';
 import { parseArgs, prNumber } from './args.js';
 import { loadConfig } from './config.js';
 import { GitHub, resolveRepo, resolveToken } from './github.js';
@@ -665,6 +667,20 @@ async function main(argv) {
       console.log(HELP);
       return 64;
   }
+}
+
+// Behind a web proxy, start again with NODE_USE_ENV_PROXY=1 so fetch goes through it (src/proxy.js).
+// The child keeps this terminal, so commands that ask a person still can.
+if (needsProxyRestart()) {
+  const child = spawnSync(process.execPath, ['--disable-warning=UNDICI-EHPA', ...process.execArgv, ...process.argv.slice(1)], {
+    stdio: 'inherit',
+    env: { ...process.env, NODE_USE_ENV_PROXY: '1' },
+  });
+  if (child.error) {
+    console.error(`sureship: couldn't start again to use the proxy: ${child.error.message}`);
+    process.exit(1);
+  }
+  process.exit(child.status ?? 1);
 }
 
 main(process.argv.slice(2)).then(
